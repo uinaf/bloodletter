@@ -130,6 +130,7 @@ priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.
             std.sys.write_text("${s.dir}/notes.md", "Release notes\n")?
         }
         env.push("PATH=${s.dir}/bin")
+        env.push("GITHUB_OUTPUT=${s.dir}/output")
         for item in ["GH_TOKEN=fixture", "GITHUB_REPOSITORY=${s.plan.repo}", "GITHUB_SHA=${s.plan.sha}",
             "GITHUB_ACTIONS=true", "GITHUB_EVENT_NAME=push", "GITHUB_REF=refs/heads/main",
             "GITHUB_WORKFLOW_REF=${s.plan.repo}/.github/workflows/release.yml@refs/heads/main"] {
@@ -185,7 +186,10 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
     let got = std.json.decode<ResultState>(out.stdout)?.state
     if got != want { std.sys.Stdio.eprintln("${run.mode} ${s.fault} ${s.boundary}: $got expected $want ${out.stderr}") }
     assert got == want
-    let code: u8 = if got == "complete" { 0 } else { 1 }
+    if run.mode == "publish" {
+        assert std.sys.Fs.read_text("${s.dir}/output")? == "state=$got\n"
+    }
+    let code: u8 = if got == "complete" || got == "superseded" { 0 } else { 1 }
     assert out.status == .Code { code }
     if got == "unresolved" {
         if s.read_error { assert out.stderr.contains("503") }

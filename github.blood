@@ -136,7 +136,8 @@ priv fn start(p: Plan, base: str, owner: str, source: Source) -> Outcome needs {
     let body = "{\"ref\":\"refs/tags/${p.tag}\",\"sha\":\"${p.sha}\"}"
     if source is .GitHub {
         let head = std.json.decode<TagRef>(get("$base/git/ref/heads/main")?)?
-        if head.object.sha != p.sha { return .Conflict }
+        if head.object.sha.len() != 40 || !in_alphabet(head.object.sha, "0123456789abcdef") { return .Conflict }
+        if head.object.sha != p.sha { return .Superseded }
     }
     let status = write(source, "$base/git/refs", .Create { json: body })?
     if status != "201" { return outcome(status, "201") }
@@ -190,12 +191,13 @@ priv fn deliver(p: Plan, run: str, attempt: str, source: Source) -> Outcome need
             .Conflict => return .Conflict,
             .Reconcile => return .Reconcile,
             .Complete => return .Complete,
+            .Superseded => return .Superseded,
         }
     }
     .Reconcile
 }
 
-priv fn step(p: Plan, run: str, mode: Mode, source: Source) -> Outcome needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+priv fn step(p: Plan, run: str, mode: Mode, source: Source) -> Outcome needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     if !valid(p) || !leaf(run) { return .Conflict }
     let owner = "$run:${digest("verified.json")?}"
     let base = "repos/${p.repo}"
@@ -216,6 +218,7 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source) -> Outcome needs { s
     if current.id != listed.id { return .Conflict }
     if current != listed { return .Wait }
     let action = decide(p, owner, current)
+    if action == .Complete && source is .GitHub && current.body != std.sys.Fs.read_text("notes.md")? { return .Conflict }
     if action == .Conflict { return .Conflict }
     if (mode == .Reconcile || mode == .Fresh) && current.draft { return .Reconcile }
     if mode is .Continue { count, id } {

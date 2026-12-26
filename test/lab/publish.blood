@@ -68,12 +68,17 @@ priv fn publish() needs { Host } fails { std.sys.IoError, std.Malformed, std.Ove
             s.fault = "loss"
             s.boundary = if scenario == "lost upload" { 2 } else { 6 }
         }
-        let want = if s.boundary > 0 { "unresolved" } else if scenario == "success" { "complete" } else { "conflict" }
+        let want = if s.boundary > 0 { "unresolved" } else if scenario == "success" { "complete" }
+            else if scenario == "stale" { "superseded" } else { "conflict" }
         act(mut s, Run { mode: "publish", owner: "123", attempt: "1" }, want)?
         let writes: u64 = if scenario == "stale" { 0 } else if scenario == "changed draft" { 1 }
             else if s.damage { 5 } else if scenario == "lost upload" { 2 } else { 6 }
         verify_changes(s, writes)
         act(mut s, Run { mode: "publish", owner: "123", attempt: "10" }, if writes == 6 { "complete" } else { "reconcile" })?
+        if writes == 6 {
+            s.release.body = "Different notes\n"
+            act(mut s, Run { mode: "publish", owner: "123", attempt: "10" }, "conflict")?
+        }
         verify_changes(s, writes)
         assert s.tag_requests == (if scenario == "stale" { 0 } else { 1 })
     }

@@ -154,6 +154,10 @@ in `.github/workflows/release.yml`. Use a pinned, verified binary and `curl` 8.3
 Never check out the caller in this job. Set `GH_TOKEN` to the job token with
 `contents: write`, `actions: read` and `attestations: read`.
 
+Run `publish` as its own step. It writes `state` to `GITHUB_OUTPUT`.
+Only `complete` should start inspection and Homebrew updates. If `main` moved
+before tag reservation, `superseded` exits successfully without publishing.
+
 </details>
 
 <details>
@@ -163,7 +167,8 @@ Choose **Re-run failed jobs**. Keep the original artifacts. On attempts 2–9,
 bloodletter can publish only if [every earlier attempt](history.blood) failed and
 skipped the writer. Otherwise it can only confirm a completed release.
 
-Compare any tag or draft with the run's `verified.json`. Never move the tag or
+Compare any tag or draft with the run's `verified.json`. A completed release
+must also match the original `notes.md` byte for byte. Never move the tag or
 replace uploads. Use `resume` only in the local simulator. It can repeat a request after a stale read.
 
 </details>
