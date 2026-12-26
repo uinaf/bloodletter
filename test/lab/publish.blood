@@ -33,7 +33,7 @@ priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, 
             assert options == ["--fail", "-H", "Accept: application/octet-stream", "-o", "download", "--location", "--max-redirs", "3"]
         } else { assert options == ["--fail"] }
     }
-    assert path.starts_with("/repos/uinaf/recall/")
+    assert path.starts_with("/repos/uinaf/recall/") || path.starts_with("/repos/uinaf/.github/")
     args.push("--unix-socket")
     args.push("github.sock")
     args.push("http://localhost$path")
@@ -82,5 +82,37 @@ priv fn publish() needs { Host } fails { std.sys.IoError, std.Malformed, std.Ove
         verify_changes(s, writes)
         assert s.tag_requests == (if scenario == "stale" { 0 } else { 1 })
     }
-    std.sys.Stdio.eprintln("Publisher: 7 invalid contexts and 6 socket trials passed")
+    for boundary in 0u64..3 {
+        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let s = setup(temp.path(), ".github")?
+        act(mut s, Run { mode: "prepare-workflow" }, "complete")?
+        assert !std.sys.Fs.exists("${s.dir}/input")?
+        let writer = Run { mode: "publish", owner: "123", attempt: "2" }
+        let invalid = writer.clone()
+        invalid.invalid = "GITHUB_WORKFLOW_REF=uinaf/recall/.github/workflows/release.yml@refs/heads/main"
+        act(mut s, invalid, "usage")?
+        assert s.history_reads == 0 && s.tag_requests == 0
+        seed(mut s, 1, "nested")
+        if boundary > 0 { s.fault = "loss"; s.boundary = boundary }
+        act(mut s, writer, if boundary == 0 { "complete" } else { "unresolved" })?
+        assert s.history_reads == 2
+        seed(mut s, 2, "writer failed")
+        let retry = Run { mode: "publish", owner: "123", attempt: "3" }
+        act(mut s, retry, if boundary == 1 { "reconcile" } else { "complete" })?
+        assert s.history_reads == 6
+        if boundary != 1 {
+            s.release.immutable = false
+            act(mut s, retry, "wait")?
+            s.release.immutable = true
+            s.release.body = "Different notes\n"
+            act(mut s, retry, "conflict")?
+            s.release.body = "Release notes\n"
+        }
+        s.release.assets.push(Asset { id: 1, name: "extra.zip", digest: digest(std.bytes.of_str("extra")), state: "uploaded" })
+        act(mut s, retry, "conflict")?
+        assert s.tag_requests == 1 && s.reads.len() == 0
+        verify_changes(s, if boundary == 1 { 1 } else { 2 })
+    }
+    std.sys.Stdio.eprintln("Publisher: 7 invalid contexts, 6 archive and 3 workflow socket trials passed")
 }

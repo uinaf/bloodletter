@@ -54,14 +54,14 @@ priv fn digest(data: [u8]) -> str {
 }
 
 priv fn setup(dir: str, name: str) -> Lab needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let fixture = if name == "tiny" { "recall" } else { name.clone() }
+    let fixture = if name == "tiny" || name == ".github" { "recall" } else { name.clone() }
     let release = std.json.decode<Release>(std.sys.Fs.read_text("../$fixture.json")?)?
     let sha = if fixture == "recall" { "a54eba31ccb35f6d009a358e5aa279612e0f7bff" }
         else { "2b52d6d3404dc88ede6ea77768e5cfba0b181463" }
     let files = Map.new<str, Vec<u8>>()
     if name == "tiny" {
         files.insert("sample", std.bytes.of_str("trial"))
-    } else {
+    } else if name != ".github" {
         let live = (std.sys.Env.var("BLOODLETTER_FIXTURES") ?? "") == "live"
         let sums = ""
         let manifest = ""
@@ -82,12 +82,17 @@ priv fn setup(dir: str, name: str) -> Lab needs { std.sys.Fs, std.sys.Env } fail
             files.insert(move manifest, std.bytes.of_str(sums))
         }
     }
-    let plan = Plan { repo: "uinaf/$fixture", sha, tag: release.tag_name.clone(), assets: [] }
+    let repo = if name == ".github" { "uinaf/.github" } else { "uinaf/$fixture" }
+    let plan = Plan { repo, sha, tag: release.tag_name.clone(), assets: [] }
     for key in files.keys_view() {
         let .Some(data) = files.get_view(key) else { fail std.Malformed { at: 0 } }
         plan.assets.push(Input { name: key.clone(), digest: digest(data.view_of()) })
     }
     for cwd in [dir.clone(), "$dir/other"] {
+        if name == ".github" {
+            std.sys.Fs.make_dir_all(cwd)?
+            continue
+        }
         std.sys.Fs.make_dir_all("$cwd/input")?
         for key in files.keys_view() {
             let .Some(data) = files.get_view(key) else { fail std.Malformed { at: 0 } }
@@ -113,7 +118,9 @@ priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.
     cmd.timeout_ns = 60000000000
     cmd.cwd = if run.other { "${s.dir}/other" } else { s.dir.clone() }
     cmd.args = [run.mode.clone()]
-    if run.mode != "deliver" && run.mode != "publish" { cmd.args.push(run.owner.clone()) }
+    if run.mode == "prepare-workflow" {
+        cmd.args = [run.mode.clone(), s.plan.repo.clone(), s.plan.tag.clone(), s.plan.sha.clone()]
+    } else if run.mode != "deliver" && run.mode != "publish" { cmd.args.push(run.owner.clone()) }
     let env: Vec<str> = ["HOME=${cmd.cwd}"]
     if run.attempt != "-" {
         env.push("GITHUB_RUN_ATTEMPT=${run.attempt}")

@@ -63,10 +63,14 @@ priv fn leaf(s: str) -> bool {
         in_alphabet(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
 }
 
+priv fn workflow_repo(p: Plan) -> bool {
+    p.repo == "uinaf/.github"
+}
+
 priv fn valid_source(p: Plan) -> bool {
     let hex = "0123456789abcdef"
     let repo = p.repo.split("/")
-    if repo.len() != 2 || !leaf(repo[0]) || !leaf(repo[1]) { return false }
+    if !workflow_repo(p) && (repo.len() != 2 || !leaf(repo[0]) || !leaf(repo[1])) { return false }
     if p.sha.len() != 40 || !in_alphabet(p.sha, hex) || !p.tag.starts_with("v") { return false }
     let version = p.tag[1..].clone()
     let parts = version.split(".")
@@ -79,6 +83,7 @@ priv fn valid_source(p: Plan) -> bool {
 
 priv fn valid(p: Plan) -> bool {
     if !valid_source(p) { return false }
+    if workflow_repo(p) { return p.assets.is_empty() }
     let hex = "0123456789abcdef"
     let names = Set.new<str>()
     for a in p.assets {

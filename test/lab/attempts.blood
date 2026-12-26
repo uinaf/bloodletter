@@ -1,7 +1,7 @@
 namespace lab
 
 @derive(std.Json)
-priv struct Repository { priv full_name: str = "uinaf/recall" }
+priv struct Repository { priv full_name: str }
 
 @derive(std.Json)
 priv struct Attempt {
@@ -36,7 +36,7 @@ priv struct Page { priv total_count: u64, priv jobs: Vec<Job> }
 priv fn seed(mut s: Lab, n: u64, fault: str) {
     let path = "/repos/${s.plan.repo}/actions/runs/123/attempts/$n"
     let zero = "0000000000000000000000000000000000000000"
-    let run = Attempt { run_attempt: n, head_sha: s.plan.sha.clone(), repository: Repository {} }
+    let run = Attempt { run_attempt: n, head_sha: s.plan.sha.clone(), repository: Repository { full_name: s.plan.repo.clone() } }
     if fault == "wrong attempt" { run.run_attempt += 1 }
     if fault == "wrong commit" { run.head_sha = zero.clone() }
     if fault == "other repo" { run.repository.full_name = "other/recall" }

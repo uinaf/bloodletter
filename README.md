@@ -137,7 +137,23 @@ checks their build attestations before it reserves the tag.
 </details>
 
 <details>
-<summary><code>publish</code> · Publish the archives you tested</summary>
+<summary><code>prepare-workflow</code> · Release shared workflows</summary>
+
+Only [uinaf/.github](https://github.com/uinaf/.github) releases without assets.
+In a fresh directory with no `input/`, run:
+
+```sh
+bloodletter prepare-workflow uinaf/.github TAG SHA
+```
+
+This writes `verified.json` with an empty `assets` array. Pass it and `notes.md`
+to `publish`. Run `inspect` with the same plan to check the immutable release,
+its signed source commit and the absence of uploaded assets.
+
+</details>
+
+<details>
+<summary><code>publish</code> · Publish a prepared release</summary>
 
 See [bloodletter's release workflow](.github/workflows/release.yml) for a working example.
 Enable immutable releases and protect release tags. The [shared publisher](https://github.com/uinaf/.github#publish-cli-archives)
