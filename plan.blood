@@ -63,7 +63,7 @@ priv fn leaf(s: str) -> bool {
         in_alphabet(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
 }
 
-priv fn valid(p: Plan) -> bool {
+priv fn valid_source(p: Plan) -> bool {
     let hex = "0123456789abcdef"
     let repo = p.repo.split("/")
     if repo.len() != 2 || !leaf(repo[0]) || !leaf(repo[1]) { return false }
@@ -74,6 +74,12 @@ priv fn valid(p: Plan) -> bool {
     for part in parts {
         if !in_alphabet(part, "0123456789") || (part.len() > 1 && part.starts_with("0")) { return false }
     }
+    true
+}
+
+priv fn valid(p: Plan) -> bool {
+    if !valid_source(p) { return false }
+    let hex = "0123456789abcdef"
     let names = Set.new<str>()
     for a in p.assets {
         if !leaf(a.name) || !names.insert(a.name.clone()) { return false }

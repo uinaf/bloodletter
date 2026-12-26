@@ -18,23 +18,33 @@ priv fn require(ok: bool, label: str) needs { std.sys.Stdio } fails { Mismatch }
 
 priv fn trial(dir: str, plan: Plan, label: str, move args: Vec<str>, expected: str, code: u8)
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
-    fails { std.sys.IoError, std.json.Bad, Mismatch } {
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, Mismatch } {
     let cmd = std.sys.command(std.sys.Fs.resolve("../../bloodletter")?)
     cmd.cwd = "$dir/$label"
     cmd.timeout_ns = if args[0] == "history" { 60000000000 } else { 180000000000 }
     cmd.args = move args
     std.sys.Fs.make_dir_all(cmd.cwd)?
-    std.sys.write_text("${cmd.cwd}/verified.json", std.json.encode(plan))?
+    let path = "${cmd.cwd}/verified.json"
+    if cmd.args[0] != "verify" { std.sys.write_text(path, std.json.encode(plan))? }
     let result = std.sys.Process.run(cmd) catch { std.sys.Nonzero { output } => output, _ => ? }
     if !result.stderr.is_empty() { std.sys.Stdio.eprintln(result.stderr) }
     let state = std.json.Cursor.new(result.stdout).field("state")?.as_str()?
     std.sys.Stdio.write_out("${plan.repo} ${plan.tag} $label $state\n")?
     require(state == expected && result.status == .Code { code }, "$label: expected $expected ($code)")?
+    if cmd.args[0] == "verify" {
+        require(std.sys.Fs.exists(path)? == (code == 0), "$label: unexpected verification output")?
+        if code == 0 {
+            let verified = std.json.decode<Plan>(std.sys.Fs.read_text(path)?)?
+            require(verified.repo == plan.repo && verified.sha == plan.sha && verified.tag == plan.tag &&
+                verified.assets.len() == plan.assets.len(), "verified source")?
+            for a in plan.assets { require(verified.assets.contains(a), a.name)? }
+        }
+    }
 }
 
 priv fn exercise(dir: str, move plan: Plan, runs: Vec<History>)
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
-    fails { std.sys.IoError, std.json.Bad, Mismatch } {
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, Mismatch } {
     let sha = plan.sha.clone()
     plan.sha = "0000000000000000000000000000000000000000"
     trial(dir, plan, "wrong-commit", ["inspect"], "conflict", 1)?
@@ -44,6 +54,12 @@ priv fn exercise(dir: str, move plan: Plan, runs: Vec<History>)
     trial(dir, plan, "wrong-digest", ["inspect"], "conflict", 1)?
     plan.assets[0].digest = move digest
     trial(dir, plan, "original", ["inspect"], "complete", 0)?
+    let args: Vec<str> = ["verify", plan.repo.clone(), plan.tag.clone(), plan.sha.clone()]
+    for a in plan.assets { if !a.name.ends_with(".tar.gz") { args.push(a.name.clone()) } }
+    for a in plan.assets { if a.name.ends_with(".tar.gz") { args.push(a.name.clone()) } }
+    trial(dir, plan, "independent", args.clone(), "complete", 0)?
+    args[5] = "unexpected.tar.gz"
+    trial(dir, plan, "wrong-filename", move args, "conflict", 1)?
     for run in runs {
         plan.sha = run.sha.clone()
         trial(dir, plan, run.id, ["history", run.id.clone(), "2"], "reconcile", 1)?

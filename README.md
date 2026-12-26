@@ -43,6 +43,17 @@ For the optional read-only trial, authenticate [GitHub CLI](https://cli.github.c
 
 ## Inspect a release
 
+To verify a release from its expected source and filenames, start in an empty private directory:
+
+```sh
+bloodletter verify uinaf/bloodletter v0.2.0 5d6a519d627f7f14af8b7e9fe8388357e4efbf59 \
+  SHA256SUMS bloodletter-0.2.0-linux-arm64.tar.gz bloodletter-0.2.0-linux-x64.tar.gz
+```
+
+For Actions, pass the archive names as one quoted argument with one name per line.
+`verify` checks the signed source, exact asset set, downloaded bytes, checksum rows and archive provenance.
+Use its `verified.json` only after a successful exit.
+
 Run `bloodletter inspect` in a fresh private directory containing a trusted `verified.json`. It needs `repo`, a stable `tag`, the full commit `sha`, and an `assets` array of `{name, digest}` objects. Include every asset and prefix each SHA-256 digest with `sha256:`. See [the live trial](test/live/live.blood) for an example.
 
 The inspector checks lightweight tags, immutable releases and `.tar.gz` provenance from `release.yml` on `main`. It matches the signed commit and every signed asset against the plan, then downloads the release to `received/`. Only `{"state":"complete"}` exits successfully. It expects the caller to supply an independently verified plan.

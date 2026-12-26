@@ -1,5 +1,39 @@
 namespace bloodletter
 
+test "verify rejects ambiguous inputs before contacting GitHub" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let p = example()
+        p.assets = []
+        for name in ["../tool.tar.gz", "-tool.tar.gz", "tool.zip", "tool.tar.gz"] {
+            assert verify(p.clone(), "SHA256SUMS", ["tool.tar.gz", name.clone()])? == .Conflict
+        }
+        assert verify(p.clone(), "unknown", ["tool.tar.gz"])? == .Conflict
+        assert verify(p.clone(), "SHA256SUMS", [])? == .Conflict
+        std.sys.write_text("verified.json", "existing")?
+        assert verify(move p, "SHA256SUMS", ["tool.tar.gz"])? == .Conflict
+        assert std.sys.Fs.read_text("verified.json")? == "existing"
+    }
+}
+
+test "checksums cover each archive once regardless of order" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("received")?
+        let p = example()
+        let hash = p.assets[0].digest[7..].clone()
+        p.assets.push(Asset { name: "second.tar.gz", digest: "sha256:$hash" })
+        p.assets.push(Asset { name: "SHA256SUMS", digest: "sha256:$hash" })
+        let first = "$hash  tool.tar.gz"
+        let second = "$hash  second.tar.gz"
+        let path = "received/SHA256SUMS"
+        std.sys.write_text(path, "$second\n$first\n")?
+        assert checksums(p, "received")?
+        for invalid in ["$first\n", "$first\n$first\n", "$first\n$second\n$second\n", "$first\n0000  second.tar.gz\n"] {
+            std.sys.write_text(path, invalid)?
+            assert !checksums(p, "received")?
+        }
+    }
+}
+
 priv layer ReleaseFixture(move proof: str): std.sys.Process needs { std.sys.Process } {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output {
         let output = if cmd.program == "shasum" {

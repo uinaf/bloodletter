@@ -119,7 +119,7 @@ jobs:
     with:
       tag: v${{ needs.plan.outputs.version }}
       checksums: SHA256SUMS
-      archives: |
+      archives: &archives |
         bloodletter-${{ needs.plan.outputs.version }}-linux-arm64.tar.gz
         bloodletter-${{ needs.plan.outputs.version }}-linux-x64.tar.gz
 
@@ -138,6 +138,11 @@ jobs:
       - run: tar -xzf "input/bloodletter-$VERSION-linux-x64.tar.gz"
         env:
           VERSION: ${{ needs.plan.outputs.version }}
-      - run: ./bloodletter inspect
+      - run: mkdir trial
+      - run: ../bloodletter verify "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" SHA256SUMS "$ARCHIVES"
+        working-directory: trial
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.plan.outputs.version }}
+          ARCHIVES: *archives
+      - run: diff -r input trial/received
