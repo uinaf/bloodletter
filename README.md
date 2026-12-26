@@ -175,8 +175,9 @@ Never check out the caller in this job. Set `GH_TOKEN` to the job token with
 `contents: write`, `actions: read` and `attestations: read`.
 
 Run `publish` as its own step. It writes `state` to `GITHUB_OUTPUT`.
-Only `complete` should start inspection and Homebrew updates. If `main` moved
-before tag reservation, `superseded` exits successfully without publishing.
+Only `complete` should start inspection and Homebrew updates. If the final read
+of `main` sees a newer commit, `superseded` exits successfully without publishing.
+A push after that read can still leave the tag on the verified commit.
 
 </details>
 
@@ -187,7 +188,12 @@ Choose **Re-run failed jobs**. Keep the original artifacts. On attempts 2–9,
 bloodletter can publish only if [every earlier attempt](history.blood) failed and
 skipped the writer. Otherwise it can only confirm a completed release.
 
-Compare any tag or draft with the run's `verified.json`. A completed release
+If the writer failed during setup, even before a write, a retry only reads.
+If no tag or draft exists, the next eligible push can publish the pending changes.
+
+Compare any tag or draft with the run's `verified.json`. Match the draft ID
+to `Draft creation response ID` in the original publisher log. If the response
+was lost or the ID differs, stop and escalate. A completed release
 must also match the original `notes.md` byte for byte. Never move the tag or
 replace uploads. Use `resume` only in the local simulator. It can repeat a request after a stale read.
 

@@ -182,6 +182,7 @@ priv fn act(mut s: Lab, run: Run, want: str) needs { Host } fails { std.sys.IoEr
 }
 
 priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let before = s.changes.len()
     let child = launch(s, run)?
     serve(mut s, listener, mut child) catch { e => { std.sys.IoChild.abort(move child); fail e } }
     let out = std.sys.IoChild.close(move child)?
@@ -195,6 +196,10 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
     assert got == want
     if run.mode == "publish" {
         assert std.sys.Fs.read_text("${s.dir}/output")? == "state=$got\n"
+        let created = before == 0 && !s.changes.is_empty() && !(s.fault == "loss" && s.boundary == 1)
+        let id = if s.fault == "changed draft" { 7 } else { s.release.id }
+        if created { assert out.stderr.contains("Draft creation response ID: $id\n") }
+        else { assert !out.stderr.contains("Draft creation response ID:") }
     }
     let code: u8 = if got == "complete" || got == "superseded" { 0 } else { 1 }
     assert out.status == .Code { code }

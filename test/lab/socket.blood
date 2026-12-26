@@ -93,6 +93,7 @@ priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { std.sy
     let base = "/repos/${s.plan.repo}"
     let path = "$base/releases/${s.release.id}"
     if req.method == "POST" && req.path == "$base/git/refs" {
+        if s.fault == "advance main" { s.main_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
         s.tag_requests += 1
         assert std.text.from_utf8(req.body)? == "{\"ref\":\"refs/tags/${s.plan.tag}\",\"sha\":\"${s.plan.sha}\"}"
         if !s.tag.is_empty() {
