@@ -20,7 +20,8 @@ priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, 
         let origin = if url.contains("/assets?name=") { "https://uploads.github.com" } else { "https://api.github.com" }
         assert url.starts_with("$origin/")
         path = url[origin.len()..].clone()
-        assert args.slice(0, 14) == ["--disable", "--silent", "--show-error", "--noproxy", "*", "--max-time", "12",
+        let seconds = if path.contains("/assets?name=") || path.contains("/releases/assets/") { "60" } else { "12" }
+        assert args.slice(0, 14) == ["--disable", "--silent", "--show-error", "--noproxy", "*", "--max-time", seconds,
             "--globoff", "--proto", "=https", "--variable", "%GH_TOKEN", "--expand-header", r#"Authorization: Bearer {{GH_TOKEN}}"#]
         args[9] = "=http"
         let options = args.slice(14, args.len())

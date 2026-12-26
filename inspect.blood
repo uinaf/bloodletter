@@ -42,7 +42,7 @@ priv fn get(path: str) -> str needs { std.sys.Process } fails { std.sys.IoError,
 }
 
 priv fn provenance(p: Plan, path: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let _ = command("gh", ["attestation", "verify", path.clone(), "-R", p.repo.clone(), "--source-digest", p.sha.clone(), "--source-ref", "refs/heads/main", "--signer-workflow", "${p.repo}/.github/workflows/release.yml"])?
+    let _ = command("gh", ["attestation", "verify", path.clone(), "-R", p.repo.clone(), "--source-digest", p.sha.clone(), "--source-ref", "refs/heads/main", "--signer-workflow", "${p.repo}/.github/workflows/release.yml"], 60)?
 }
 
 priv fn published(p: Plan) -> Option<Release> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
@@ -97,12 +97,29 @@ priv fn verify(move p: Plan, manifest: str, archives: Vec<str>, destination: str
     .Complete
 }
 
+priv fn release_proof(p: Plan) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("gh")
+    cmd.args = ["release", "verify", p.tag.clone(), "-R", "github.com/${p.repo}", "--format", "json"]
+    cmd.timeout_ns = 15000000000
+    let result = std.sys.Process.run_status(cmd)?
+    for delay in ["2", "4", "8", "16", "30"] {
+        if result.status != (.Code { code: 1 }) { break }
+        let message = result.stderr.trim()
+        if message != "no attestations for tag ${p.tag} (sha1:${p.sha})" &&
+            message != "no attestations found for release ${p.tag} in ${p.repo.split("/")[1]}" { break }
+        let _ = command("sleep", [delay.clone()], 35)?
+        result = std.sys.Process.run_status(cmd)?
+    }
+    if result.status != (.Code { code: 0 }) { fail std.sys.Nonzero { output: move result } }
+    result.stdout.trim()
+}
+
 priv fn evidence(p: Plan, release: Release, dir: str) -> Outcome needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     if decide(p, "", release) != .Complete { return .Conflict }
     let repo = "github.com/${p.repo}"
-    let proof = command("gh", ["release", "verify", p.tag.clone(), "-R", repo.clone(), "--format", "json"])?
+    let proof = release_proof(p)?
     if !signed(proof, p)? { return .Conflict }
-    let _ = command("gh", ["release", "download", p.tag.clone(), "-R", repo.clone(), "--dir", dir.clone()])?
+    let _ = command("gh", ["release", "download", p.tag.clone(), "-R", repo.clone(), "--dir", dir.clone()], 60)?
     for a in p.assets {
         let path = "$dir/${a.name}"
         if digest(path)? != a.digest { return .Conflict }

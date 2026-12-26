@@ -5,6 +5,7 @@ priv layer ApplePolicy: std.sys.Process needs { std.sys.Process } {
         let requirement = cmd.args[3]
         let accepted = cmd.program == "/usr/bin/codesign" &&
             cmd.args.slice(0, 3) == ["--verify", "--strict", "--all-architectures"] &&
+            cmd.args.contains("-vv") && cmd.args.contains("--check-notarization") &&
             requirement.starts_with("-R=identifier \"dev.example.tool\" and anchor apple generic") &&
             requirement.contains("certificate leaf[field.1.2.840.113635.100.6.1.13] exists") &&
             requirement.ends_with("certificate leaf[subject.OU] = \"123456789A\" and notarized")

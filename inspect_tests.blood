@@ -1,5 +1,37 @@
 namespace bloodletter
 
+priv layer LateProof(move message: str): std.sys.Process needs { std.sys.Process } {
+    let waits: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output {
+        let count = waits.load(.Relaxed)
+        let schedule = ["2", "4", "8", "16", "30"]
+        if cmd.program == "sleep" {
+            assert message != "invalid signature" && count < schedule.len() && cmd.args == [schedule[count].clone()]
+            waits.store(count + 1, .Relaxed)
+            return std.sys.Output { status: .Code { code: 0 }, stdout: "", stderr: "" }
+        }
+        assert cmd.program == "gh" && cmd.args[0] == "release" && cmd.args[1] == "verify"
+        if count == schedule.len() {
+            return std.sys.Output { status: .Code { code: 0 }, stdout: "proof", stderr: "" }
+        }
+        std.sys.Output { status: .Code { code: 1 }, stdout: "", stderr: message.clone() }
+    }
+    ..
+}
+
+test "release verification waits only for missing evidence for this tag" {
+    let p = example()
+    for message in ["no attestations for tag v1.0.0 (sha1:${p.sha})", "no attestations found for release v1.0.0 in tool", "invalid signature"] {
+        provide { std.sys.Process.Test, LateProof(message.clone()) } {
+            let proof = release_proof(p) catch {
+                std.sys.Nonzero { output } => output.stderr.clone(),
+                _ => ?,
+            }
+            assert proof == (if message == "invalid signature" { message.clone() } else { "proof" })
+        }
+    }
+}
+
 priv layer ArchiveFixture(timeout: bool): std.sys.Process needs { std.sys.Process, std.sys.Fs } {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
         let hash = example().assets[0].digest[7..].clone()
