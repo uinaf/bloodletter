@@ -2,7 +2,26 @@
 
 An experimental GitHub release inspector and recovery simulator written in [Blood](https://github.com/anomalyco/blood).
 
-**GitHub access is read-only.** The simulator sends tag, draft, upload and publication requests to a local Unix socket. There is no release workflow.
+The CLI reads GitHub releases. The simulator sends writes to a local Unix socket.
+
+## Install on Linux
+
+Download the [latest release](https://github.com/uinaf/bloodletter/releases/latest) for x64 or ARM64.
+With [GitHub CLI](https://cli.github.com/) authenticated, run this in an empty directory. Set `arch=arm64` for ARM64.
+
+```sh
+export GH_REPO=uinaf/bloodletter
+arch=x64
+tag=$(gh release view --json tagName --jq .tagName)
+archive="bloodletter-${tag#v}-linux-$arch.tar.gz"
+gh release download "$tag" --pattern "$archive"
+gh release verify "$tag"
+gh release verify-asset "$tag" "$archive"
+gh attestation verify "$archive" -R "$GH_REPO" --signer-workflow "$GH_REPO/.github/workflows/release.yml" --source-ref refs/heads/main
+tar -xzf "$archive"
+```
+
+Keep `gh` and `shasum` on `PATH` when running `./bloodletter`.
 
 ## Build and test
 
@@ -29,3 +48,9 @@ The inspector checks lightweight tags, immutable releases and `.tar.gz` provenan
 The [simulator](test/lab.ts) assumes one serialized publisher and a stable run ID. [`deliver`](github.blood) can start on the first attempt. On attempts 2–9, [every prior attempt](history.blood) must have failed with the sole `publish` job explicitly skipped. Missing or ambiguous evidence forces read-only reconciliation. A partial draft may need manual recovery.
 
 The low-level `resume` test deliberately demonstrates a duplicate request when both release reads are stale. The [delivery tests](test/delivery.ts) check that the workflow entry point avoids that retry. Keep these commands confined to the test harness.
+
+## Releasing bloodletter
+
+The [release workflow](.github/workflows/release.yml) plans stable versions from Conventional Commits on `main`. It tests each Linux archive and attests both builds. GitHub CLI reserves the tag, uploads a draft and compares its downloads before publishing. Two read-only jobs check the immutable release, including one running the packaged inspector.
+
+If publication stops after tag creation, inspect the tag, draft and original run artifacts before proceeding. Never move the tag or replace assets. Rerun failed inspection jobs independently of publication.
