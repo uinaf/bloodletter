@@ -1,3 +1,5 @@
+![bloodletter — verify GitHub releases and rehearse recovery.](https://uinaf.dev/og/banner/bloodletter.png)
+
 # bloodletter
 
 An experimental GitHub release inspector and recovery simulator written in [Blood](https://github.com/anomalyco/blood).
