@@ -4,13 +4,18 @@
 
 A CLI for publishing and checking GitHub releases, written in [Blood](https://github.com/anomalyco/blood).
 
-To check [bloodletter v0.4.0](https://github.com/uinaf/bloodletter/releases/tag/v0.4.0):
+To check [bloodletter v0.4.0](https://github.com/uinaf/bloodletter/releases/tag/v0.4.0),
+run this after [installation](#install). Each run uses a fresh directory so it
+won't overwrite earlier results.
 
 ```sh
-./bloodletter verify uinaf/bloodletter v0.4.0 5faef483adbec9cc4676c15a55defd4caf05f6da \
+out=$(mktemp -d) && (
+  cd "$out" || exit 1
+  "$OLDPWD/bloodletter" verify uinaf/bloodletter v0.4.0 5faef483adbec9cc4676c15a55defd4caf05f6da \
   SHA256SUMS \
   bloodletter-0.4.0-linux-arm64.tar.gz \
   bloodletter-0.4.0-linux-x64.tar.gz
+)
 ```
 
 ```json
@@ -18,8 +23,8 @@ To check [bloodletter v0.4.0](https://github.com/uinaf/bloodletter/releases/tag/
 ```
 
 `verify` checks the signed release against the commit and filenames you give it.
-If the hashes and build attestations match, you'll find the files in `received/`
-and their digests in `verified.json`.
+If the hashes and build attestations match, you'll find the files in `$out/received/`
+and their digests in `$out/verified.json`.
 
 ## Install
 
@@ -188,5 +193,5 @@ From a [source checkout](#install), run `mise run verify`. The tests use a local
 Unix socket, `/usr/bin/curl` 8.3 or newer and `/usr/bin/shasum`. They need no
 GitHub credentials.
 
-For a read-only check against GitHub, run `mise run live`. It downloads
+For a read-only check against GitHub, sign in with `gh auth login` and run `mise run live`. It downloads
 [historical releases](test/live/live.blood) into `test/inputs/` without running them.
