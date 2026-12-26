@@ -118,6 +118,21 @@ This checks the Git tag, registry tarball and signed provenance. It doesn't publ
 ## Publish from GitHub Actions
 
 <details>
+<summary><code>prepare</code> · Check local archives before publication</summary>
+
+Put the tested archives and checksum file in `input/`. Run this in the parent directory:
+
+```sh
+bloodletter prepare OWNER/REPO TAG COMMIT CHECKSUMS ARCHIVE...
+```
+
+Use the same arguments as `verify`. `prepare` checks the filenames and hashes
+locally and writes `verified.json`. It leaves the archives alone. The publisher
+checks their build attestations before it reserves the tag.
+
+</details>
+
+<details>
 <summary><code>publish</code> · Publish the archives you tested</summary>
 
 See [bloodletter's release workflow](.github/workflows/release.yml) for a working example.
