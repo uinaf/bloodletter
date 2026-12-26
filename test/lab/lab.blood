@@ -186,7 +186,7 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
     let got = std.json.decode<ResultState>(out.stdout)?.state
     if got != want { std.sys.Stdio.eprintln("${run.mode} ${s.fault} ${s.boundary}: $got expected $want ${out.stderr}") }
     assert got == want
-    if run.mode == "publish" && (got == "complete" || got == "superseded") {
+    if run.mode == "publish" {
         assert std.sys.Fs.read_text("${s.dir}/output")? == "state=$got\n"
     }
     let code: u8 = if got == "complete" || got == "superseded" { 0 } else { 1 }
