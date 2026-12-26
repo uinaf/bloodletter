@@ -58,20 +58,21 @@ priv fn publish() needs { Host } fails { std.sys.IoError, std.Malformed, std.Ove
         act(mut s, Run { mode: "publish", owner: "123", attempt: "1", invalid: invalid.clone() }, "usage")?
         assert s.tag_requests + s.requests.len() == 0
     }
-    for scenario in ["success", "stale", "changed draft", "lost upload", "corrupt download", "lost publication"] {
+    for scenario in ["success", "stale", "advance main", "changed draft", "lost upload", "corrupt download", "lost publication"] {
         let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
         defer std.r#test.TempDir.close(move temp)?
         let s = setup(temp.path(), "recall")?
         if scenario == "stale" { s.main_sha = "0000000000000000000000000000000000000000" }
-        if scenario == "changed draft" { s.fault = scenario.clone() }
+        if scenario == "changed draft" || scenario == "advance main" { s.fault = scenario.clone() }
         s.damage = scenario == "corrupt download"
         if scenario.starts_with("lost") {
             s.fault = "loss"
             s.boundary = if scenario == "lost upload" { 2 } else { 6 }
         }
-        let want = if s.boundary > 0 { "unresolved" } else if scenario == "success" { "complete" }
+        let want = if s.boundary > 0 { "unresolved" } else if scenario == "success" || scenario == "advance main" { "complete" }
             else if scenario == "stale" { "superseded" } else { "conflict" }
         act(mut s, Run { mode: "publish", owner: "123", attempt: "1" }, want)?
+        if scenario == "advance main" { assert s.main_sha != s.tag && s.tag == s.plan.sha }
         let writes: u64 = if scenario == "stale" { 0 } else if scenario == "changed draft" { 1 }
             else if s.damage { 5 } else if scenario == "lost upload" { 2 } else { 6 }
         verify_changes(s, writes)
@@ -116,5 +117,35 @@ priv fn publish() needs { Host } fails { std.sys.IoError, std.Malformed, std.Ove
         assert s.tag_requests == 1 && s.reads.len() == 0
         verify_changes(s, if boundary == 1 { 1 } else { 2 })
     }
-    std.sys.Stdio.eprintln("Publisher: 7 invalid contexts, 6 archive and 3 workflow socket trials passed")
+    for fault in ["tag response", "failed setup"] {
+        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let s = setup(temp.path(), ".github")?
+        act(mut s, Run { mode: "prepare-workflow" }, "complete")?
+        let writer = Run { mode: "publish", owner: "123", attempt: "1" }
+        if fault == "tag response" {
+            s.fault = fault.clone()
+            act(mut s, writer, "unresolved")?
+            assert s.tag == s.plan.sha
+        }
+        seed(mut s, 1, "writer failed")
+        let retry = Run { mode: "publish", owner: "123", attempt: "2" }
+        act(mut s, retry, "reconcile")?
+        assert s.requests.is_empty()
+        if fault == "tag response" {
+            s.changes.push("maintainer")
+            s.release.draft = false
+            s.release.immutable = true
+            s.release.target_commitish = s.plan.sha.clone()
+            s.release.author.login = "maintainer"
+            s.release.body = "Release notes\n"
+            act(mut s, retry, "complete")?
+            assert s.requests.is_empty()
+        } else {
+            assert s.tag_requests == 0
+            act(mut s, Run { mode: "publish", owner: "124", attempt: "1" }, "complete")?
+        }
+        assert s.tag_requests == 1
+    }
+    std.sys.Stdio.eprintln("Publisher: 7 invalid contexts, 7 archive and 5 workflow socket trials passed")
 }
