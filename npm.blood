@@ -124,7 +124,15 @@ priv fn npm_read(url: str, archive: bool) -> NpmResponse needs { std.sys.Process
     let cmd = std.sys.command("curl")
     cmd.timeout_ns = 20000000000
     cmd.args = move args
-    let output = std.sys.Process.run(cmd)?.stdout
+    let result = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => {
+            if output.status == (.Code { code: 28 }) { return .Pending }
+            fail std.sys.Nonzero { output }
+        },
+        std.sys.IoError { kind: .TimedOut, .. } => return .Pending,
+        _ => ?,
+    }
+    let output = result.stdout
     let response = output.rsplit_once("\n") catch { std.NotFound { .. } => return .Refused }
     let status = response.after.clone()
     if status == "404" || status == "429" || status.starts_with("5") { return .Pending }

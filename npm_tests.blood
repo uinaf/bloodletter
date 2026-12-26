@@ -88,6 +88,9 @@ priv layer NpmFixture(move fault: str): std.sys.Process needs { std.sys.Process 
         } else if cmd.program == "gh" && args.contains("repos/Org/Tool/commits/tags/v2.0.0") && args.contains("GET") {
             if fault == "tag" { r#"{"sha":"other"}"# } else { "{\"sha\":\"${p.sha}\"}" }
         } else if cmd.program == "curl" && args.contains("https://registry.npmjs.org/@org%2ftool") {
+            if fault == "timeout" && count == 0 {
+                return std.sys.Output { status: .Code { code: 28 }, stdout: "partial", stderr: "timeout" }
+            }
             if fault == "pending" && count < schedule.len() { "\n429" }
             else if fault == "missing" { "\n404" }
             else if fault == "unavailable" { "\n503" }
@@ -99,7 +102,7 @@ priv layer NpmFixture(move fault: str): std.sys.Process needs { std.sys.Process 
             if fault == "proof" { "{\"attestations\":[]}\n200" }
             else { "{\"attestations\":[{\"predicateType\":\"https://slsa.dev/provenance/v1\",\"bundle\":{\"test\":true}}]}\n200" }
         } else if cmd.program == "sleep" && count < schedule.len() && args[0] == schedule[count] &&
-            (fault == "pending" || fault == "missing" || fault == "unavailable" || fault == "proof") {
+            (fault == "pending" || fault == "missing" || fault == "unavailable" || fault == "proof" || fault == "timeout") {
             delays.store(count + 1, .Relaxed)
             ""
         } else if cmd.program == "gh" && args == ["attestation", "verify", "payload/package.tgz", "--repo", "Org/Tool",
@@ -125,7 +128,7 @@ test "npm inspection retries pending evidence within budget and propagates verif
         std.sys.Env.Test.set("PREVIOUS", p.previous)
         std.sys.Env.Test.set("VERSION", p.version)
         std.sys.Env.Test.set("DIGEST", p.hash)
-        for cause in ["ok", "pending", "missing", "unavailable", "proof", "denied", "payload/package.tgz", "registry.tgz", "tag", "signature"] {
+        for cause in ["ok", "pending", "timeout", "missing", "unavailable", "proof", "denied", "payload/package.tgz", "registry.tgz", "tag", "signature"] {
             let fault = cause.clone()
             provide { NpmFixture(move fault) } {
                 let result = inspect_npm() catch {
@@ -135,7 +138,7 @@ test "npm inspection retries pending evidence within budget and propagates verif
                     },
                     _ => ?
                 }
-                if cause == "ok" || cause == "pending" {
+                if cause == "ok" || cause == "pending" || cause == "timeout" {
                     assert result == .Complete
                     assert std.sys.Fs.read_text("provenance.json")? == r#"{"test":true}"#
                 } else if cause == "missing" || cause == "unavailable" || cause == "proof" {

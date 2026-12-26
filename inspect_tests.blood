@@ -1,5 +1,53 @@
 namespace bloodletter
 
+priv layer ArchiveFixture(timeout: bool): std.sys.Process needs { std.sys.Process, std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let hash = example().assets[0].digest[7..].clone()
+        if cmd.args[0] == "attestation" && timeout { fail std.sys.io(.TimedOut, "gh") }
+        if cmd.args[0] == "release" && cmd.args[1] == "download" {
+            let dir = cmd.args[6]
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text("$dir/tool.tar.gz", "archive")?
+            std.sys.write_text("$dir/SHA256SUMS", "$hash  tool.tar.gz\n")?
+        }
+        let out = std.sys.Process.run_status(cmd)?
+        if cmd.args.contains("repos/org/tool/releases/42") {
+            let release = std.json.decode<Release>(out.stdout) catch {
+                std.json.Bad { .. } => fail std.sys.io(.Invalid, "release fixture")
+            }
+            release.assets.push(Upload { id: 2, name: "SHA256SUMS", digest: "sha256:$hash", state: "uploaded" })
+            out.stdout = std.json.encode(release)
+        }
+        out
+    }
+    ..
+}
+
+test "attestation timeout leaves verification retryable in the same directory" {
+    let p = example()
+    let hash = p.assets[0].digest[7..].clone()
+    let proof = "{\"verificationResult\":{\"statement\":{\"subject\":[{\"uri\":\"pkg:github/org/tool@v1.0.0\",\"digest\":{\"sha1\":\"${p.sha}\"}},{\"name\":\"tool.tar.gz\",\"digest\":{\"sha256\":\"$hash\"}},{\"name\":\"SHA256SUMS\",\"digest\":{\"sha256\":\"$hash\"}}]}}}"
+    p.assets = []
+    provide { std.sys.Host } {
+        let work = std.r#test.TempDir.new()?
+        defer work.close()?
+        let dir = work.path()
+        provide { std.sys.Process.Test, ReleaseFixture(proof.clone()), ArchiveFixture(true) } {
+            let timed_out = try { let _ = verify(p.clone(), "SHA256SUMS", ["tool.tar.gz"], dir)?; false } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => true,
+                _ => ?,
+            }
+            assert timed_out
+        }
+        assert std.sys.Fs.list(dir)?.is_empty()
+        provide { std.sys.Process.Test, ReleaseFixture(move proof), ArchiveFixture(false) } {
+            assert verify(move p, "SHA256SUMS", ["tool.tar.gz"], dir)? == .Complete
+        }
+        assert std.sys.Fs.exists("$dir/verified.json")?
+        assert std.sys.Fs.exists("$dir/received/tool.tar.gz")?
+    }
+}
+
 test "verify rejects ambiguous inputs before contacting GitHub" {
     provide { std.sys.MemFs, std.sys.Process.Test } {
         let p = example()
