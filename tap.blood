@@ -35,8 +35,48 @@ priv fn tap_asset(p: Plan, tool: str, platform: str) -> Option<Asset> {
     found
 }
 
+priv fn app_cask(p: Plan, text: str) -> Tap {
+    let lines = text.split("\n")
+    if lines.len() < 7 || lines[0] != "cask \"slopwake\" do" || lines[3] != "" ||
+        !text.trim().ends_with("\nend") ||
+        lines[4] != r#"  url "https://github.com/uinaf/slopwake/releases/download/v#{version}/slopwake-#{version}-macos-universal.zip""# {
+        return .Conflict
+    }
+    let app = false
+    for i in 5..lines.len() {
+        let line = lines[i].trim()
+        if line.starts_with("app ") {
+            if app || line != "app \"slopwake.app\"" { return .Conflict }
+            app = true
+        }
+        if line.starts_with("version") || line.starts_with("sha256") ||
+            (line.starts_with("url") && line != "url :url") { return .Conflict }
+    }
+    if !app { return .Conflict }
+    let version = lines[1].split("\"")
+    let hash = lines[2].split("\"")
+    if version.len() != 3 || hash.len() != 3 || lines[1] != "  version \"${version[1]}\"" ||
+        lines[2] != "  sha256 \"${hash[1]}\"" { return .Conflict }
+    let old = p.clone()
+    old.tag = "v${version[1]}"
+    if !valid_source(old) || hash[1].len() != 64 || !in_alphabet(hash[1], "0123456789abcdef") { return .Conflict }
+    let name = "slopwake-${p.tag[1..]}-macos-universal.zip"
+    if p.assets.len() != 2 { return .Conflict }
+    let zip = if p.assets[0].name == name { 0 } else { 1 }
+    let manifest = p.assets[1 - zip].name
+    if p.assets[zip].name != name || (manifest != "SHA256SUMS" && manifest != "checksums.txt") { return .Conflict }
+    lines[2] = "  sha256 \"${p.assets[zip].digest[7..]}\""
+    if newer_tag(old.tag, p.tag) { return .Newer }
+    lines[1] = "  version \"${p.tag[1..]}\""
+    let proposed = std.text.join(lines, "\n")
+    if proposed == text { return .Current }
+    if old.tag == p.tag { return .Conflict }
+    .Update { formula: proposed }
+}
+
 priv fn tap(p: Plan, formula: str) -> Tap {
     if !valid(p) { return .Conflict }
+    if p.repo == "uinaf/slopwake" { return app_cask(p, formula) }
     let tool = p.repo.split("/")[1].clone()
     let home = "https://github.com/${p.repo}"
     let base = "$home/releases/download/"
@@ -94,11 +134,12 @@ priv fn propose(p: Plan, path: str) -> Outcome needs { std.sys.Fs, std.sys.Stdio
     match tap(p, std.sys.Fs.read_text(path)?) {
         .Update { formula } => {
             let name = p.repo.split("/")[1].clone()
-            std.sys.Fs.make_dir_all("proposal/Formula")?
-            std.sys.write_text("proposal/Formula/$name.rb", formula)?
+            let dir = if p.repo == "uinaf/slopwake" { "proposal/Casks" } else { "proposal/Formula" }
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text("$dir/$name.rb", formula)?
         },
-        .Current => std.sys.Stdio.eprintln("Formula matches ${p.tag}"),
-        .Newer => std.sys.Stdio.eprintln("Formula is newer than ${p.tag}"),
+        .Current => std.sys.Stdio.eprintln("Tap matches ${p.tag}"),
+        .Newer => std.sys.Stdio.eprintln("Tap is newer than ${p.tag}"),
         .Conflict => return .Conflict,
     }
     .Complete
