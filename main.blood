@@ -41,9 +41,14 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.s
         let plan = std.json.decode<Plan>(std.sys.Fs.read_text("verified.json")?)?
         return propose(plan, args[1])?
     }
-    if !args.is_empty() && (args[0] == "verify" || args[0] == "prepare") {
-        if args.len() < 6 { return .Usage }
+    if !args.is_empty() && (args[0] == "verify" || args[0] == "prepare" || args[0] == "prepare-workflow") {
+        if args.len() < 4 { return .Usage }
         let source = Plan { repo: args[1].clone(), tag: args[2].clone(), sha: args[3].clone(), assets: [] }
+        if args[0] == "prepare-workflow" {
+            if args.len() != 4 { return .Usage }
+            return prepare_workflow(source)?
+        }
+        if args.len() < 6 { return .Usage }
         let archives = if args.len() == 6 { args[5].lines() } else { args.slice(5, args.len()) }
         if args[0] == "prepare" { return prepare(move source, args[4], archives)? }
         return verify(move source, args[4], archives)?

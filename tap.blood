@@ -75,7 +75,7 @@ priv fn app_cask(p: Plan, text: str) -> Tap {
 }
 
 priv fn tap(p: Plan, formula: str) -> Tap {
-    if !valid(p) { return .Conflict }
+    if workflow_repo(p) || !valid(p) { return .Conflict }
     if p.repo == "uinaf/slopwake" { return app_cask(p, formula) }
     let tool = p.repo.split("/")[1].clone()
     let home = "https://github.com/${p.repo}"
