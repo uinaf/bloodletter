@@ -66,15 +66,17 @@ priv struct Draft {
     priv draft: bool
 }
 
-priv fn command(program: str, move args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+priv fn command(program: str, move args: Vec<str>, seconds: u64 = 15) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let cmd = std.sys.command(program)
     cmd.args = move args
-    cmd.timeout_ns = 15000000000
+    cmd.timeout_ns = seconds * 1000000000
     std.sys.Process.run(cmd)?.stdout.trim()
 }
 
 priv fn request(source: Source, path: str, options: Vec<str>, upload: bool) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let args: Vec<str> = ["--disable", "--silent", "--show-error", "--noproxy", "*", "--max-time", "12", "--globoff"]
+    let transfer = upload || options.contains("Accept: application/octet-stream")
+    let limit = if transfer { "60" } else { "12" }
+    let args: Vec<str> = ["--disable", "--silent", "--show-error", "--noproxy", "*", "--max-time", limit, "--globoff"]
     let origin = match source {
         .Simulator => {
             args.push("--unix-socket")
@@ -93,7 +95,7 @@ priv fn request(source: Source, path: str, options: Vec<str>, upload: bool) -> s
     }
     for option in options { args.push(option.clone()) }
     args.push("$origin/$path")
-    command("curl", move args)?
+    command("curl", move args, if transfer { 65 } else { 15 })?
 }
 
 priv fn digest(path: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {

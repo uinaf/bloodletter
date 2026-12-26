@@ -87,7 +87,7 @@ priv fn verify_macos(binary: str, identifier: str, team: str) -> Outcome needs {
         std.sys.Fs.stat(binary)?.kind != .File { return .Usage }
     let policy = "identifier \"$identifier\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team\" and notarized"
     let cmd = std.sys.command("/usr/bin/codesign")
-    cmd.args = ["--verify", "--strict", "--all-architectures", "-R=$policy", std.sys.Fs.resolve(binary)?]
+    cmd.args = ["--verify", "--strict", "--all-architectures", "-R=$policy", "-vv", "--check-notarization", std.sys.Fs.resolve(binary)?]
     cmd.timeout_ns = 60000000000
     let _ = std.sys.Process.run(cmd)?
     .Complete
