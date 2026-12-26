@@ -1,6 +1,5 @@
 Package {
     name: "bloodletter"
-    version: "0.1.0"
     entry: "bloodletter.main"
     toolchain: "0.0.23"
     caps: [.Fs, .Process, .Stdio, .Env]

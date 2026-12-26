@@ -155,7 +155,6 @@ priv fn deliver(p: Plan, run: str, attempt: str, source: Source) -> Outcome need
         if !valid(p) || !verified_inputs(p)? { return .Conflict }
     }
     let mode: Mode = .Fresh
-    let count = 0u64
     for _ in 0..p.assets.len() + 3 {
         let result = step(p, run, mode, source)?
         if source is .GitHub {
@@ -174,8 +173,8 @@ priv fn deliver(p: Plan, run: str, attempt: str, source: Source) -> Outcome need
                 else { mode = .Reconcile }
             },
             .Advanced { id } => {
-                count += 1
-                mode = .Continue { count: count, id: id }
+                let .Continue { count, .. } = mode else { return .Conflict }
+                mode = .Continue { count: count + 1, id: id }
             },
             .Wait => return .Reconcile,
             .Unresolved => return .Reconcile,
@@ -199,7 +198,7 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source) -> Outcome needs { s
     let ids = [i for i in 0..releases.len() if releases[i].tag_name == p.tag]
     if ids.len() > 1 { return .Conflict }
     if ids.is_empty() {
-        if mode == .Reconcile { return .Reconcile }
+        if mode == .Reconcile || releases.len() >= 99 { return .Reconcile }
         if mode != .Start && mode != .Fresh { return .Wait }
         return start(p, base, owner, source)?
     }
@@ -208,7 +207,7 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source) -> Outcome needs { s
     let path = "$base/releases/${listed.id}"
     let current = std.json.decode<Release>(request(source, path, ["--fail"], false)?)?
     if current.id != listed.id { return .Conflict }
-    if std.json.encode(current) != std.json.encode(listed) { return .Wait }
+    if current != listed { return .Wait }
     let action = decide(p, owner, current)
     if action == .Conflict { return .Conflict }
     if (mode == .Reconcile || mode == .Fresh) && current.draft { return .Reconcile }
@@ -245,7 +244,7 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source) -> Outcome needs { s
         },
         .Publish => {
             let final = std.json.decode<Release>(request(source, path, ["--fail"], false)?)?
-            if std.json.encode(final) != std.json.encode(current) { return .Wait }
+            if final != current { return .Wait }
             outcome(write(source, path, .Publish)?, "200")
         },
     }

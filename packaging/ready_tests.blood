@@ -1,0 +1,39 @@
+namespace packaging
+
+priv layer Releases: std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let text = if cmd.program == "git" {
+            "v1.10.0\nv1.9.0\n"
+        } else if cmd.program == "gh" && cmd.args[1].ends_with("/git/ref/heads/main") {
+            r#"{"object":{"sha":"current","type":"commit"}}"#
+        } else if cmd.args[1] == "repos/org/draft/releases/tags/v1.10.0" {
+            r#"{"draft":true,"immutable":true}"#
+        } else if cmd.args[1] == "repos/org/mutable/releases/tags/v1.10.0" {
+            r#"{"draft":false,"immutable":false}"#
+        } else if cmd.args[1] == "repos/org/done/releases/tags/v1.10.0" {
+            r#"{"draft":false,"immutable":true}"#
+        } else {
+            fail std.sys.io(.NotFound, cmd.program)
+        }
+        std.sys.Output { status: .Code { code: 0 }, stdout: move text, stderr: "" }
+    }
+    ..
+}
+
+test "only current main and an immutable published latest tag allow publication" {
+    provide { std.sys.Process.Test, Releases } {
+        ready("org/done", "current")?
+        let stale = try { ready("org/done", "previous")?; false } catch {
+            Rejected { reason } => reason.starts_with("main moved"),
+            _ => ?,
+        }
+        assert stale
+        for repo in ["org/draft", "org/mutable"] {
+            let pending = try { ready(repo, "current")?; false } catch {
+                Rejected { reason } => reason.contains("v1.10.0"),
+                _ => ?,
+            }
+            assert pending
+        }
+    }
+}

@@ -1,6 +1,6 @@
 namespace bloodletter
 
-@derive(std.Json)
+@derive(std.Json, std.Eq)
 priv struct Asset {
     priv name: str
     priv digest: str
@@ -14,10 +14,10 @@ priv struct Plan {
     priv assets: Vec<Asset>
 }
 
-@derive(std.Json)
+@derive(std.Json, std.Eq)
 priv struct Author { priv login: str }
 
-@derive(std.Json)
+@derive(std.Json, std.Eq)
 priv struct Upload {
     priv id: u64
     priv name: str
@@ -25,7 +25,7 @@ priv struct Upload {
     priv digest: str
 }
 
-@derive(std.Json)
+@derive(std.Json, std.Eq)
 priv struct Release {
     priv id: u64
     priv tag_name: str

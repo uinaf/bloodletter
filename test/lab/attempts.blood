@@ -1,0 +1,100 @@
+namespace lab
+
+@derive(std.Json)
+priv struct Repository { priv full_name: str = "uinaf/recall" }
+
+@derive(std.Json)
+priv struct Attempt {
+    priv id: u64 = 123
+    priv run_attempt: u64
+    priv head_sha: str
+    priv repository: Repository
+    priv head_branch: str = "main"
+    priv path: str = ".github/workflows/release.yml"
+    priv event: str = "push"
+    priv status: str = "completed"
+    priv conclusion: str = "failure"
+}
+
+@derive(std.Json)
+priv struct Step { priv name: str }
+
+@derive(std.Json)
+priv struct Job {
+    priv run_id: u64 = 123
+    priv run_attempt: u64
+    priv head_sha: str
+    priv name: str = "publish"
+    priv status: str = "completed"
+    priv conclusion: str = "skipped"
+    priv steps: Vec<Step> = []
+}
+
+@derive(std.Json)
+priv struct Page { priv total_count: u64, priv jobs: Vec<Job> }
+
+priv fn seed(mut s: Lab, n: u64, fault: str) {
+    let path = "/repos/${s.plan.repo}/actions/runs/123/attempts/$n"
+    let zero = "0000000000000000000000000000000000000000"
+    let run = Attempt { run_attempt: n, head_sha: s.plan.sha.clone(), repository: Repository {} }
+    if fault == "wrong attempt" { run.run_attempt += 1 }
+    if fault == "wrong commit" { run.head_sha = zero.clone() }
+    if fault == "other repo" { run.repository.full_name = "other/recall" }
+    if fault == "wrong workflow" { run.path = ".github/workflows/verify.yml" }
+    if fault == "wrong branch" { run.head_branch = "other" }
+    if fault == "PR" { run.event = "pull_request" }
+    if fault == "unfinished" { run.status = "in_progress" }
+    if fault == "successful no-op" { run.conclusion = "success" }
+    if fault == "cancelled" { run.conclusion = "cancelled" }
+    if fault != "missing history" {
+        s.history.insert(path.clone(), if fault == "malformed" { "{}" } else { std.json.encode(run) })
+    }
+    if fault == "missing jobs endpoint" { return }
+    let build = Job { run_attempt: n, head_sha: s.plan.sha.clone(), name: "build", conclusion: "failure" }
+    let writer = Job { run_attempt: n, head_sha: s.plan.sha.clone() }
+    if fault == "wrong run" { writer.run_id += 1 }
+    if fault == "wrong job SHA" { writer.head_sha = zero }
+    if fault == "nested" || fault == "nested publisher ran" { writer.name = "publish / publish" }
+    if fault == "renamed writer" { writer.name = "ship" }
+    if fault == "writer failed" { writer.conclusion = "failure" }
+    if fault == "writer cancelled" { writer.conclusion = "cancelled" }
+    if fault == "writer succeeded" || fault == "nested publisher ran" { writer.conclusion = "success" }
+    if fault == "writer ran a step" { writer.steps.push(Step { name: "Publish" }) }
+    let jobs: Vec<Job> = [build, writer.clone()]
+    if fault == "duplicate writer" { jobs.push(writer) }
+    if fault == "missing jobs" { jobs.clear() }
+    let count = if fault == "partial page" { 101 } else { jobs.len() }
+    s.history.insert("$path/jobs?per_page=100", std.json.encode(Page { total_count: count, jobs }))
+}
+
+priv fn attempts() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    for n in [2u64, 3u64, 9u64] {
+        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let s = setup(temp.path(), "recall")?
+        for i in 1u64..n { seed(mut s, i, if n == 3 { "nested" } else { "" }) }
+        act(mut s, deliver("$n", true), "complete")?
+        assert s.history_reads == 2 * (n - 1)
+        assert s.tag_requests == 1
+        verify_changes(s, 6)
+        visibility(mut s, true)
+        seed(mut s, n, "writer failed")
+        act(mut s, deliver("${n + 1}", false), "reconcile")?
+        assert s.tag_requests == 1
+        verify_changes(s, 6)
+    }
+    for fault in ["writer failed", "writer succeeded", "writer cancelled", "writer ran a step", "nested publisher ran",
+        "renamed writer", "duplicate writer", "missing jobs", "partial page", "missing history", "missing jobs endpoint",
+        "malformed", "wrong run", "wrong job SHA", "wrong attempt", "wrong commit", "other repo", "wrong workflow",
+        "wrong branch", "PR", "unfinished", "successful no-op", "cancelled"] {
+        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let s = setup(temp.path(), "tiny")?
+        s.fault = fault.clone()
+        seed(mut s, 1, fault)
+        seed(mut s, 2, "")
+        act(mut s, deliver("3", true), "reconcile")?
+        assert s.history_reads > 0 && s.tag_requests + s.requests.len() == 0
+    }
+    std.sys.Stdio.eprintln("Attempts 2, 3 and 9 passed; 23 unsafe histories refused")
+}

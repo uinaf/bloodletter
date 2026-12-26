@@ -1,7 +1,5 @@
 [tools]
 "github:anomalyco/blood" = "v0.0.23"
-bun = "1.5.0"
-node = "24.24.0"
 
 [settings]
 lockfile = true
@@ -9,6 +7,32 @@ lockfile = true
 [tasks.build]
 description = "Build the native CLI"
 run = "blood build --release -o ./bloodletter"
+
+[tasks.packaging]
+description = "Check and build the Linux release helper"
+dir = "packaging"
+env.BLOOD_NO_VERDICT_CACHE = "1"
+run = [
+  "blood check",
+  "blood lint",
+  "blood test --release",
+  "blood build --release -o ./.blood/release-tool",
+]
+
+[tasks.lab]
+description = "Exercise the compiled CLI on a local socket"
+dir = "test/lab"
+run = [
+  "blood check",
+  "blood lint",
+  "blood test --release",
+  "blood run --release",
+]
+
+[tasks.check-live]
+hide = true
+dir = "test/live"
+run = ["blood check", "blood lint"]
 
 [tasks.verify]
 description = "Check Blood and run isolated delivery and recovery trials"
@@ -18,22 +42,26 @@ run = [
   "blood lint",
   "blood test --release",
   "mise run build",
-  "npm ci --ignore-scripts --no-audit --no-fund",
-  "node_modules/.bin/tsc --noEmit --skipLibCheck --strict --types bun --target esnext --module preserve --allowImportingTsExtensions test/*.ts",
-  "bun test/test.ts",
-  "bun test/delivery.ts",
-  "bun test/attempts.ts",
-  "bun test/publish.ts",
-  "node_modules/.bin/tear test test/recovery.tear.ts --runs 50 --seed 17",
+  "mise run packaging",
+  "mise run check-live",
+  "mise run lab",
 ]
 
 [tasks.live]
 description = "Read and verify two historical releases and four workflow histories"
 depends = ["verify"]
-env.BLOODLETTER_FIXTURES = "live"
 run = [
-  "python3 test/live/fixtures.py",
-  "python3 test/live/live.py",
-  "python3 test/live/history.py",
-  "bun test/delivery.ts",
+  "mise run fixtures",
+  "mise run replay",
 ]
+
+[tasks.fixtures]
+hide = true
+dir = "test/live"
+run = "blood run --release"
+
+[tasks.replay]
+hide = true
+dir = "test/lab"
+env.BLOODLETTER_FIXTURES = "live"
+run = "blood run --release -- delivery"

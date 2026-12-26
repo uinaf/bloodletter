@@ -1,0 +1,20 @@
+namespace bloodletter
+
+test "signed subjects require exactly one source and each asset once, with no extra fields" {
+    let plan = Plan {
+        repo: "uinaf/example", tag: "v1", sha: "commit",
+        assets: [Asset { name: "archive", digest: "sha256:hash" }]
+    }
+    let source = r#"{"uri":"pkg:github/uinaf/example@v1","digest":{"sha1":"commit"}}"#
+    let asset = r#"{"digest":{"sha256":"hash"},"name":"archive"}"#
+    let proof = "{\"verificationResult\":{\"statement\":{\"subject\":[$asset,$source]}}}"
+    assert signed(proof, plan)?
+    assert !signed(proof.replace("commit", "other"), plan)?
+    assert !signed(proof.replace("example", "other"), plan)?
+    assert !signed(proof.replace("hash", "other"), plan)?
+    assert !signed(proof.replace(asset, source), plan)?
+    assert !signed(proof.replace(source, asset), plan)?
+    assert !signed(proof.replace(asset, "$asset,$asset"), plan)?
+    assert !signed(proof.replace("\"name\"", "\"extra\":null,\"name\""), plan)?
+    assert !signed(proof.replace("\"sha1\"", "\"extra\":null,\"sha1\""), plan)?
+}

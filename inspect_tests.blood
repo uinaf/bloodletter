@@ -1,0 +1,31 @@
+namespace bloodletter
+
+priv layer ReleaseFixture(move proof: str): std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output {
+        let output = if cmd.program == "shasum" {
+            "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef  received/tool.tar.gz"
+        } else if cmd.args[0] == "release" && cmd.args[1] == "verify" {
+            proof.clone()
+        } else if cmd.args.contains("--paginate") {
+            r#"[[{"id":42,"tag_name":"v1.0.0"}]]"#
+        } else if cmd.args.contains("repos/org/tool/releases/42") {
+            r#"{"id":42,"tag_name":"v1.0.0","target_commitish":"main","draft":false,"immutable":true,"prerelease":false,"author":{"login":"github-actions[bot]"},"body":"release","assets":[{"id":1,"name":"tool.tar.gz","state":"uploaded","digest":"sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"}]}"#
+        } else {
+            r#"{"object":{"sha":"1234567890abcdef1234567890abcdef12345678"}}"#
+        }
+        std.sys.Output { status: .Code { code: 0 }, stdout: output, stderr: "" }
+    }
+    ..
+}
+
+test "inspect refuses changed signed evidence even when the API and downloads match" {
+    let commit = r#"{"uri":"pkg:github/org/tool@v1.0.0","digest":{"sha1":"1234567890abcdef1234567890abcdef12345678"}}"#
+    let asset = r#"{"name":"tool.tar.gz","digest":{"sha256":"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"}}"#
+    for subjects in ["$commit,$asset", "${commit.replace("1234", "0000")},$asset", "$commit,${asset.replace("1234", "0000")}", "$commit,$asset,$asset"] {
+        let proof = "{\"verificationResult\":{\"statement\":{\"subject\":[$subjects]}}}"
+        provide { std.sys.Process.Test, ReleaseFixture(move proof) } {
+            let expected: Outcome = if subjects == "$commit,$asset" { .Complete } else { .Conflict }
+            assert inspect(example())? == expected
+        }
+    }
+}

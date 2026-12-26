@@ -1,0 +1,53 @@
+namespace lab
+
+priv fn verify_changes(s: Lab, count: u64) {
+    let expected: Vec<str> = ["create"]
+    for a in s.plan.assets { expected.push("upload:${a.name}") }
+    expected.push("publish")
+    assert s.changes == expected.slice(0, count)
+    assert s.requests.len() == count
+}
+
+priv fn visibility(mut s: Lab, stale: bool) {
+    s.invisible = stale
+    s.stale_detail = stale
+}
+
+priv fn deliver(attempt: str, other: bool) -> Run {
+    Run { mode: "deliver", owner: "123", attempt: attempt.clone(), other }
+}
+
+priv fn delivery() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    for name in ["recall", "git-ship"] {
+        for fault in ["normal", "kill", "loss", "stale"] {
+            for boundary in 0u64..7 {
+                if (boundary == 0) != (fault == "normal") { continue }
+                let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+                defer std.r#test.TempDir.close(move temp)?
+                let s = setup(temp.path(), name)?
+                s.boundary = boundary
+                s.fault = fault.clone()
+                let want = if fault == "normal" { "complete" } else if fault == "kill" { "killed" }
+                    else if fault == "loss" { "unresolved" } else { "reconcile" }
+                act(mut s, deliver("1", false), want)?
+                let count = if boundary == 0 { 6 } else { boundary }
+                verify_changes(s, count)
+                visibility(mut s, true)
+                act(mut s, deliver("2", true), "reconcile")?
+                act(mut s, Run { owner: "123", other: true, attempt: "2" }, "usage")?
+                visibility(mut s, false)
+                act(mut s, deliver("3", true), if count == 6 { "complete" } else { "reconcile" })?
+                verify_changes(s, count)
+                assert s.tag_requests == 1
+            }
+            std.sys.Stdio.eprintln("$name $fault: no repeated writes")
+        }
+    }
+    for attempt in ["", "0", "01", "2", "invalid"] {
+        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let s = setup(temp.path(), "tiny")?
+        act(mut s, Run { mode: "deliver", owner: "456", attempt: attempt.clone() }, "reconcile")?
+        assert s.tag_requests + s.requests.len() == 0
+    }
+}

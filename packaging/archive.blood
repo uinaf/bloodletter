@@ -1,0 +1,81 @@
+namespace packaging
+
+priv fn valid_version(version: str) -> bool {
+    let parts = version.split(".")
+    if parts.len() != 3 { return false }
+    for part in parts {
+        if part.is_empty() || (part.len() > 1 && part.starts_with("0")) { return false }
+        for c in part.chars() {
+            if c < '0' || c > '9' { return false }
+        }
+    }
+    true
+}
+
+priv fn target(host: str) -> str fails { Rejected } {
+    if host == "Linux x86_64" { return "x64" }
+    if host == "Linux aarch64" { return "arm64" }
+    fail Rejected { reason: "Unsupported build host: $host" }
+}
+
+priv fn archive(version: str, arch: str) -> str {
+    "bloodletter-$version-linux-$arch.tar.gz"
+}
+
+priv fn pack(name: str) needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { Rejected, std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.create_dir_mode("input", 0o755)?
+    let path = "input/$name"
+    command("tar", ["-czf", path.clone(), "bloodletter"])?
+    if command("tar", ["-tzf", path.clone()])? != "bloodletter" {
+        fail Rejected { reason: "Expected one executable" }
+    }
+    let tmp = std.r#test.TempDir.with_prefix("bloodletter")?
+    defer tmp.close()?
+    command("tar", ["-xzf", path.clone(), "-C", tmp.path()])?
+    let binary = tmp.join("bloodletter")?
+    if std.sys.Fs.stat(binary)?.kind != .File || std.sys.Fs.read(binary)? != std.sys.Fs.read("bloodletter")? {
+        fail Rejected { reason: "Changed binary" }
+    }
+    std.sys.write_text(tmp.join("verified.json")?, r#"{"repo":"invalid","sha":"","tag":"","assets":[]}"#)?
+    let cmd = std.sys.command(binary)
+    cmd.cwd = tmp.path()
+    cmd.args = ["inspect"]
+    cmd.timeout_ns = 10000000000
+    let result = std.sys.Process.run_status(cmd)?
+    let report = std.json.decode<Map<str, str>>(result.stdout) ?? Map.new<str, str>()
+    if result.status != (.Code { code: 1 }) || report.len() != 1 || (report.get("state") ?? "") != "conflict" {
+        fail Rejected { reason: "Packaged inspector did not reject an invalid plan" }
+    }
+}
+
+@derive(std.Json)
+priv struct Asset { priv name: str, priv digest: str }
+
+@derive(std.Json)
+priv struct Plan { priv repo: str, priv sha: str, priv tag: str, priv assets: Vec<Asset> }
+
+priv fn checksum(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("input/$name")?))
+}
+
+priv fn collect(version: str, repo: str, sha: str) needs { std.sys.Fs } fails { Rejected, std.sys.IoError } {
+    let names = [archive(version, "arm64"), archive(version, "x64")]
+    let files = std.sys.Fs.list("input")?
+    if files.len() != names.len() { fail Rejected { reason: "Expected two release archives" } }
+    for file in files {
+        if file.kind != .File || (file.name != names[0] && file.name != names[1]) {
+            fail Rejected { reason: "Unexpected payload: ${file.name}" }
+        }
+    }
+    let sums = ""
+    let assets: Vec<Asset> = []
+    for name in names {
+        let digest = checksum(name)?
+        sums = "$sums$digest  $name\n"
+        assets.push(Asset { name: name.clone(), digest: "sha256:$digest" })
+    }
+    std.sys.write_text("input/SHA256SUMS", sums)?
+    assets.push(Asset { name: "SHA256SUMS", digest: "sha256:${checksum("SHA256SUMS")?}" })
+    let plan = Plan { repo: repo.clone(), sha: sha.clone(), tag: "v$version", assets: move assets }
+    std.sys.write_text("verified.json", std.json.encode(plan))?
+}

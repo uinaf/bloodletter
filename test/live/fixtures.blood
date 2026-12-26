@@ -1,0 +1,73 @@
+namespace live
+
+@derive(std.Json)
+priv struct Release {
+    priv id: u64
+    priv tag_name: str
+    priv immutable: bool
+    priv draft: bool
+    priv prerelease: bool
+    priv assets: Vec<Asset>
+}
+
+priv fn gh(move args: Vec<str>) -> str needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("gh")
+    cmd.args = move args
+    cmd.timeout_ns = 90000000000
+    let result = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => {
+            std.sys.Stdio.eprintln("gh ${std.text.join(cmd.args, " ")}: ${output.stderr}")
+            fail std.sys.Nonzero { output }
+        },
+        _ => ?
+    }
+    result.stdout
+}
+
+priv struct Target { priv name: str, priv tag: str, priv sha: str, priv checksums: str }
+
+priv fn collect(staging: str, target: Target) -> Plan
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad, Mismatch } {
+    let Target { name, tag, sha, checksums } = target
+    let repo = "uinaf/$name"
+    let host = "github.com/$repo"
+    let fixture = std.json.decode<Release>(std.sys.Fs.read_text("../$name.json")?)?
+    let release = std.json.decode<Release>(gh(["api", "--hostname", "github.com", "repos/$repo/releases/tags/$tag"])?)?
+    require(release.immutable && !release.draft && !release.prerelease && release.id == fixture.id &&
+        release.tag_name == tag && fixture.tag_name == tag, "$repo release")?
+    let reference = gh(["api", "--hostname", "github.com", "repos/$repo/git/ref/tags/$tag"])?
+    let object = std.json.Cursor.new(reference).field("object")?
+    require(object.field("type")?.as_str()? == "commit" && object.field("sha")?.as_str()? == sha, "$repo tag")?
+    let plan = Plan { repo: repo.clone(), tag: tag.clone(), sha: sha.clone(), assets: fixture.assets }
+    require(plan.assets.len() == 4 && release.assets.len() == 4, "$repo asset count")?
+    for asset in plan.assets { require(release.assets.contains(asset), asset.name)? }
+    let _ = gh(["release", "verify", tag.clone(), "-R", host.clone()])?
+
+    let dir = "$staging/$name"
+    let _ = gh(["release", "download", tag.clone(), "-R", host.clone(), "--dir", dir.clone()])?
+    require(std.sys.Fs.list(dir)?.len() == 4, "$repo files")?
+    let rows: Vec<str> = []
+    for asset in plan.assets {
+        let path = "$dir/${asset.name}"
+        let cmd = std.sys.command("shasum")
+        cmd.timeout_ns = 10000000000
+        cmd.args = ["-a", "256", path.clone()]
+        let hash = std.sys.Process.run(cmd)?.stdout.split("  ")[0]
+        require(asset.digest == "sha256:$hash", path)?
+        let _ = gh(["release", "verify-asset", tag.clone(), path.clone(), "-R", host.clone()])?
+        if std.sys.Fs.exists("../inputs")? {
+            require(std.sys.Fs.read(path)? == std.sys.Fs.read("../inputs/$name/${asset.name}")?, "cached ${asset.name}")?
+        }
+        if asset.name == checksums { continue }
+        rows.push("$hash  ${asset.name}")
+        let _ = gh(["attestation", "verify", path.clone(), "-R", repo.clone(), "--source-digest", sha.clone(),
+            "--source-ref", "refs/heads/main", "--signer-workflow", "$repo/.github/workflows/release.yml"])?
+    }
+    let listed = std.sys.Fs.read_text("$dir/$checksums")?.lines()
+    rows.sort()
+    listed.sort()
+    require(rows.len() == 3 && rows == listed, "$repo checksums")?
+    std.sys.Stdio.write_out("$repo $tag verified\n")?
+    plan
+}

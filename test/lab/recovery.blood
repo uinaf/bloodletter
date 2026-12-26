@@ -1,0 +1,134 @@
+namespace lab
+
+priv fn recovery() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    for name in ["recall", "git-ship"] {
+        for fault in ["kill", "loss"] {
+            let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+            defer std.r#test.TempDir.close(move temp)?
+            let s = setup(temp.path(), name)?
+            s.fault = fault.clone()
+            for i in 0u64..6 {
+                let next = i % 2 == 0
+                let mode = if i == 0 { "start" } else { "resume" }
+                act(mut s, Run { mode, other: !next }, if fault == "kill" { "killed" } else { "unresolved" })?
+                verify_changes(s, i + 1)
+                s.invisible = true
+                act(mut s, Run { other: next }, "wait")?
+                s.invisible = false
+                if i < 5 {
+                    act(mut s, Run { owner: "other", other: next }, "conflict")?
+                    assert s.release.draft
+                    let body = s.release.body.clone()
+                    s.release.body = "unknown"
+                    act(mut s, Run { other: next }, "conflict")?
+                    s.release.body = body
+                }
+                if i == 0 {
+                    s.duplicate = true
+                    act(mut s, Run {}, "conflict")?
+                    s.duplicate = false
+                    let path = "${s.dir}/other/verified.json"
+                    let plan = s.plan.clone()
+                    plan.assets.reverse()
+                    std.sys.write_text(path, std.json.encode(plan))?
+                    act(mut s, Run { other: true }, "conflict")?
+                    std.sys.write_text(path, std.json.encode(s.plan))?
+                }
+                if i >= 4 {
+                    s.damage = true
+                    act(mut s, Run {}, "conflict")?
+                    s.damage = false
+                }
+                verify_changes(s, i + 1)
+            }
+            act(mut s, Run {}, "complete")?
+            act(mut s, Run { owner: "another", other: true }, "complete")?
+            verify_changes(s, 6)
+            std.sys.Stdio.eprintln("$name $fault: recovered across alternating workspaces")
+        }
+    }
+    let start = Run { mode: "start" }
+    for fault in ["race", "tag response", "before draft", "rejection"] {
+        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let s = setup(temp.path(), "tiny")?
+        s.fault = fault.clone()
+        act(mut s, start, if fault == "race" || fault == "rejection" { "reconcile" } else { "unresolved" })?
+        assert !s.tag.is_empty()
+        if fault == "race" {
+            assert s.rejected == 1 && s.tag_requests == 2
+            verify_changes(s, 1)
+        } else {
+            act(mut s, Run { other: true }, "wait")?
+            act(mut s, Run { owner: "run2", mode: "start", other: true }, "reconcile")?
+            assert s.changes.is_empty()
+        }
+    }
+    for phase in ["upload", "publish"] {
+        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let s = setup(temp.path(), "tiny")?
+        act(mut s, start, "inspect")?
+        if phase == "publish" { act(mut s, Run {}, "inspect")? }
+        s.fault = "loss"
+        act(mut s, Run {}, "unresolved")?
+        let count = s.requests.len()
+        let inspect = Run { mode: "reconcile", other: true }
+        visibility(mut s, true)
+        act(mut s, inspect, "reconcile")?
+        verify_changes(s, count)
+        visibility(mut s, false)
+        act(mut s, inspect, if phase == "publish" { "complete" } else { "reconcile" })?
+        verify_changes(s, count)
+        visibility(mut s, true)
+        act(mut s, Run { other: true }, "reconcile")?
+        assert s.rejected == 1 && s.requests.len() == count + 1
+        assert s.requests[count] == s.requests[count - 1]
+    }
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let s = setup(temp.path(), "tiny")?
+    s.read_error = true
+    act(mut s, start, "unresolved")?
+    s.read_error = false
+    std.sys.write_text("${s.dir}/input/sample", "changed")?
+    act(mut s, start, "conflict")?
+    assert s.tag.is_empty()
+    act(mut s, Run { mode: "start", other: true }, "inspect")?
+    std.sys.Fs.remove("${s.dir}/other/verified.json")?
+    act(mut s, Run { other: true }, "unresolved")?
+    s.tag = "0000000000000000000000000000000000000000"
+    act(mut s, Run {}, "conflict")?
+    verify_changes(s, 1)
+    std.sys.Stdio.eprintln("Concurrent claims, ambiguous writes and failed reads passed")
+}
+
+priv fn orders() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let actions = ["resume", "resume", "resume", "replacement", "replacement", "rival", "stale", "fresh", "lost", "normal"]
+    let rng = std.rand.seeded(17)
+    for trial in 0u64..50 {
+        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let s = setup(temp.path(), "tiny")?
+        act(mut s, Run { mode: "start" }, "inspect")?
+        let progress = 1u64
+        for step in 0u64..10 {
+            let op = actions[rng.below(actions.len())].clone()
+            if op == "stale" || op == "fresh" { s.invisible = op == "stale" }
+            else if op == "lost" || op == "normal" { s.fault = if op == "lost" { "loss" } else { "" } }
+            else {
+                let rival = op == "rival"
+                let want = if s.invisible { "wait" } else if progress == 3 { "complete" }
+                    else if rival { "conflict" } else if s.fault == "loss" { "unresolved" } else { "inspect" }
+                let run = Run { owner: if rival { "run2" } else { "run1" }, other: op != "resume" }
+                act(mut s, run, want)?
+                if !s.invisible && !rival && progress < 3 { progress += 1 }
+            }
+            if s.changes.len() != progress || s.requests.len() != progress {
+                std.sys.Stdio.eprintln("seed 17, trial $trial, step $step: $op")
+            }
+            verify_changes(s, progress)
+        }
+    }
+    std.sys.Stdio.eprintln("50 recovery sequences of 10 steps passed (seed 17)")
+}

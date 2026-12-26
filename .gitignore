@@ -7,7 +7,8 @@
 *.o
 *.obj
 /bloodletter
-node_modules/
-/dist/
+/input/
+/verified.json
+/notes.md
 /test/inputs/
-__pycache__/
+/test/.live.blood-tmp-*/

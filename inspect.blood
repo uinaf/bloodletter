@@ -6,6 +6,37 @@ priv struct Summary {
     priv tag_name: str
 }
 
+priv fn fields(object: std.json.Cursor) -> u64 fails { std.json.Bad } {
+    let cursor = object
+    let count = 0u64
+    while cursor.next_field()? is .Some(_) { count += 1 }
+    count
+}
+
+priv fn signed(proof: str, plan: Plan) -> bool fails { std.json.Bad } {
+    let statement = std.json.Cursor.new(proof).field("verificationResult")?.field("statement")?
+    let subjects = statement.field("subject")?
+    let pending = Set.new<str>()
+    for asset in plan.assets {
+        if !pending.insert(asset.name.clone()) { return false }
+    }
+    let source = false
+    while subjects.next_elem()? is .Some(item) {
+        let digest = item.field("digest")?
+        if fields(item)? != 2 || fields(digest)? != 1 { return false }
+        if item.get_field("uri")? is .Some(uri) {
+            if source || uri.as_str()? != "pkg:github/${plan.repo}@${plan.tag}" ||
+                digest.field("sha1")?.as_str()? != plan.sha { return false }
+            source = true
+        } else {
+            let name = item.field("name")?.as_str()?
+            let hash = digest.field("sha256")?.as_str()?
+            if !pending.remove(name) || !plan.assets.contains(Asset { name, digest: "sha256:$hash" }) { return false }
+        }
+    }
+    source && pending.len() == 0
+}
+
 priv fn get(path: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     command("gh", ["api", "--hostname", "github.com", "--method", "GET", path.clone()])?
 }
@@ -19,7 +50,7 @@ priv fn inspect(p: Plan) -> Outcome needs { std.sys.Process } fails { std.sys.Io
     let base = "repos/${p.repo}"
     let tag = "$base/git/ref/tags/${p.tag}"
     if std.json.decode<TagRef>(get(tag)?)?.object.sha != p.sha { return .Conflict }
-    let list = command("gh", ["api", "--hostname", "github.com", "--method", "GET", "--paginate", "--slurp", "$base/releases?per_page=5"])?
+    let list = command("gh", ["api", "--hostname", "github.com", "--method", "GET", "--paginate", "--slurp", "$base/releases?per_page=100"])?
     let pages = std.json.decode<Vec<Vec<Summary>>>(list)?
     let ids: Vec<u64> = []
     for page in pages {
@@ -31,7 +62,8 @@ priv fn inspect(p: Plan) -> Outcome needs { std.sys.Process } fails { std.sys.Io
     let release = std.json.decode<Release>(get("$base/releases/${ids[0]}")?)?
     if release.id != ids[0] || release.draft || decide(p, "", release) != .Complete { return .Conflict }
     let repo = "github.com/${p.repo}"
-    let _ = command("gh", ["release", "verify", p.tag.clone(), "-R", repo.clone()])?
+    let proof = command("gh", ["release", "verify", p.tag.clone(), "-R", repo.clone(), "--format", "json"])?
+    if !signed(proof, p)? { return .Conflict }
     let _ = command("gh", ["release", "download", p.tag.clone(), "-R", repo.clone(), "--dir", "received"])?
     for a in p.assets {
         let path = "received/${a.name}"

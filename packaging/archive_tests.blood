@@ -1,0 +1,47 @@
+namespace packaging
+
+test "only canonical release versions and supported Linux targets name archives" {
+    assert valid_version("0.10.23")
+    for invalid in ["", "1.0", "1.2.", "1..2", "1.2.3.4", "01.2.3", "1.2.3-rc", "1.2.3/x"] {
+        assert !valid_version(invalid)
+    }
+    assert target("Linux aarch64")? == "arm64"
+    assert target("Linux x86_64")? == "x64"
+    assert (target("Darwin arm64") ?? "") == ""
+    assert (target("Linux ppc64") ?? "") == ""
+}
+
+test "collection binds the sorted archive checksums and their exact file bytes to the release" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("input")?
+        let arm = "bloodletter-1.2.3-linux-arm64.tar.gz"
+        let x64 = "bloodletter-1.2.3-linux-x64.tar.gz"
+        std.sys.write_text("input/$x64", "abc\n")?
+        std.sys.write_text("input/$arm", "")?
+        collect("1.2.3", "org/tool", "commit")?
+        let a = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        let x = "edeaaff3f1774ad2888673770c6d64097e391bc362d7d6fb34982ddf0efd18cb"
+        assert std.sys.Fs.read_text("input/SHA256SUMS")? == "$a  $arm\n$x  $x64\n"
+        let plan = std.json.decode<Plan>(std.sys.Fs.read_text("verified.json")?)?
+        assert plan.repo == "org/tool" && plan.sha == "commit" && plan.tag == "v1.2.3"
+        assert plan.assets.len() == 3
+        assert plan.assets[0].name == arm && plan.assets[0].digest == "sha256:$a"
+        assert plan.assets[1].name == x64 && plan.assets[1].digest == "sha256:$x"
+        assert plan.assets[2].name == "SHA256SUMS"
+        assert plan.assets[2].digest == "sha256:66d2bf5baace8b829b93f4f6d587de8ab16563f73c19e14a0ce9107196241750"
+    }
+}
+
+test "collection rejects a different version before writing either output" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("input")?
+        std.sys.write_text("input/bloodletter-1.2.3-linux-arm64.tar.gz", "")?
+        std.sys.write_text("input/bloodletter-1.2.2-linux-x64.tar.gz", "")?
+        let rejected = try { collect("1.2.3", "org/tool", "commit")?; false } catch {
+            Rejected { .. } => true,
+            _ => ?,
+        }
+        assert rejected
+        assert !std.sys.Fs.exists("input/SHA256SUMS")? && !std.sys.Fs.exists("verified.json")?
+    }
+}

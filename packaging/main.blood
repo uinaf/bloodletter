@@ -1,0 +1,43 @@
+namespace packaging
+
+priv struct Rejected { priv reason: str }
+
+priv fn required(name: str) -> str needs { std.sys.Env } fails { Rejected } {
+    let value = std.sys.Env.var(name) ?? ""
+    if value.is_empty() { fail Rejected { reason: "Missing $name" } }
+    value
+}
+
+priv fn command(program: str, move args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.timeout_ns = 30000000000
+    std.sys.Process.run(cmd)?.stdout.trim()
+}
+
+priv fn run() needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { Rejected, std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let args = std.os.args()
+    if args.len() != 1 || (args[0] != "pack" && args[0] != "collect" && args[0] != "ready") {
+        fail Rejected { reason: "Expected pack, collect or ready" }
+    }
+    if args[0] == "ready" { return ready(required("GITHUB_REPOSITORY")?, required("GITHUB_SHA")?)? }
+    let version = required("VERSION")?
+    if !valid_version(version) { fail Rejected { reason: "Invalid version" } }
+    if args[0] == "pack" {
+        let arch = target(command("uname", ["-sm"])?)?
+        pack(archive(version, arch))?
+    } else {
+        collect(version, required("GITHUB_REPOSITORY")?, required("GITHUB_SHA")?)?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let message = try { run()?; return 0 } catch {
+        Rejected { reason } => reason,
+        std.sys.IoError { path, .. } => "I/O failure: $path",
+        std.sys.Nonzero { output } => "Command failed: ${output.stderr}",
+        std.json.Bad { .. } => "Invalid GitHub response",
+    }
+    std.sys.Stdio.eprintln(message)
+    1
+}

@@ -1,0 +1,227 @@
+namespace lab
+
+priv bundle Host = { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Env, std.sys.Stdio }
+
+@derive(std.Json)
+priv struct Asset { priv name: str, priv digest: str, priv id: u64, priv state: str }
+@derive(std.Json)
+priv struct Author { priv login: str }
+@derive(std.Json)
+priv struct Release {
+    priv id: u64
+    priv tag_name: str
+    priv target_commitish: str
+    priv draft: bool
+    priv immutable: bool
+    priv prerelease: bool
+    priv author: Author
+    priv body: str
+    priv assets: Vec<Asset>
+}
+
+@derive(std.Json)
+priv struct Input { priv name: str, priv digest: str }
+@derive(std.Json)
+priv struct Plan { priv repo: str, priv sha: str, priv tag: str, priv assets: Vec<Input> }
+
+priv struct Lab {
+    priv dir: str
+    priv plan: Plan
+    priv bytes: Map<str, Vec<u8>>
+    priv release: Release
+    priv tag: str = ""
+    priv main_sha: str
+    priv existing: u64 = 0
+    priv changes: Vec<str> = []
+    priv requests: Vec<str> = []
+    priv tag_requests: u64 = 0
+    priv rejected: u64 = 0
+    priv reads: Set<u64>
+    priv stale: str = ""
+    priv invisible: bool = false
+    priv stale_detail: bool = false
+    priv duplicate: bool = false
+    priv read_error: bool = false
+    priv damage: bool = false
+    priv fault: str = ""
+    priv boundary: u64 = 0
+    priv history: Map<str, str>
+    priv history_reads: u64 = 0
+}
+
+priv fn digest(data: [u8]) -> str {
+    "sha256:${std.enc.hex_32(std.crypto.sha256(data))}"
+}
+
+priv fn setup(dir: str, name: str) -> Lab needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let fixture = if name == "tiny" { "recall" } else { name.clone() }
+    let release = std.json.decode<Release>(std.sys.Fs.read_text("../$fixture.json")?)?
+    let sha = if fixture == "recall" { "a54eba31ccb35f6d009a358e5aa279612e0f7bff" }
+        else { "2b52d6d3404dc88ede6ea77768e5cfba0b181463" }
+    let files = Map.new<str, Vec<u8>>()
+    if name == "tiny" {
+        files.insert("sample", std.bytes.of_str("trial"))
+    } else {
+        let live = (std.sys.Env.var("BLOODLETTER_FIXTURES") ?? "") == "live"
+        let sums = ""
+        let manifest = ""
+        for a in release.assets {
+            let data: Vec<u8> = [0, 255, 128]
+            if live {
+                data = std.sys.Fs.read("../inputs/$fixture/${a.name}")?
+                assert digest(data) == a.digest
+            } else if a.name.ends_with(".tar.gz") {
+                for i in 0..a.name.len() { data.push(a.name.byte(i)) }
+                let hash = digest(data)
+                sums.push("${hash[7..]}  ${a.name}\n")
+            } else { manifest = a.name.clone() }
+            files.insert(a.name.clone(), move data)
+        }
+        if !live {
+            assert !manifest.is_empty()
+            files.insert(move manifest, std.bytes.of_str(sums))
+        }
+    }
+    let plan = Plan { repo: "uinaf/$fixture", sha, tag: release.tag_name.clone(), assets: [] }
+    for key in files.keys_view() {
+        let .Some(data) = files.get_view(key) else { fail std.Malformed { at: 0 } }
+        plan.assets.push(Input { name: key.clone(), digest: digest(data.view_of()) })
+    }
+    for cwd in [dir.clone(), "$dir/other"] {
+        std.sys.Fs.make_dir_all("$cwd/input")?
+        for key in files.keys_view() {
+            let .Some(data) = files.get_view(key) else { fail std.Malformed { at: 0 } }
+            std.sys.Fs.write("$cwd/input/$key", data)?
+        }
+        std.sys.write_text("$cwd/verified.json", std.json.encode(plan))?
+    }
+    std.sys.Fs.symlink("../github.sock", "$dir/other/github.sock")?
+    release.assets.clear()
+    Lab { dir: dir.clone(), main_sha: plan.sha.clone(), plan, release, bytes: move files, reads: Set.new(), history: Map.new() }
+}
+
+priv struct Run {
+    priv mode: str = "resume"
+    priv owner: str = "run1"
+    priv other: bool = false
+    priv attempt: str = "-"
+    priv invalid: str = ""
+}
+
+priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(std.sys.Fs.resolve("../../bloodletter")?)
+    cmd.timeout_ns = 60000000000
+    cmd.cwd = if run.other { "${s.dir}/other" } else { s.dir.clone() }
+    cmd.args = [run.mode.clone()]
+    if run.mode != "deliver" && run.mode != "publish" { cmd.args.push(run.owner.clone()) }
+    let env: Vec<str> = ["HOME=${cmd.cwd}"]
+    if run.attempt != "-" {
+        env.push("GITHUB_RUN_ATTEMPT=${run.attempt}")
+        env.push("GITHUB_RUN_ID=${run.owner}")
+    }
+    if run.mode == "publish" {
+        if !std.sys.Fs.exists("${s.dir}/bin")? {
+            std.sys.Fs.make_dir_all("${s.dir}/bin")?
+            for tool in ["curl", "gh"] {
+                std.sys.Fs.symlink(std.sys.Process.self_path()?, "${s.dir}/bin/$tool")?
+            }
+            std.sys.Fs.symlink("/usr/bin/shasum", "${s.dir}/bin/shasum")?
+            std.sys.Fs.symlink("/bin/sleep", "${s.dir}/bin/sleep")?
+            std.sys.write_text("${s.dir}/notes.md", "Release notes\n")?
+        }
+        env.push("PATH=${s.dir}/bin")
+        for item in ["GH_TOKEN=fixture", "GITHUB_REPOSITORY=${s.plan.repo}", "GITHUB_SHA=${s.plan.sha}",
+            "GITHUB_ACTIONS=true", "GITHUB_EVENT_NAME=push", "GITHUB_REF=refs/heads/main",
+            "GITHUB_WORKFLOW_REF=${s.plan.repo}/.github/workflows/release.yml@refs/heads/main"] {
+            if !run.invalid.is_empty() && item.split("=")[0] == run.invalid.split("=")[0] { env.push(run.invalid.clone()) }
+            else { env.push(item.clone()) }
+        }
+    } else { env.push("PATH=/usr/bin:/bin") }
+    cmd.env = .Some(move env)
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+}
+
+priv fn serve(mut s: Lab, listener: std.os.Fd, mut child: std.sys.IoChild) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    loop {
+        let fd = std.sys.Unix.accept(listener) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                if child.wait_within(2000000)? is .Some(_) { break }
+                continue
+            },
+            _ => ?
+        }
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.set_nonblocking(fd, false)?
+        let req = receive(fd)?
+        if s.fault == "race" && req.path.ends_with("/git/refs") {
+            s.fault = ""
+            run_child(mut s, listener, Run { mode: "start", owner: "run2", other: true }, "inspect")?
+        }
+        handle(mut s, fd, req, child.pid())?
+    }
+}
+
+@derive(std.Json)
+priv struct ResultState { priv state: str }
+
+priv fn act(mut s: Lab, run: Run, want: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let path = "${s.dir}/github.sock"
+    let listener = std.sys.Unix.listen(path, 8)?
+    defer std.sys.Fs.remove(path)?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    run_child(mut s, listener, run, want)?
+}
+
+priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let child = launch(s, run)?
+    serve(mut s, listener, mut child) catch { e => { std.sys.IoChild.abort(move child); fail e } }
+    let out = std.sys.IoChild.close(move child)?
+    if want == "killed" {
+        assert out.status == .Signal { number: 9 }
+        return
+    }
+    if out.stdout.is_empty() { std.sys.Stdio.eprintln(out.stderr) }
+    let got = std.json.decode<ResultState>(out.stdout)?.state
+    if got != want { std.sys.Stdio.eprintln("${run.mode} ${s.fault} ${s.boundary}: $got expected $want ${out.stderr}") }
+    assert got == want
+    let code: u8 = if got == "complete" { 0 } else { 1 }
+    assert out.status == .Code { code }
+    if got == "unresolved" {
+        if s.read_error { assert out.stderr.contains("503") }
+        else if run.other && !std.sys.Fs.exists("${s.dir}/other/verified.json")? { assert out.stderr.contains("verified.json: not found") }
+        else { assert out.stderr.contains("Empty reply") || out.stderr.contains("reset by peer") }
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let exe = (std.os.argv0_bytes() ?? std.bytes.Bytes.new()).to_str()?
+        if exe == "curl" || exe.ends_with("/curl") { return transport(false, move args)? }
+        if exe == "gh" || exe.ends_with("/gh") { return transport(true, move args)? }
+        let groups: Vec<str> = ["publish", "attempts", "recovery", "orders", "delivery", "boundary"]
+        if args.len() > 1 || (!args.is_empty() && !groups.contains(args[0])) {
+            std.sys.Stdio.eprintln("Expected one of: ${std.text.join(groups, ", ")}")
+            return 2
+        }
+        if args.is_empty() || args[0] == "publish" { publish()? }
+        if args.is_empty() || args[0] == "attempts" { attempts()? }
+        if args.is_empty() || args[0] == "recovery" { recovery()? }
+        if args.is_empty() || args[0] == "orders" { orders()? }
+        if args.is_empty() || args[0] == "delivery" { delivery()? }
+        if !args.is_empty() && args[0] != "boundary" { return 0 }
+        for n in [98u64, 99u64, 100u64] {
+            let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+            defer std.r#test.TempDir.close(move temp)?
+            let s = setup(temp.path(), "tiny")?
+            s.existing = n
+            let allowed = n == 98
+            act(mut s, Run { mode: "deliver", owner: "123", attempt: "1" }, if allowed { "complete" } else { "reconcile" })?
+            assert s.tag_requests == (if allowed { 1 } else { 0 })
+            verify_changes(s, if allowed { 3 } else { 0 })
+            std.sys.Stdio.eprintln("$n releases passed")
+        }
+        0
+    }
+}
