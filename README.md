@@ -81,7 +81,7 @@ bloodletter verify OWNER/REPO TAG COMMIT CHECKSUMS ARCHIVE...
 ```
 
 Use a fresh private directory. Supply a lightweight tag such as `v1.2.3`, the
-full commit SHA, `SHA256SUMS` or `checksums.txt`, and every `.tar.gz` filename.
+full commit SHA, `SHA256SUMS` or `checksums.txt`, and every `.tar.gz` or `.zip` filename.
 Actions can pass the filenames as one quoted argument, one per line.
 
 The release must be immutable. Each archive needs a build attestation from
@@ -110,6 +110,10 @@ Use `GITHUB_REPOSITORY`, `GITHUB_REF` and `GITHUB_SHA` from the caller.
 Set `SIGNER_SHA` to the reusable workflow's commit and `DIGEST` to the
 tarball's SHA-512 digest in lowercase hex. For example, a patch release
 from `v1.2.3` uses `PREVIOUS=v1.2.3` and `VERSION=1.2.4`.
+
+The package name must match `@owner/repo` in lowercase and the caller must be
+`.github/workflows/release.yml`. Only `uinaf/react-json-logic` must use the
+unscoped name `react-json-logic` and `.github/workflows/ci.yml`.
 
 This checks the Git tag, registry tarball and signed provenance. It doesn't publish to npm.
 

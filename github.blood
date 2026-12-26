@@ -22,6 +22,10 @@ priv struct Publication {
     priv draft: bool
 }
 
+priv fn archive_name(name: str) -> bool {
+    name.ends_with(".tar.gz") || name.ends_with(".zip")
+}
+
 priv fn checksums(p: Plan, dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let list = ""
     let expected = Set.new<str>()
@@ -30,7 +34,7 @@ priv fn checksums(p: Plan, dir: str) -> bool needs { std.sys.Fs } fails { std.sy
             if !list.is_empty() { return false }
             list = asset.name.clone()
         } else {
-            if !asset.name.ends_with(".tar.gz") { return false }
+            if !archive_name(asset.name) { return false }
             expected.insert("${asset.digest[7..]}  ${asset.name}")
         }
     }
@@ -47,7 +51,7 @@ priv fn checksums(p: Plan, dir: str) -> bool needs { std.sys.Fs } fails { std.sy
 priv fn verified_inputs(p: Plan) -> bool needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
     if !checksums(p, "input")? { return false }
     for asset in p.assets {
-        if asset.name.ends_with(".tar.gz") { provenance(p, "input/${asset.name}")? }
+        if archive_name(asset.name) { provenance(p, "input/${asset.name}")? }
     }
     true
 }

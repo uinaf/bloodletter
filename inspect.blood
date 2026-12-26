@@ -74,7 +74,7 @@ priv fn expected_files(p: Plan, manifest: str, archives: Vec<str>) -> Option<Set
     let names = Set.new<str>()
     names.insert(manifest.clone())
     for name in archives {
-        if !leaf(name) || !name.ends_with(".tar.gz") || !names.insert(name.clone()) { return .None }
+        if !leaf(name) || !archive_name(name) || !names.insert(name.clone()) { return .None }
     }
     .Some(move names)
 }
@@ -146,7 +146,7 @@ priv fn evidence(p: Plan, release: Release, dir: str) -> Outcome needs { std.sys
     for a in p.assets {
         let path = "$dir/${a.name}"
         if digest(path)? != a.digest { return .Conflict }
-        if a.name.ends_with(".tar.gz") {
+        if archive_name(a.name) {
             provenance(p, path)?
         }
     }
