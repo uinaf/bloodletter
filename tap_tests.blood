@@ -21,6 +21,13 @@ end
     assert tap(p, current.replace("1.3.0", "1.10.0")) == .Newer
     assert tap(p, current.replace("github.com", "example.com")) == .Conflict
     assert tap(p, current.replace("  app", "  version \"1.2.0\"\n  app")) == .Conflict
+    assert tap(p, current.replace("\n\n", "\n  sha256 \"other\"\n")) == .Conflict
+    assert tap(p, current.replace("end\n", "")) == .Conflict
+    assert tap(p, current.replace("slopwake.app", "other.app")) == .Conflict
+    p.assets[1].name = "checksums.txt"
+    assert tap(p, current) == .Update { formula: next.clone() }
+    p.assets[0].name = "SHA256SUMS"
+    assert tap(p, current) == .Conflict
     p.assets[0].name = "slopwake-1.4.0-macos-arm64.zip"
     assert tap(p, current) == .Conflict
 }

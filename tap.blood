@@ -37,15 +37,22 @@ priv fn tap_asset(p: Plan, tool: str, platform: str) -> Option<Asset> {
 
 priv fn app_cask(p: Plan, text: str) -> Tap {
     let lines = text.split("\n")
-    if lines.len() < 7 || lines[0] != "cask \"slopwake\" do" ||
+    if lines.len() < 7 || lines[0] != "cask \"slopwake\" do" || lines[3] != "" ||
+        !text.trim().ends_with("\nend") ||
         lines[4] != r#"  url "https://github.com/uinaf/slopwake/releases/download/v#{version}/slopwake-#{version}-macos-universal.zip""# {
         return .Conflict
     }
+    let app = false
     for i in 5..lines.len() {
         let line = lines[i].trim()
-        if line.starts_with("version ") || line.starts_with("sha256") ||
-            (line.starts_with("url ") && line != "url :url") { return .Conflict }
+        if line.starts_with("app ") {
+            if app || line != "app \"slopwake.app\"" { return .Conflict }
+            app = true
+        }
+        if line.starts_with("version") || line.starts_with("sha256") ||
+            (line.starts_with("url") && line != "url :url") { return .Conflict }
     }
+    if !app { return .Conflict }
     let version = lines[1].split("\"")
     let hash = lines[2].split("\"")
     if version.len() != 3 || hash.len() != 3 || lines[1] != "  version \"${version[1]}\"" ||
@@ -55,10 +62,10 @@ priv fn app_cask(p: Plan, text: str) -> Tap {
     if !valid_source(old) || hash[1].len() != 64 || !in_alphabet(hash[1], "0123456789abcdef") { return .Conflict }
     let name = "slopwake-${p.tag[1..]}-macos-universal.zip"
     if p.assets.len() != 2 { return .Conflict }
-    for asset in p.assets {
-        if asset.name == name { lines[2] = "  sha256 \"${asset.digest[7..]}\"" }
-        else if asset.name != "SHA256SUMS" { return .Conflict }
-    }
+    let zip = if p.assets[0].name == name { 0 } else { 1 }
+    let manifest = p.assets[1 - zip].name
+    if p.assets[zip].name != name || (manifest != "SHA256SUMS" && manifest != "checksums.txt") { return .Conflict }
+    lines[2] = "  sha256 \"${p.assets[zip].digest[7..]}\""
     if newer_tag(old.tag, p.tag) { return .Newer }
     lines[1] = "  version \"${p.tag[1..]}\""
     let proposed = std.text.join(lines, "\n")
