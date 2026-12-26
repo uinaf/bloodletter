@@ -1,0 +1,12 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/bloodletter
+/node_modules/
+/test/inputs/
+__pycache__/

@@ -1,0 +1,166 @@
+namespace bloodletter
+
+@derive(std.Json)
+priv struct ObjectRef { priv sha: str }
+
+@derive(std.Json)
+priv struct TagRef { priv object: ObjectRef }
+
+@derive(std.Json)
+priv struct Draft {
+    priv tag_name: str
+    priv target_commitish: str
+    priv body: str
+    priv draft: bool
+}
+
+priv fn command(program: str, move args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.timeout_ns = 15000000000
+    std.sys.Process.run(cmd)?.stdout.trim()
+}
+
+priv fn request(path: str, options: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let args: Vec<str> = ["--disable", "--silent", "--show-error", "--noproxy", "*",
+        "--unix-socket", "github.sock", "--max-time", "10", "--globoff"]
+    for option in options { args.push(option.clone()) }
+    args.push("http://localhost/$path")
+    command("curl", move args)?
+}
+
+priv fn digest(path: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let output = command("shasum", ["-a", "256", path.clone()])?
+    "sha256:${output.split("  ")[0]}"
+}
+
+priv enum Mutation {
+    Create { json: str }
+    Upload { name: str }
+    Publish
+}
+
+priv fn write(path: str, change: Mutation) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let method = if change is .Publish { "PATCH" } else { "POST" }
+    let content = if change is .Upload { .. } { "application/octet-stream" } else { "application/json" }
+    let data = match change {
+        .Create { json } => json.clone(),
+        .Upload { name } => "@input/$name",
+        .Publish => r#"{"draft":false}"#,
+    }
+    request(path, ["-X", method, "-H", "Content-Type: $content", "--data-binary", data, "-o", "response", "-w", "%{http_code}"])?
+}
+
+priv fn outcome(status: str, expected: str) -> Outcome {
+    if status == expected { return .Inspect }
+    if status == "422" || status == "409" { return .Reconcile }
+    .Unresolved
+}
+
+priv fn start(p: Plan, base: str, owner: str) -> Outcome needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    for a in p.assets {
+        if digest("input/${a.name}")? != a.digest { return .Conflict }
+    }
+    let body = "{\"ref\":\"refs/tags/${p.tag}\",\"sha\":\"${p.sha}\"}"
+    let status = write("$base/git/refs", .Create { json: body })?
+    if status != "201" { return outcome(status, "201") }
+    let tag = std.json.decode<TagRef>(request("$base/git/ref/tags/${p.tag}", ["--fail"])?)?
+    if tag.object.sha != p.sha { return .Conflict }
+    let draft = Draft { tag_name: p.tag.clone(), target_commitish: p.sha.clone(), body: marker(p, owner), draft: true }
+    outcome(write("$base/releases", .Create { json: std.json.encode(draft) })?, "201")
+}
+
+@derive(Copy, std.Eq)
+priv enum Mode {
+    Start
+    Resume
+    Reconcile
+    Fresh
+    Continue { count: u64, id: Option<u64> }
+}
+
+priv fn deliver(p: Plan, run: str, attempt: str) -> Outcome needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    if !in_alphabet(run, "0123456789") || run.starts_with("0") { return .Usage }
+    if !can_start(p, run, attempt) { return step(p, run, .Reconcile)? }
+    let mode: Mode = .Fresh
+    let count = 0u64
+    for _ in 0..p.assets.len() + 3 {
+        let result = step(p, run, mode)?
+        match result {
+            .Inspect => {
+                if mode == .Fresh { mode = .Continue { count: 0, id: .None } }
+                else { mode = .Reconcile }
+            },
+            .Advanced { id } => {
+                count += 1
+                mode = .Continue { count: count, id: .Some(id) }
+            },
+            .Wait => return .Reconcile,
+            .Unresolved => return .Reconcile,
+            .Usage => return .Usage,
+            .Eligible => return .Usage,
+            .Conflict => return .Conflict,
+            .Reconcile => return .Reconcile,
+            .Complete => return .Complete,
+        }
+    }
+    .Reconcile
+}
+
+priv fn step(p: Plan, run: str, mode: Mode) -> Outcome needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    if !valid(p) || !leaf(run) { return .Conflict }
+    let owner = "$run:${digest("verified.json")?}"
+    let base = "repos/${p.repo}"
+    let tag = "$base/git/ref/tags/${p.tag}"
+    let releases = std.json.decode<Vec<Release>>(request("$base/releases?per_page=100", ["--fail"])?)?
+    if releases.len() >= 100 { return .Reconcile }
+    let ids = [i for i in 0..releases.len() if releases[i].tag_name == p.tag]
+    if ids.len() > 1 { return .Conflict }
+    if ids.is_empty() {
+        if mode == .Reconcile { return .Reconcile }
+        if mode != .Start && mode != .Fresh { return .Wait }
+        return start(p, base, owner)?
+    }
+    if std.json.decode<TagRef>(request(tag, ["--fail"])?)?.object.sha != p.sha { return .Conflict }
+    let listed = releases[ids[0]].clone()
+    let path = "$base/releases/${listed.id}"
+    let current = std.json.decode<Release>(request(path, ["--fail"])?)?
+    if current.id != listed.id { return .Conflict }
+    if std.json.encode(current) != std.json.encode(listed) { return .Wait }
+    let action = decide(p, owner, current)
+    if action == .Conflict { return .Conflict }
+    if (mode == .Reconcile || mode == .Fresh) && current.draft { return .Reconcile }
+    if mode is .Continue { count, id } {
+        if id is .Some(expected) {
+            if expected != current.id { return .Conflict }
+        }
+        if current.assets.len() != count { return .Wait }
+        if action is .UploadAsset { index } {
+            if index != count { return .Conflict }
+        }
+    }
+    if action == .Publish || action == .Complete {
+        for a in current.assets {
+            let _ = request("$base/releases/assets/${a.id}", ["--fail", "-H", "Accept: application/octet-stream", "-o", "download"])?
+            if digest("download")? != a.digest { return .Conflict }
+        }
+        if std.json.decode<TagRef>(request(tag, ["--fail"])?)?.object.sha != p.sha { return .Conflict }
+    }
+    match action {
+        .Conflict => .Conflict,
+        .Wait => .Wait,
+        .Complete => .Complete,
+        .UploadAsset { index } => {
+            let name = p.assets[index].name.clone()
+            if digest("input/$name")? != p.assets[index].digest { return .Conflict }
+            let result = outcome(write("$path/assets?name=$name", .Upload { name: name })?, "201")
+            if result == .Inspect { return .Advanced { id: current.id } }
+            result
+        },
+        .Publish => {
+            let final = std.json.decode<Release>(request(path, ["--fail"])?)?
+            if std.json.encode(final) != std.json.encode(current) { return .Wait }
+            outcome(write(path, .Publish)?, "200")
+        },
+    }
+}

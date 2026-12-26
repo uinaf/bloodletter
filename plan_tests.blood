@@ -1,0 +1,57 @@
+namespace bloodletter
+
+priv fn example() -> Plan {
+    let a = Asset {
+        name: "tool.tar.gz"
+        digest: "sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+    }
+    Plan { repo: "org/tool", tag: "v1.0.0", sha: "1234567890abcdef1234567890abcdef12345678", assets: [a] }
+}
+
+priv fn draft(p: Plan) -> Release {
+    Release {
+        id: 42
+        tag_name: p.tag.clone()
+        target_commitish: p.sha.clone()
+        draft: true
+        immutable: false
+        prerelease: false
+        author: Author { login: "github-actions[bot]" }
+        body: marker(p, "run1")
+        assets: []
+    }
+}
+
+test "only promote a matching draft and require immutability after publication" {
+    let p = example()
+    let r = draft(p)
+    assert decide(p, "run1", r) == .UploadAsset { index: 0 }
+    assert decide(p, "run2", r) == .Conflict
+    r.assets.push(Upload { id: 1, name: p.assets[0].name.clone(), state: "uploaded", digest: p.assets[0].digest.clone() })
+    assert decide(p, "run1", r) == .Publish
+    r.draft = false
+    assert decide(p, "run1", r) == .Wait
+    r.immutable = true
+    assert decide(p, "run1", r) == .Complete
+    r.assets[0].state = "starter"
+    assert decide(p, "run1", r) == .Conflict
+}
+
+test "asset names stay inside the input directory" {
+    let p = example()
+    assert valid(p)
+    for bad in ["../other", "a?b", "a/b", "-n", "%20", "."] {
+        p.assets[0].name = bad.clone()
+        assert !valid(p)
+    }
+}
+
+test "draft identity includes author and commit" {
+    let p = example()
+    let r = draft(p)
+    r.author.login = "other"
+    assert decide(p, "run1", r) == .Conflict
+    r = draft(p)
+    r.target_commitish = "main"
+    assert decide(p, "run1", r) == .Conflict
+}

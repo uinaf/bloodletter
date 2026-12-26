@@ -1,0 +1,41 @@
+namespace bloodletter
+
+@derive(std.Json)
+priv struct Summary {
+    priv id: u64
+    priv tag_name: str
+}
+
+priv fn get(path: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    command("gh", ["api", "--hostname", "github.com", "--method", "GET", path.clone()])?
+}
+
+priv fn inspect(p: Plan) -> Outcome needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    if !valid(p) { return .Conflict }
+    let base = "repos/${p.repo}"
+    let tag = "$base/git/ref/tags/${p.tag}"
+    if std.json.decode<TagRef>(get(tag)?)?.object.sha != p.sha { return .Conflict }
+    let list = command("gh", ["api", "--hostname", "github.com", "--method", "GET", "--paginate", "--slurp", "$base/releases?per_page=5"])?
+    let pages = std.json.decode<Vec<Vec<Summary>>>(list)?
+    let ids: Vec<u64> = []
+    for page in pages {
+        for item in page {
+            if item.tag_name == p.tag { ids.push(item.id) }
+        }
+    }
+    if ids.len() != 1 { return .Conflict }
+    let release = std.json.decode<Release>(get("$base/releases/${ids[0]}")?)?
+    if release.id != ids[0] || release.draft || decide(p, "", release) != .Complete { return .Conflict }
+    let repo = "github.com/${p.repo}"
+    let _ = command("gh", ["release", "verify", p.tag.clone(), "-R", repo.clone()])?
+    let _ = command("gh", ["release", "download", p.tag.clone(), "-R", repo.clone(), "--dir", "received"])?
+    for a in p.assets {
+        let path = "received/${a.name}"
+        if digest(path)? != a.digest { return .Conflict }
+        if a.name.ends_with(".tar.gz") {
+            let _ = command("gh", ["attestation", "verify", path.clone(), "-R", p.repo.clone(), "--source-digest", p.sha.clone(), "--source-ref", "refs/heads/main", "--signer-workflow", "${p.repo}/.github/workflows/release.yml"])?
+        }
+    }
+    if std.json.decode<TagRef>(get(tag)?)?.object.sha != p.sha { return .Conflict }
+    .Complete
+}

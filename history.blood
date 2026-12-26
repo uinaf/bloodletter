@@ -1,0 +1,86 @@
+namespace bloodletter
+
+@derive(std.Json)
+priv struct Repository { priv full_name: str }
+
+@derive(std.Json)
+priv struct Attempt {
+    priv id: u64
+    priv run_attempt: u64
+    priv repository: Repository
+    priv head_sha: str
+    priv head_branch: str
+    priv event: str
+    priv path: str
+    priv status: str
+    priv conclusion: str
+}
+
+@derive(std.Json)
+priv struct JobStep { priv name: str }
+
+@derive(std.Json)
+priv struct Job {
+    priv name: str
+    priv run_id: u64
+    priv run_attempt: u64
+    priv head_sha: str
+    priv status: str
+    priv conclusion: str
+    priv steps: Vec<JobStep>
+}
+
+@derive(std.Json)
+priv struct Jobs {
+    priv total_count: u64
+    priv jobs: Vec<Job>
+}
+
+@derive(Copy)
+priv enum HistorySource { Simulator, GitHub }
+
+priv fn history_read(source: HistorySource, path: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    match source {
+        .Simulator => request(path, ["--fail"])?,
+        .GitHub => get(path)?,
+    }
+}
+
+priv fn skipped_writer(attempt: Attempt, page: Jobs) -> bool {
+    if page.total_count != page.jobs.len() { return false }
+    let skipped = false
+    for job in page.jobs {
+        if job.run_id != attempt.id || job.run_attempt != attempt.run_attempt ||
+            job.head_sha != attempt.head_sha || job.status != "completed" { return false }
+        if job.name == "publish" {
+            if skipped || job.conclusion != "skipped" || !job.steps.is_empty() { return false }
+            skipped = true
+        }
+    }
+    skipped
+}
+
+priv fn history(p: Plan, run: str, attempt: str, source: HistorySource) -> bool needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    if !valid(p) || !in_alphabet(run, "0123456789") || run.starts_with("0") { return false }
+    if !in_alphabet(attempt, "23456789") || attempt.len() != 1 { return false }
+    for n in 1u64..9 {
+        if "$n" == attempt { break }
+        let path = "repos/${p.repo}/actions/runs/$run/attempts/$n"
+        let prior = std.json.decode<Attempt>(history_read(source, path)?)?
+        if "${prior.id}" != run || prior.run_attempt != n || prior.repository.full_name != p.repo ||
+            prior.head_sha != p.sha || prior.head_branch != "main" || prior.event != "push" ||
+            prior.path != ".github/workflows/release.yml" || prior.status != "completed" { return false }
+        let page = std.json.decode<Jobs>(history_read(source, "$path/jobs?per_page=100")?)?
+        if !skipped_writer(prior, page) || prior.conclusion != "failure" { return false }
+    }
+    true
+}
+
+priv fn can_start(p: Plan, run: str, attempt: str) -> bool needs { std.sys.Process } {
+    if attempt == "1" { return true }
+    history(p, run, attempt, .Simulator) catch {
+        std.sys.IoError { .. } => false,
+        std.sys.Nonzero { .. } => false,
+        std.json.Bad { .. } => false,
+    }
+}

@@ -1,0 +1,115 @@
+namespace bloodletter
+
+@derive(std.Json)
+priv struct Asset {
+    priv name: str
+    priv digest: str
+}
+
+@derive(std.Json)
+priv struct Plan {
+    priv repo: str
+    priv tag: str
+    priv sha: str
+    priv assets: Vec<Asset>
+}
+
+@derive(std.Json)
+priv struct Author { priv login: str }
+
+@derive(std.Json)
+priv struct Upload {
+    priv id: u64
+    priv name: str
+    priv state: str
+    priv digest: str
+}
+
+@derive(std.Json)
+priv struct Release {
+    priv id: u64
+    priv tag_name: str
+    priv target_commitish: str
+    priv draft: bool
+    priv prerelease: bool
+    priv immutable: bool
+    priv author: Author
+    priv body: str
+    priv assets: Vec<Upload>
+}
+
+@derive(std.Eq, Copy)
+priv enum Step {
+    UploadAsset { index: u64 }
+    Publish
+    Complete
+    Wait
+    Conflict
+}
+
+priv fn in_alphabet(s: str, alphabet: str) -> bool {
+    if s.is_empty() { return false }
+    for c in s.chars() {
+        let found = for allowed in alphabet.chars() {
+            if allowed == c { break true }
+        } else { false }
+        if !found { return false }
+    }
+    true
+}
+
+priv fn leaf(s: str) -> bool {
+    !s.starts_with("-") && !s.starts_with(".") &&
+        in_alphabet(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
+}
+
+priv fn valid(p: Plan) -> bool {
+    let hex = "0123456789abcdef"
+    let repo = p.repo.split("/")
+    if repo.len() != 2 || !leaf(repo[0]) || !leaf(repo[1]) { return false }
+    if p.sha.len() != 40 || !in_alphabet(p.sha, hex) || !p.tag.starts_with("v") { return false }
+    let version = p.tag[1..].clone()
+    let parts = version.split(".")
+    if parts.len() != 3 { return false }
+    for part in parts {
+        if !in_alphabet(part, "0123456789") || (part.len() > 1 && part.starts_with("0")) { return false }
+    }
+    let names = Set.new<str>()
+    for a in p.assets {
+        if !leaf(a.name) || !names.insert(a.name.clone()) { return false }
+        if a.digest.len() != 71 || !a.digest.starts_with("sha256:") || !in_alphabet(a.digest[7..], hex) { return false }
+    }
+    !p.assets.is_empty()
+}
+
+priv fn marker(p: Plan, owner: str) -> str {
+    "<!-- bloodletter:${p.repo}:${p.tag}:${p.sha}:$owner -->"
+}
+
+priv fn decide(p: Plan, owner: str, release: Release) -> Step {
+    if release.id == 0 || release.tag_name != p.tag || release.prerelease { return .Conflict }
+    if release.draft {
+        if release.immutable || release.target_commitish != p.sha ||
+            release.author.login != "github-actions[bot]" || release.body != marker(p, owner) {
+            return .Conflict
+        }
+    }
+    let names = Set.new<str>()
+    let ids = Set.new<u64>()
+    for a in release.assets {
+        if a.id == 0 || !ids.insert(a.id) || !names.insert(a.name.clone()) { return .Conflict }
+        let matches = for expected in p.assets {
+            if expected.name == a.name && expected.digest == a.digest { break true }
+        } else { false }
+        if !matches || a.state != "uploaded" { return .Conflict }
+    }
+    for i in 0..p.assets.len() {
+        if !names.contains(p.assets[i].name) {
+            if !release.draft { return .Conflict }
+            return .UploadAsset { index: i }
+        }
+    }
+    if release.draft { return .Publish }
+    if !release.immutable { return .Wait }
+    .Complete
+}
