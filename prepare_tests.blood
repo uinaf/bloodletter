@@ -1,5 +1,28 @@
 namespace bloodletter
 
+test "zip archives require checksums and build provenance before publication" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let p = example()
+        p.assets = []
+        let name = "app-1.0.0-macos-universal.zip"
+        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        std.sys.Fs.make_dir_all("input")?
+        std.sys.write_text("input/SHA256SUMS", "$hash  $name\n")?
+        std.sys.write_text("input/$name", "changed")?
+        assert prepare(p.clone(), "SHA256SUMS", [name.clone()])? == .Conflict
+        std.sys.write_text("input/$name", "abc")?
+        assert prepare(move p, "SHA256SUMS", [name.clone()])? == .Complete
+        let plan = std.json.decode<Plan>(std.sys.Fs.read_text("verified.json")?)?
+        provide { ArchiveFixture(true) } {
+            let checked = try { let _ = verified_inputs(plan)?; false } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => true,
+                _ => ?,
+            }
+            assert checked
+        }
+    }
+}
+
 test "prepare binds exactly the tested archives and checksum file without replacing a plan" {
     provide { std.sys.MemFs } {
         let p = example()

@@ -84,7 +84,7 @@ test "verify rejects ambiguous inputs before contacting GitHub" {
     provide { std.sys.MemFs, std.sys.Process.Test } {
         let p = example()
         p.assets = []
-        for name in ["../tool.tar.gz", "-tool.tar.gz", "tool.zip", "tool.tar.gz"] {
+        for name in ["../tool.tar.gz", "-tool.tar.gz", "../tool.zip", "tool.zip.exe", "tool.tar.gz"] {
             assert verify(p.clone(), "SHA256SUMS", ["tool.tar.gz", name.clone()])? == .Conflict
         }
         assert verify(p.clone(), "unknown", ["tool.tar.gz"])? == .Conflict

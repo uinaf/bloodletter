@@ -81,7 +81,7 @@ bloodletter verify OWNER/REPO TAG COMMIT CHECKSUMS ARCHIVE...
 ```
 
 Use a fresh private directory. Supply a lightweight tag such as `v1.2.3`, the
-full commit SHA, `SHA256SUMS` or `checksums.txt`, and every `.tar.gz` filename.
+full commit SHA, `SHA256SUMS` or `checksums.txt`, and every `.tar.gz` or `.zip` filename.
 Actions can pass the filenames as one quoted argument, one per line.
 
 The release must be immutable. Each archive needs a build attestation from
