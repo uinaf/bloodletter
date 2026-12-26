@@ -1,0 +1,100 @@
+namespace bloodletter
+
+priv fn recall_formula() -> str {
+    r#"class Recall < Formula
+  desc "Find and cite local coding conversations"
+  homepage "https://github.com/uinaf/recall"
+  url "https://github.com/uinaf/recall/releases/download/v0.7.4/recall-0.7.4-macos-arm64.tar.gz"
+  sha256 "d6f66795c5dc72a30ef3477f006c8a6db0264819b083214243bc235e34256945"
+  license "MIT"
+
+  livecheck do
+    url :stable
+    strategy :github_latest
+  end
+
+  on_macos do
+    depends_on arch: :arm64
+    depends_on macos: :sequoia
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/uinaf/recall/releases/download/v0.7.4/recall-0.7.4-linux-arm64.tar.gz"
+      sha256 "c2718657ac2ec835d69374d2366b8e5bd824fbdf74e3a738daf4d010fd880ef9"
+    end
+    on_intel do
+      url "https://github.com/uinaf/recall/releases/download/v0.7.4/recall-0.7.4-linux-x64.tar.gz"
+      sha256 "716ec69a7b9cfb72edc6ddb38def939c7df623868e34ca9d84ef74c187c0086c"
+    end
+  end
+
+  def install
+    bin.install "recall"
+    prefix.install "NOTICE"
+  end
+end
+"#
+}
+
+priv fn tap_plan() -> Plan {
+    let p = example()
+    p.repo = "uinaf/recall"
+    p.tag = "v0.10.0"
+    p.assets = [
+        Asset { name: "recall-0.10.0-linux-x64.tar.gz", digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+        Asset { name: "recall-0.10.0-macos-arm64.tar.gz", digest: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+        Asset { name: "recall-0.10.0-linux-arm64.tar.gz", digest: "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" }
+    ]
+    p
+}
+
+test "tap updates only platform pairs and replay is exact" {
+    let p = tap_plan()
+    let current = recall_formula()
+    let next = current.replace("0.7.4", "0.10.0")
+        .replace("d6f66795c5dc72a30ef3477f006c8a6db0264819b083214243bc235e34256945", p.assets[1].digest[7..])
+        .replace("c2718657ac2ec835d69374d2366b8e5bd824fbdf74e3a738daf4d010fd880ef9", p.assets[2].digest[7..])
+        .replace("716ec69a7b9cfb72edc6ddb38def939c7df623868e34ca9d84ef74c187c0086c", p.assets[0].digest[7..])
+    assert tap(p, current) == .Update { formula: next.clone() }
+    assert tap(p, next) == .Current
+    assert tap(p, next.replace("aaaa", "dddd")) == .Conflict
+    assert tap(p, next.replace("linux-x64", "linux-x86_64")) == .Conflict
+}
+
+test "tap never downgrades a newer formula" {
+    for version in ["0.10.1", "0.100.0", "1.0.0", "18446744073709551616.0.0"] {
+        assert tap(tap_plan(), recall_formula().replace("0.7.4", version)) == .Newer
+    }
+}
+
+test "tap accepts git-ship Intel naming and rejects ambiguous or missing assets" {
+    let p = tap_plan()
+    p.repo = "uinaf/git-ship"
+    for i in 0..p.assets.len() {
+        p.assets[i].name = p.assets[i].name.replace("recall", "git-ship")
+    }
+    let current = recall_formula().replace("Recall", "GitShip").replace("recall", "git-ship").replace("linux-x64", "linux-x86_64")
+    p.assets.push(Asset { name: "git-ship-0.10.0-linux-x86_64.tar.gz", digest: p.assets[0].digest.clone() })
+    assert tap(p, current) == .Conflict
+    p.assets[0].name = "checksums.txt"
+    assert tap(p, current) is .Update { .. }
+    p.assets[1].name = "unrelated.tar.gz"
+    assert tap(p, current) == .Conflict
+}
+
+test "tap rejects inconsistent source, version, architecture and digest" {
+    let current = recall_formula()
+    for bad in [
+        current.replace("uinaf/recall", "other/recall"),
+        current.replace("0.7.4-linux", "0.7.5-linux"),
+        current.replace("v0.7.4/", "v0.7.5/"),
+        current.replace("0.7.4", "0.07.4"),
+        current.replace("on_arm", "on_intel"),
+        current.replace("linux-arm64", "linux-x64"),
+        current.replace("sha256 \"", "sha256 \"x"),
+        current.replace("  license", "  version \"2.0.0\"\n  license")
+    ] {
+        assert tap(tap_plan(), bad) == .Conflict
+    }
+}

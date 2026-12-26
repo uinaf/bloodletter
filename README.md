@@ -58,6 +58,14 @@ Run `bloodletter inspect` in a fresh private directory containing a trusted `ver
 
 The inspector checks lightweight tags, immutable releases and `.tar.gz` provenance from `release.yml` on `main`. It matches the signed commit and every signed asset against the plan, then downloads the release to `received/`. Only `{"state":"complete"}` exits successfully. It expects the caller to supply an independently verified plan.
 
+## Prepare a Homebrew update
+
+After `verify` succeeds, run `bloodletter tap /path/to/Formula/tool.rb` in the same directory.
+For a newer release, it writes `proposal/Formula/tool.rb` with updated archive URLs and hashes.
+An equal or newer formula produces no file. A checksum conflict at the same version fails.
+Test the proposed formula before pushing it to the tap. Only the three-platform layout used by
+[recall and git-ship](https://github.com/uinaf/homebrew-tap/tree/main/Formula) is supported.
+
 ## Publish from GitHub Actions
 
 Run `bloodletter publish` once in a serialized `publish` job in `.github/workflows/release.yml` on a push to `main`.
