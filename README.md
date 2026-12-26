@@ -1,13 +1,39 @@
-![bloodletter — verify GitHub releases and rehearse recovery.](https://uinaf.dev/og/banner/bloodletter.png)
+![bloodletter](https://uinaf.dev/og/banner/bloodletter.png)
 
 # bloodletter
 
-Publish tested CLI archives and verify immutable GitHub releases with [Blood](https://github.com/anomalyco/blood).
+A CLI for publishing and checking GitHub releases, written in [Blood](https://github.com/anomalyco/blood).
 
-## Install on Linux
+To check [bloodletter v0.4.0](https://github.com/uinaf/bloodletter/releases/tag/v0.4.0),
+run this after [installation](#install). Each run uses a fresh directory so it
+won't overwrite earlier results.
 
-Download the [latest release](https://github.com/uinaf/bloodletter/releases/latest) for x64 or ARM64.
-With [GitHub CLI](https://cli.github.com/) authenticated, run this in an empty directory. Set `arch=arm64` for ARM64.
+```sh
+out=$(mktemp -d) && (
+  cd "$out" || exit 1
+  "$OLDPWD/bloodletter" verify uinaf/bloodletter v0.4.0 5faef483adbec9cc4676c15a55defd4caf05f6da \
+  SHA256SUMS \
+  bloodletter-0.4.0-linux-arm64.tar.gz \
+  bloodletter-0.4.0-linux-x64.tar.gz
+)
+```
+
+```json
+{"state":"complete"}
+```
+
+`verify` checks the signed release against the commit and filenames you give it.
+If the hashes and build attestations match, you'll find the files in `$out/received/`
+and their digests in `$out/verified.json`.
+
+## Install
+
+To check releases, sign in with [GitHub CLI](https://cli.github.com/) (`gh auth login`) and keep `shasum` on your `PATH`.
+
+<details>
+<summary>Linux · x64 or ARM64</summary>
+
+Run in an empty directory. Set `arch=arm64` for ARM64.
 
 ```sh
 (
@@ -19,86 +45,153 @@ With [GitHub CLI](https://cli.github.com/) authenticated, run this in an empty d
   gh release download "$tag" --pattern "$archive"
   gh release verify "$tag"
   gh release verify-asset "$tag" "$archive"
-  gh attestation verify "$archive" -R "$GH_REPO" --signer-workflow "$GH_REPO/.github/workflows/release.yml" --source-ref refs/heads/main
-  tar -xzf "$archive"
+  gh attestation verify "$archive" -R "$GH_REPO" \
+    --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
+    --source-ref refs/heads/main
+  tar -xzf "$archive" bloodletter
 )
 ```
 
-Keep `gh` and `shasum` on `PATH` when running `./bloodletter`.
+</details>
 
-## Build and test
+<details>
+<summary>Build from source · macOS or Linux</summary>
 
-Use [mise](https://mise.jdx.dev/) and Clang 16 or newer on Linux or macOS.
-The socket tests use `/usr/bin/curl` 8.3 or newer and `/usr/bin/shasum`.
+With [mise](https://mise.jdx.dev/) and Clang 16 or newer:
 
 ```sh
+git clone https://github.com/uinaf/bloodletter.git
+cd bloodletter
 mise trust
 mise install
-mise run verify
+mise run build
 ```
 
-`mise run build` produces `./bloodletter`. Verification exercises the compiled binary against a local Unix socket without GitHub credentials.
+The build produces `./bloodletter`. Put it on your `PATH` to use it from other directories.
 
-For the optional read-only trial, authenticate [GitHub CLI](https://cli.github.com/) and run `mise run live`. It downloads historical archives into `test/inputs/` without executing them.
+</details>
 
-## Inspect a release
+## Check a release
 
-To verify a release from its expected source and filenames, start in an empty private directory:
+<details>
+<summary><code>verify</code> · Check a commit and a list of files</summary>
 
 ```sh
-bloodletter verify uinaf/bloodletter v0.2.0 5d6a519d627f7f14af8b7e9fe8388357e4efbf59 \
-  SHA256SUMS bloodletter-0.2.0-linux-arm64.tar.gz bloodletter-0.2.0-linux-x64.tar.gz
+bloodletter verify OWNER/REPO TAG COMMIT CHECKSUMS ARCHIVE...
 ```
 
-For Actions, pass the archive names as one quoted argument with one name per line.
-`verify` checks the signed source, exact asset set, downloaded bytes, checksum rows and archive provenance.
-Use its `verified.json` only after a successful exit.
+Use a fresh private directory. Supply a lightweight tag such as `v1.2.3`, the
+full commit SHA, `SHA256SUMS` or `checksums.txt`, and every `.tar.gz` filename.
+Actions can pass the filenames as one quoted argument, one per line.
 
-Run `bloodletter inspect` in a fresh private directory containing a trusted `verified.json`. It needs `repo`, a stable `tag`, the full commit `sha`, and an `assets` array of `{name, digest}` objects. Include every asset and prefix each SHA-256 digest with `sha256:`. See [the live trial](test/live/live.blood) for an example.
+The release must be immutable. Each archive needs a build attestation from
+`.github/workflows/release.yml` on `main`.
 
-The inspector checks lightweight tags, immutable releases and `.tar.gz` provenance from `release.yml` on `main`. It matches the signed commit and every signed asset against the plan, then downloads the release to `received/`. Only `{"state":"complete"}` exits successfully. It expects the caller to supply an independently verified plan.
+</details>
 
-## Sign a standalone macOS executable
+<details>
+<summary><code>inspect</code> · Compare a release with a trusted build</summary>
 
-Use a dedicated Linux signing job with a pinned [Quill](https://github.com/anchore/quill) executable.
-Supply the [Quill credentials](signing.blood) only to `bloodletter sign-macos BINARY IDENTIFIER /absolute/path/to/quill`.
-The command signs and notarizes a copy, then replaces the input after checking the signature and entitlements.
-If notarization times out, check Apple’s submission history before retrying.
+Run `bloodletter inspect` in a fresh directory with the build's [`verified.json`](packaging/archive.blood).
+It compares the downloads with the digests in that file.
 
-On macOS, run `bloodletter verify-macos BINARY IDENTIFIER TEAM_ID` before installation tests.
-Supply the expected identifier and Apple team from trusted configuration.
+The plan needs `repo`, `tag`, `sha` and an `assets` array. Give each file a `name`
+and a `digest` starting with `sha256:`. Include the checksum file.
 
-## Inspect an npm publication
+</details>
 
-Run `bloodletter inspect-npm` in a fresh private directory containing the tested `payload/package.tgz`.
-Pass the [publisher’s environment](https://github.com/uinaf/.github/blob/v4.10.0/.github/workflows/publish-npm.yml):
-`GITHUB_REPOSITORY`, `GITHUB_SHA`, `GITHUB_REF`, `SIGNER_SHA`, `PREVIOUS`, `VERSION` and `DIGEST`.
-`DIGEST` is the lowercase SHA-512 hex digest. `PREVIOUS` includes the `v` prefix and `VERSION` omits it.
-The command checks the current `latest` version, downloaded bytes, tag and provenance. It never publishes.
+<details>
+<summary><code>inspect-npm</code> · Check the package tagged <code>latest</code></summary>
 
-## Prepare a Homebrew update
+Run `bloodletter inspect-npm` in a fresh directory with the tested `payload/package.tgz`
+and the [publishing job's environment](https://github.com/uinaf/.github/blob/v4.10.0/.github/workflows/publish-npm.yml#L76-L81).
 
-After `verify` succeeds, run `bloodletter tap /path/to/Formula/tool.rb` in the same directory.
-For a newer release, it writes `proposal/Formula/tool.rb` with updated archive URLs and hashes.
-An equal or newer formula produces no file. A checksum conflict at the same version fails.
-Test the proposed formula before pushing it to the tap. Only the three-platform layout used by
-[recall and git-ship](https://github.com/uinaf/homebrew-tap/tree/main/Formula) is supported.
+Use `GITHUB_REPOSITORY`, `GITHUB_REF` and `GITHUB_SHA` from the caller.
+Set `SIGNER_SHA` to the reusable workflow's commit and `DIGEST` to the
+tarball's SHA-512 digest in lowercase hex. For example, a patch release
+from `v1.2.3` uses `PREVIOUS=v1.2.3` and `VERSION=1.2.4`.
+
+This checks the Git tag, registry tarball and signed provenance. It doesn't publish to npm.
+
+</details>
 
 ## Publish from GitHub Actions
 
-Run `bloodletter publish` once in a serialized `publish` job in `.github/workflows/release.yml` on a push to `main`.
-Use a pinned binary from an earlier verified release. Never check out the caller in the writer job.
-Supply `GH_TOKEN` from the job token with `contents: write`, `actions: read` and `attestations: read`.
-Enable immutable releases and protect release tags. Use a fresh private directory containing:
+<details>
+<summary><code>publish</code> · Publish the archives you tested</summary>
 
-- `verified.json` from the same run, in the [inspection format](#inspect-a-release).
-- `input/` with the tested `.tar.gz` archives and one `SHA256SUMS` or `checksums.txt` file.
-- `notes.md` with the release notes.
+See [bloodletter's release workflow](.github/workflows/release.yml) for a working example.
+Enable immutable releases and protect release tags. The [shared publisher](https://github.com/uinaf/.github#publish-cli-archives)
+needs fewer than 99 visible releases to leave room for a draft.
 
-Use the [shared publisher](https://github.com/uinaf/.github#publish-cli-archives) only for repositories with fewer than 99 visible releases. The writer needs room for a draft on the first page.
+Pass one artifact from the same run:
 
-## Recovery boundary
+```text
+verified.json
+notes.md
+input/
+  SHA256SUMS
+  tool-1.2.3-linux-x64.tar.gz
+```
 
-Rerun failed jobs with the original artifacts. A rerun can start publication only when [the history](history.blood) proves every earlier attempt skipped the writer. Otherwise it can only confirm a complete release.
+On pushes to `main`, run `bloodletter publish` once in a serialized `publish` job
+in `.github/workflows/release.yml`. Use a pinned, verified binary and `curl` 8.3+.
+Never check out the caller in this job. Set `GH_TOKEN` to the job token with
+`contents: write`, `actions: read` and `attestations: read`.
 
-If publication stops after tag creation, inspect the tag, draft and original run artifacts before proceeding. Never move the tag or replace assets. Keep `resume` in the local simulator: stale reads can cause duplicate requests.
+</details>
+
+<details>
+<summary>What if the job stops halfway through?</summary>
+
+Choose **Re-run failed jobs**. Keep the original artifacts. On attempts 2–9,
+bloodletter can publish only if [every earlier attempt](history.blood) failed and
+skipped the writer. Otherwise it can only confirm a completed release.
+
+Compare any tag or draft with the run's `verified.json`. Never move the tag or
+replace uploads. Use `resume` only in the local simulator. It can repeat a request after a stale read.
+
+</details>
+
+<details>
+<summary><code>sign-macos</code> and <code>verify-macos</code> · Sign a standalone executable</summary>
+
+Before packaging, use a separate Linux job with a pinned [Quill](https://github.com/anchore/quill).
+Give only this step the [signing credentials](signing.blood).
+
+```sh
+bloodletter sign-macos BINARY IDENTIFIER /absolute/path/to/quill
+```
+
+Bloodletter signs and notarizes a copy, checks its entitlements, then replaces
+the original. After a timeout, check Apple's submission history before retrying.
+
+On macOS, verify the binary against your expected identifier and team before installation:
+
+```sh
+bloodletter verify-macos BINARY IDENTIFIER TEAM_ID
+```
+
+</details>
+
+<details>
+<summary><code>tap</code> · Prepare a Homebrew formula update</summary>
+
+After `verify`, run `bloodletter tap /path/to/Formula/tool.rb` in the same directory.
+Use the [recall or git-ship layout](https://github.com/uinaf/homebrew-tap/tree/main/Formula)
+for macOS ARM64, Linux ARM64 and Linux x64.
+
+If the release is newer, test `proposal/Formula/tool.rb` before pushing it to
+the tap. A matching or newer formula produces no file. Different hashes for
+the same version stop the update.
+
+</details>
+
+## Build and test
+
+From a [source checkout](#install), run `mise run verify`. The tests use a local
+Unix socket, `/usr/bin/curl` 8.3 or newer and `/usr/bin/shasum`. They need no
+GitHub credentials.
+
+For a read-only check against GitHub, sign in with `gh auth login` and run `mise run live`. It downloads
+[historical releases](test/live/live.blood) into `test/inputs/` without running them.
