@@ -199,11 +199,15 @@ bloodletter verify-macos BINARY IDENTIFIER TEAM_ID
 </details>
 
 <details>
-<summary><code>tap</code> · Prepare a Homebrew formula update</summary>
+<summary><code>tap</code> · Prepare a Homebrew formula or cask update</summary>
 
 After `verify`, run `bloodletter tap /path/to/Formula/tool.rb` in the same directory.
 Use the [recall or git-ship layout](https://github.com/uinaf/homebrew-tap/tree/main/Formula)
 for macOS ARM64, Linux ARM64 and Linux x64.
+
+For [slopwake](https://github.com/uinaf/homebrew-tap/blob/main/Casks/slopwake.rb),
+pass `Casks/slopwake.rb`. The proposal in `proposal/Casks/slopwake.rb` changes
+only the version and universal ZIP digest.
 
 If the release is newer, test `proposal/Formula/tool.rb` before pushing it to
 the tap. A matching or newer formula produces no file. Different hashes for

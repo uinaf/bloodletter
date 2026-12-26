@@ -1,5 +1,30 @@
 namespace bloodletter
 
+test "tap binds the universal app cask to one ZIP and never downgrades" {
+    let p = example()
+    p.repo = "uinaf/slopwake"
+    p.tag = "v1.4.0"
+    p.assets[0].name = "slopwake-1.4.0-macos-universal.zip"
+    p.assets.push(Asset { name: "SHA256SUMS", digest: p.assets[0].digest.clone() })
+    let current = r#"cask "slopwake" do
+  version "1.3.0"
+  sha256 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+  url "https://github.com/uinaf/slopwake/releases/download/v#{version}/slopwake-#{version}-macos-universal.zip"
+  app "slopwake.app"
+end
+"#
+    let next = current.replace("1.3.0", "1.4.0").replace("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", p.assets[0].digest[7..])
+    assert tap(p, current) == .Update { formula: next.clone() }
+    assert tap(p, next) == .Current
+    assert tap(p, current.replace("1.3.0", "1.4.0")) == .Conflict
+    assert tap(p, current.replace("1.3.0", "1.10.0")) == .Newer
+    assert tap(p, current.replace("github.com", "example.com")) == .Conflict
+    assert tap(p, current.replace("  app", "  version \"1.2.0\"\n  app")) == .Conflict
+    p.assets[0].name = "slopwake-1.4.0-macos-arm64.zip"
+    assert tap(p, current) == .Conflict
+}
+
 priv fn recall_formula() -> str {
     r#"class Recall < Formula
   desc "Find and cite local coding conversations"
