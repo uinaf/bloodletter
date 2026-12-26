@@ -111,6 +111,10 @@ Set `SIGNER_SHA` to the reusable workflow's commit and `DIGEST` to the
 tarball's SHA-512 digest in lowercase hex. For example, a patch release
 from `v1.2.3` uses `PREVIOUS=v1.2.3` and `VERSION=1.2.4`.
 
+The package name must match `@owner/repo` in lowercase and the caller must be
+`.github/workflows/release.yml`. Only `uinaf/react-json-logic` must use the
+unscoped name `react-json-logic` and `.github/workflows/ci.yml`.
+
 This checks the Git tag, registry tarball and signed provenance. It doesn't publish to npm.
 
 </details>

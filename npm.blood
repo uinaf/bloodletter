@@ -69,6 +69,10 @@ priv fn npm_publication(text: str, p: Npm, tarball: str) -> Outcome fails { std.
     .Inspect
 }
 
+priv fn npm_legacy(p: Npm) -> bool {
+    p.repo == "uinaf/react-json-logic"
+}
+
 priv fn npm_statement(text: str, p: Npm) -> bool fails { std.json.Bad } {
     let results = std.json.Cursor.new(text)
     if results.raw()?.len() != text.len() { return false }
@@ -80,10 +84,11 @@ priv fn npm_statement(text: str, p: Npm) -> bool fails { std.json.Bad } {
     let build = statement.field("predicate")?.field("buildDefinition")?
     let source = build.field("resolvedDependencies")?.index(0)?.field("digest")?
     let workflow = build.field("externalParameters")?.field("workflow")?
+    let path = if npm_legacy(p) { ".github/workflows/ci.yml" } else { ".github/workflows/release.yml" }
     source.field("gitCommit")?.as_str()? == p.sha && fields(workflow)? == 3 &&
         workflow.field("repository")?.as_str()? == "https://github.com/${p.repo}" &&
         workflow.field("ref")?.as_str()? == "refs/heads/main" &&
-        workflow.field("path")?.as_str()? == ".github/workflows/release.yml" && results.next_elem()?.is_none()
+        workflow.field("path")?.as_str()? == path && results.next_elem()?.is_none()
 }
 
 priv fn npm_proof(text: str, p: Npm) -> Outcome needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
@@ -143,7 +148,8 @@ priv fn npm_read(url: str, archive: bool) -> NpmResponse needs { std.sys.Process
 priv fn npm_evidence(p: Npm, name: str) -> Outcome needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     let registry = "https://registry.npmjs.org"
     let path = name.replace("/", "%2f")
-    let tarball = "$registry/$name/-/${name.split("/")[1]}-${p.version}.tgz"
+    let base = std.text.ascii_lower_str(p.repo.split("/")[1])
+    let tarball = "$registry/$name/-/$base-${p.version}.tgz"
     for url in ["$registry/$path", tarball.clone(), "$registry/-/npm/v1/attestations/$path@${p.version}"] {
         match npm_read(url, url == tarball)? {
             .Pending => return .Wait,
@@ -173,7 +179,7 @@ priv fn inspect_npm() -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.F
         hash: std.sys.Env.var("DIGEST") ?? ""
     }
     if (std.sys.Env.var("GITHUB_REF") ?? "") != "refs/heads/main" || !npm_valid(p) { return .Usage }
-    let name = "@${std.text.ascii_lower_str(p.repo)}"
+    let name = if npm_legacy(p) { "react-json-logic" } else { "@${std.text.ascii_lower_str(p.repo)}" }
     if !npm_archive("payload/package.tgz", p.hash)? { return .Conflict }
     let manifest = command("tar", ["-xOzf", "payload/package.tgz", "package/package.json"])?
     if !npm_manifest(manifest, name, p.version)? { return .Conflict }

@@ -74,20 +74,37 @@ test "npm binds the verified statement to a single archive, source commit and ca
     }
 }
 
-priv layer NpmFixture(move fault: str): std.sys.Process needs { std.sys.Process } {
+test "npm accepts ci.yml only for the exact legacy repository" {
+    let p = npm_example()
+    for repo in ["Org/Tool", "other/react-json-logic", "uinaf/react-json-logic-extra", "uinaf/react-json-logic"] {
+        p.repo = repo.clone()
+        let release = npm_verified().replace("Org/Tool", repo)
+        let ci = release.replace("release.yml", "ci.yml")
+        assert npm_statement(release, p)? == (repo != "uinaf/react-json-logic")
+        assert npm_statement(ci, p)? == (repo == "uinaf/react-json-logic")
+        assert !npm_statement(ci.replace("workflows/", "workflows/sub/"), p)?
+    }
+}
+
+priv layer NpmFixture(move fault: str, legacy: bool): std.sys.Process needs { std.sys.Process } {
     let delays: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     fn run_status(cmd: std.sys.Command) -> std.sys.Output {
         let p = npm_example()
+        if legacy { p.repo = "uinaf/react-json-logic" }
+        let path = if legacy { "react-json-logic" } else { "@org%2ftool" }
+        let archive = if legacy { "react-json-logic/-/react-json-logic" } else { "@org/tool/-/tool" }
         let args = cmd.args.clone()
         let count = delays.load(.Relaxed)
         let schedule = ["2", "4", "8", "16", "30", "30", "30", "30", "30"]
         let output = if cmd.program == "shasum" && args[1] == "512" {
             if fault == args[2] { "other" } else { "${p.hash}  ${args[2]}" }
         } else if cmd.program == "tar" {
-            r#"{"name":"@org/tool","version":"2.0.0","publishConfig":{"access":"public"}}"#
-        } else if cmd.program == "gh" && args.contains("repos/Org/Tool/commits/tags/v2.0.0") && args.contains("GET") {
+            let name = if fault == "scoped" { "@uinaf/react-json-logic" }
+                else if legacy || fault == "unscoped" { "react-json-logic" } else { "@org/tool" }
+            r#"{"name":"@org/tool","version":"2.0.0","publishConfig":{"access":"public"}}"#.replace("@org/tool", name)
+        } else if cmd.program == "gh" && args.contains("repos/${p.repo}/commits/tags/v2.0.0") && args.contains("GET") {
             if fault == "tag" { r#"{"sha":"other"}"# } else { "{\"sha\":\"${p.sha}\"}" }
-        } else if cmd.program == "curl" && args.contains("https://registry.npmjs.org/@org%2ftool") {
+        } else if cmd.program == "curl" && args.contains("https://registry.npmjs.org/$path") {
             if fault == "timeout" && count == 0 {
                 return std.sys.Output { status: .Code { code: 28 }, stdout: "partial", stderr: "timeout" }
             }
@@ -95,21 +112,26 @@ priv layer NpmFixture(move fault: str): std.sys.Process needs { std.sys.Process 
             else if fault == "missing" { "\n404" }
             else if fault == "unavailable" { "\n503" }
             else if fault == "denied" { "\n403" }
-            else { "${npm_record()}\n200" }
-        } else if cmd.program == "curl" && args.contains("https://registry.npmjs.org/@org/tool/-/tool-2.0.0.tgz") && args.contains("registry.tgz") {
+            else {
+                let record = npm_record().replace("@org/tool/-/tool", archive)
+                if fault == "filename" { record = record.replace("logic-2.0.0.tgz", "other-2.0.0.tgz") }
+                "$record\n200"
+            }
+        } else if cmd.program == "curl" && args.contains("https://registry.npmjs.org/$archive-2.0.0.tgz") && args.contains("registry.tgz") {
             "\n200"
-        } else if cmd.program == "curl" && args.contains("https://registry.npmjs.org/-/npm/v1/attestations/@org%2ftool@2.0.0") {
+        } else if cmd.program == "curl" && args.contains("https://registry.npmjs.org/-/npm/v1/attestations/$path@2.0.0") {
             if fault == "proof" { "{\"attestations\":[]}\n200" }
             else { "{\"attestations\":[{\"predicateType\":\"https://slsa.dev/provenance/v1\",\"bundle\":{\"test\":true}}]}\n200" }
         } else if cmd.program == "sleep" && count < schedule.len() && args[0] == schedule[count] &&
             (fault == "pending" || fault == "missing" || fault == "unavailable" || fault == "proof" || fault == "timeout") {
             delays.store(count + 1, .Relaxed)
             ""
-        } else if cmd.program == "gh" && args == ["attestation", "verify", "payload/package.tgz", "--repo", "Org/Tool",
+        } else if cmd.program == "gh" && args == ["attestation", "verify", "payload/package.tgz", "--repo", p.repo.clone(),
             "--bundle", "provenance.json", "--digest-alg", "sha512", "--source-ref", "refs/heads/main",
             "--source-digest", p.sha.clone(), "--signer-workflow", "uinaf/.github/.github/workflows/publish-npm.yml",
             "--signer-digest", p.signer.clone(), "--format", "json"] && fault != "signature" {
-            npm_verified()
+            if legacy { npm_verified().replace("Org/Tool", p.repo).replace("release.yml", "ci.yml") }
+            else { npm_verified() }
         } else {
             return std.sys.Output { status: .Code { code: 1 }, stdout: "", stderr: cmd.program.clone() }
         }
@@ -128,9 +150,9 @@ test "npm inspection retries pending evidence within budget and propagates verif
         std.sys.Env.Test.set("PREVIOUS", p.previous)
         std.sys.Env.Test.set("VERSION", p.version)
         std.sys.Env.Test.set("DIGEST", p.hash)
-        for cause in ["ok", "pending", "timeout", "missing", "unavailable", "proof", "denied", "payload/package.tgz", "registry.tgz", "tag", "signature"] {
+        for cause in ["ok", "pending", "timeout", "missing", "unavailable", "proof", "denied", "payload/package.tgz", "registry.tgz", "tag", "signature", "unscoped"] {
             let fault = cause.clone()
-            provide { NpmFixture(move fault) } {
+            provide { NpmFixture(move fault, false) } {
                 let result = inspect_npm() catch {
                     std.sys.Nonzero { output } => {
                         assert cause == "signature" && output.stderr == "gh"
@@ -148,6 +170,27 @@ test "npm inspection retries pending evidence within budget and propagates verif
                 } else {
                     assert cause != "signature" && result == .Conflict
                 }
+            }
+        }
+    }
+}
+
+test "npm inspects the legacy unscoped package and rejects name and tarball substitutions" {
+    let p = npm_example()
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test } {
+        std.sys.Env.Test.set("GITHUB_REF", "refs/heads/main")
+        std.sys.Env.Test.set("GITHUB_REPOSITORY", "uinaf/react-json-logic")
+        std.sys.Env.Test.set("GITHUB_SHA", p.sha)
+        std.sys.Env.Test.set("SIGNER_SHA", p.signer)
+        std.sys.Env.Test.set("PREVIOUS", p.previous)
+        std.sys.Env.Test.set("VERSION", p.version)
+        std.sys.Env.Test.set("DIGEST", p.hash)
+        for cause in ["ok", "scoped", "filename"] {
+            let fault = cause.clone()
+            provide { NpmFixture(move fault, true) } {
+                let result = inspect_npm()?
+                if cause == "ok" { assert result == .Complete }
+                else { assert result == .Conflict }
             }
         }
     }
