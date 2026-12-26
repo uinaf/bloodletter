@@ -45,11 +45,10 @@ priv fn provenance(p: Plan, path: str) needs { std.sys.Process } fails { std.sys
     let _ = command("gh", ["attestation", "verify", path.clone(), "-R", p.repo.clone(), "--source-digest", p.sha.clone(), "--source-ref", "refs/heads/main", "--signer-workflow", "${p.repo}/.github/workflows/release.yml"])?
 }
 
-priv fn inspect(p: Plan) -> Outcome needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
-    if !valid(p) { return .Conflict }
+priv fn published(p: Plan) -> Option<Release> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     let base = "repos/${p.repo}"
     let tag = "$base/git/ref/tags/${p.tag}"
-    if std.json.decode<TagRef>(get(tag)?)?.object.sha != p.sha { return .Conflict }
+    if std.json.decode<TagRef>(get(tag)?)?.object.sha != p.sha { return .None }
     let list = command("gh", ["api", "--hostname", "github.com", "--method", "GET", "--paginate", "--slurp", "$base/releases?per_page=100"])?
     let pages = std.json.decode<Vec<Vec<Summary>>>(list)?
     let ids: Vec<u64> = []
@@ -58,20 +57,59 @@ priv fn inspect(p: Plan) -> Outcome needs { std.sys.Process } fails { std.sys.Io
             if item.tag_name == p.tag { ids.push(item.id) }
         }
     }
-    if ids.len() != 1 { return .Conflict }
+    if ids.len() != 1 { return .None }
     let release = std.json.decode<Release>(get("$base/releases/${ids[0]}")?)?
-    if release.id != ids[0] || release.draft || decide(p, "", release) != .Complete { return .Conflict }
+    if release.id != ids[0] || release.draft || !release.immutable { return .None }
+    .Some(move release)
+}
+
+priv fn inspect(p: Plan) -> Outcome needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    if !valid(p) { return .Conflict }
+    let .Some(release) = published(p)? else { return .Conflict }
+    evidence(p, release, "received")?
+}
+
+priv fn verify(move p: Plan, manifest: str, archives: Vec<str>, destination: str = ".") -> Outcome needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+    if !valid_source(p) || archives.is_empty() || (manifest != "SHA256SUMS" && manifest != "checksums.txt") { return .Conflict }
+    let names = Set.new<str>()
+    names.insert(manifest.clone())
+    for name in archives {
+        if !leaf(name) || !name.ends_with(".tar.gz") || !names.insert(name.clone()) { return .Conflict }
+    }
+    let verified = "$destination/verified.json"
+    let received = "$destination/received"
+    if std.sys.Fs.exists(verified)? || std.sys.Fs.exists(received)? { return .Conflict }
+    let .Some(release) = published(p)? else { return .Conflict }
+    for asset in release.assets {
+        if !names.remove(asset.name) { return .Conflict }
+        p.assets.push(Asset { name: asset.name.clone(), digest: asset.digest.clone() })
+    }
+    if names.len() != 0 || !valid(p) { return .Conflict }
+    let scratch = std.r#test.TempDir.new_in(std.sys.Fs.resolve(destination)?, "verify")?
+    defer scratch.close()?
+    let dir = scratch.join("received")?
+    if evidence(p, release, dir)? != .Complete { return .Conflict }
+    if std.sys.Fs.list(dir)?.len() != p.assets.len() || !checksums(p, dir)? { return .Conflict }
+    let plan = scratch.join("verified.json")?
+    std.sys.write_text(plan, std.json.encode(p))?
+    std.sys.Fs.rename(dir, received)?
+    std.sys.Fs.rename(plan, verified)?
+    .Complete
+}
+
+priv fn evidence(p: Plan, release: Release, dir: str) -> Outcome needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    if decide(p, "", release) != .Complete { return .Conflict }
     let repo = "github.com/${p.repo}"
     let proof = command("gh", ["release", "verify", p.tag.clone(), "-R", repo.clone(), "--format", "json"])?
     if !signed(proof, p)? { return .Conflict }
-    let _ = command("gh", ["release", "download", p.tag.clone(), "-R", repo.clone(), "--dir", "received"])?
+    let _ = command("gh", ["release", "download", p.tag.clone(), "-R", repo.clone(), "--dir", dir.clone()])?
     for a in p.assets {
-        let path = "received/${a.name}"
+        let path = "$dir/${a.name}"
         if digest(path)? != a.digest { return .Conflict }
         if a.name.ends_with(".tar.gz") {
             provenance(p, path)?
         }
     }
-    if std.json.decode<TagRef>(get(tag)?)?.object.sha != p.sha { return .Conflict }
+    if std.json.decode<TagRef>(get("repos/${p.repo}/git/ref/tags/${p.tag}")?)?.object.sha != p.sha { return .Conflict }
     .Complete
 }

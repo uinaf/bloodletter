@@ -43,9 +43,46 @@ For the optional read-only trial, authenticate [GitHub CLI](https://cli.github.c
 
 ## Inspect a release
 
+To verify a release from its expected source and filenames, start in an empty private directory:
+
+```sh
+bloodletter verify uinaf/bloodletter v0.2.0 5d6a519d627f7f14af8b7e9fe8388357e4efbf59 \
+  SHA256SUMS bloodletter-0.2.0-linux-arm64.tar.gz bloodletter-0.2.0-linux-x64.tar.gz
+```
+
+For Actions, pass the archive names as one quoted argument with one name per line.
+`verify` checks the signed source, exact asset set, downloaded bytes, checksum rows and archive provenance.
+Use its `verified.json` only after a successful exit.
+
 Run `bloodletter inspect` in a fresh private directory containing a trusted `verified.json`. It needs `repo`, a stable `tag`, the full commit `sha`, and an `assets` array of `{name, digest}` objects. Include every asset and prefix each SHA-256 digest with `sha256:`. See [the live trial](test/live/live.blood) for an example.
 
 The inspector checks lightweight tags, immutable releases and `.tar.gz` provenance from `release.yml` on `main`. It matches the signed commit and every signed asset against the plan, then downloads the release to `received/`. Only `{"state":"complete"}` exits successfully. It expects the caller to supply an independently verified plan.
+
+## Sign a standalone macOS executable
+
+Use a dedicated Linux signing job with a pinned [Quill](https://github.com/anchore/quill) executable.
+Supply the [Quill credentials](signing.blood) only to `bloodletter sign-macos BINARY IDENTIFIER /absolute/path/to/quill`.
+The command signs and notarizes a copy, then replaces the input after checking the signature and entitlements.
+If notarization times out, check Apple’s submission history before retrying.
+
+On macOS, run `bloodletter verify-macos BINARY IDENTIFIER TEAM_ID` before installation tests.
+Supply the expected identifier and Apple team from trusted configuration.
+
+## Inspect an npm publication
+
+Run `bloodletter inspect-npm` in a fresh private directory containing the tested `payload/package.tgz`.
+Pass the [publisher’s environment](https://github.com/uinaf/.github/blob/v4.10.0/.github/workflows/publish-npm.yml):
+`GITHUB_REPOSITORY`, `GITHUB_SHA`, `GITHUB_REF`, `SIGNER_SHA`, `PREVIOUS`, `VERSION` and `DIGEST`.
+`DIGEST` is the lowercase SHA-512 hex digest. `PREVIOUS` includes the `v` prefix and `VERSION` omits it.
+The command checks the current `latest` version, downloaded bytes, tag and provenance. It never publishes.
+
+## Prepare a Homebrew update
+
+After `verify` succeeds, run `bloodletter tap /path/to/Formula/tool.rb` in the same directory.
+For a newer release, it writes `proposal/Formula/tool.rb` with updated archive URLs and hashes.
+An equal or newer formula produces no file. A checksum conflict at the same version fails.
+Test the proposed formula before pushing it to the tap. Only the three-platform layout used by
+[recall and git-ship](https://github.com/uinaf/homebrew-tap/tree/main/Formula) is supported.
 
 ## Publish from GitHub Actions
 

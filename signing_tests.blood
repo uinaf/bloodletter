@@ -1,0 +1,144 @@
+namespace bloodletter
+
+priv layer ApplePolicy: std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output {
+        let requirement = cmd.args[3]
+        let accepted = cmd.program == "/usr/bin/codesign" &&
+            cmd.args.slice(0, 3) == ["--verify", "--strict", "--all-architectures"] &&
+            requirement.starts_with("-R=identifier \"dev.example.tool\" and anchor apple generic") &&
+            requirement.contains("certificate leaf[field.1.2.840.113635.100.6.1.13] exists") &&
+            requirement.ends_with("certificate leaf[subject.OU] = \"123456789A\" and notarized")
+        std.sys.Output { status: .Code { code: if accepted { 0 } else { 1 } }, stdout: "", stderr: "" }
+    }
+    ..
+}
+
+test "macOS checks notarization and pins the expected developer and identifier" {
+    provide { std.sys.MemFs, std.sys.Process.Test, ApplePolicy } {
+        std.sys.write_text("/tool", "fixture")?
+        assert verify_macos("/tool", "dev.example.tool", "123456789A")? == .Complete
+        assert verify_macos("/tool", "bad\" or true", "123456789A")? == .Usage
+        assert verify_macos("/tool", "dev.example.tool", "invalid")? == .Usage
+    }
+}
+
+priv fn signing_env() needs { std.sys.Env.TestControl } {
+    std.sys.Env.Test.set("RUNNER_OS", "Linux")
+    std.sys.Env.Test.set("QUILL_DRY_RUN", "true")
+    for key in ["QUILL_SIGN_P12", "QUILL_SIGN_PASSWORD", "QUILL_NOTARY_KEY", "QUILL_NOTARY_KEY_ID", "QUILL_NOTARY_ISSUER"] {
+        std.sys.Env.Test.set(key, "fake")
+    }
+}
+
+priv fn signed_slice(cpu: str, name: str, data: str) -> str {
+    let detail = "identifier \"$name\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
+    "{\"file\":{\"cpu\":\"$cpu\",\"subcpu\":\"all\"},\"superBlob\":{\"entitlements\":{\"entitlements\":${std.json.encode(data)}},\"signatures\":[{\"base64\":\"Y21z\"}],\"requirements\":[{\"requirements\":[{\"detail\":${std.json.encode(detail)}}]}]}}"
+}
+
+priv layer FakeQuill(before: str, after: str, data: str, code: u8): std.sys.Process needs { std.sys.Process, std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let path = cmd.args[1]
+        let dir = cmd.cwd
+        let env = cmd.env ?? []
+        let signing = cmd.args[0] == "sign-and-notarize"
+        let expected: Vec<str> = []
+        if signing {
+            for key in ["QUILL_SIGN_P12", "QUILL_SIGN_PASSWORD", "QUILL_NOTARY_KEY", "QUILL_NOTARY_KEY_ID", "QUILL_NOTARY_ISSUER"] {
+                expected.push("$key=fake")
+            }
+        }
+        expected.push("HOME=$dir")
+        expected.push("XDG_CONFIG_HOME=$dir")
+        expected.push("XDG_CONFIG_DIRS=$dir")
+        if cmd.program != "/trusted/quill" || !path.starts_with("/") || std.sys.Fs.list(dir)?.len() != 0 ||
+            env != expected || cmd.stderr != .Null || cmd.timeout_ns == 0 || cmd.timeout_ns > 1800000000000 {
+            fail std.sys.io(.Invalid, "isolation")
+        }
+        if signing {
+            let args: Vec<str> = ["sign-and-notarize", path.clone(), "--identity", "org.tool"]
+            if !data.is_empty() {
+                if std.sys.Fs.read(cmd.args[5])? != std.bytes.of_str(data) { fail std.sys.io(.Invalid, "plist") }
+                args.push("--entitlements")
+                args.push(cmd.args[5].clone())
+            }
+            for flag in ["--ad-hoc=false", "--dry-run=false", "--wait=true"] { args.push(flag.clone()) }
+            if cmd.args != args || cmd.stdout != .Null { fail std.sys.io(.Invalid, "sign") }
+            std.sys.write_text(path, "signed")?
+            if code == 124 { fail std.sys.io(.TimedOut, cmd.program) }
+            return std.sys.Output { status: .Code { code }, stdout: "", stderr: "sensitive" }
+        }
+        let args: Vec<str> = ["describe", path.clone(), "-o", "json", "-q"]
+        if cmd.args != args || cmd.timeout_ns > 60000000000 { fail std.sys.io(.Invalid, "describe") }
+        let text = if std.sys.Fs.read(path)? == std.bytes.of_str("signed") { after.clone() } else { before.clone() }
+        std.sys.Output { status: .Code { code: 0 }, stdout: move text, stderr: "" }
+    }
+    ..
+}
+
+test "signing checks all architectures before replacing the binary" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("quill")?
+        defer tmp.close()?
+        let file = tmp.join("my tool")?
+        let data = "<plist>\n</plist>\n"
+        let arm = signed_slice("arm", "org.tool", data)
+        let intel = signed_slice("intel", "org.tool", data)
+        let both = "[$arm,$intel]"
+        let wrong = signed_slice("intel", "org.tool.extra", data)
+        let changed = signed_slice("intel", "org.tool", "")
+        let missing = std.text.replace(both, "Y21z", "")
+        let invalid = std.text.replace(both, "100.6.2.6", "100.6.2.60")
+        provide { std.sys.Env.Test, std.sys.Process.Test } {
+            signing_env()
+            std.sys.write_text(file, "original")?
+            for bad in ["[]", "[$arm]", "[$arm,$arm]", "[$arm,$wrong]", "[$arm,$changed]", missing, invalid] {
+                provide { FakeQuill(both, bad, data, 0) } {
+                    assert sign_macos(file, "org.tool", "/trusted/quill")? == .Conflict
+                }
+                assert std.sys.Fs.read_text(file)? == "original"
+            }
+            provide { FakeQuill("[$arm,$changed]", "[]", data, 1) } {
+                assert sign_macos(file, "org.tool", "/trusted/quill")? == .Conflict
+            }
+            provide { FakeQuill(both, both, data, 0) } {
+                assert sign_macos(file, "org.tool", "/trusted/quill")? == .Complete
+            }
+            assert std.sys.Fs.read_text(file)? == "signed"
+            assert std.sys.Fs.list(tmp.path())?.len() == 1
+        }
+    }
+}
+
+test "signing isolates credentials and preserves failures and unsigned input" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("quill")?
+        defer tmp.close()?
+        let file = tmp.join("tool")?
+        std.sys.write_text(file, "original")?
+        let unsigned = r#"[{"file":{"cpu":"arm","subcpu":"all","flags":[]}}]"#
+        let arm = signed_slice("arm", "org.tool", "")
+        provide { std.sys.Env.Test, std.sys.Process.Test } {
+            signing_env()
+            for code in [7u8, 124u8] {
+                provide { FakeQuill(unsigned, "[]", "", code) } {
+                    let caught = try { sign_macos(file, "org.tool", "/trusted/quill")?; false } catch {
+                        std.sys.Nonzero { output } => code == 7 && output.status == (.Code { code: 7 }) && !output.stderr.contains("sensitive"),
+                        std.sys.IoError { kind: .TimedOut, .. } => code == 124,
+                        _ => ?,
+                    }
+                    assert caught
+                    assert std.sys.Fs.read_text(file)? == "original"
+                }
+            }
+            provide { FakeQuill(unsigned, "[$arm]", "", 0) } {
+                assert sign_macos(file, "org.tool", "/trusted/quill")? == .Complete
+            }
+            std.sys.Fs.symlink(file, tmp.join("link")?)?
+            assert sign_macos(tmp.join("link")?, "org.tool", "/trusted/quill")? == .Usage
+            assert sign_macos(file, "org tool", "/trusted/quill")? == .Usage
+            assert sign_macos(file, "org.tool", "quill")? == .Usage
+            std.sys.Env.Test.unset("QUILL_NOTARY_KEY")
+            assert sign_macos(file, "org.tool", "/trusted/quill")? == .Usage
+        }
+    }
+}

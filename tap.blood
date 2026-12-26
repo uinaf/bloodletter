@@ -1,0 +1,105 @@
+namespace bloodletter
+
+@derive(std.Eq)
+priv enum Tap {
+    Update { formula: str }
+    Current
+    Newer
+    Conflict
+}
+
+priv fn newer_tag(current: str, target: str) -> bool {
+    let a = current.split(".")
+    let b = target.split(".")
+    for i in 0..a.len() {
+        if a[i].len() != b[i].len() { return a[i].len() > b[i].len() }
+        if a[i] != b[i] { return a[i] > b[i] }
+    }
+    false
+}
+
+priv fn tap_archive(p: Plan, name: str, tool: str, platform: str) -> bool {
+    let base = "$tool-${p.tag[1..]}-"
+    name == "$base$platform.tar.gz" ||
+        (platform == "linux-x64" && name == "${base}linux-x86_64.tar.gz")
+}
+
+priv fn tap_asset(p: Plan, tool: str, platform: str) -> Option<Asset> {
+    let found: Option<Asset> = .None
+    for a in p.assets {
+        if tap_archive(p, a.name, tool, platform) {
+            if found.is_some() { return .None }
+            found = .Some(a.clone())
+        }
+    }
+    found
+}
+
+priv fn tap(p: Plan, formula: str) -> Tap {
+    if !valid(p) { return .Conflict }
+    let tool = p.repo.split("/")[1].clone()
+    let home = "https://github.com/${p.repo}"
+    let base = "$home/releases/download/"
+    let lines = formula.split("\n")
+    let slots: Vec<u64> = []
+    let hashes: Vec<u64> = []
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.starts_with("url") && line != "url :stable" { slots.push(i) }
+        if line.starts_with("sha256") { hashes.push(i) }
+        if line.starts_with("version ") || line.starts_with("revision ") { return .Conflict }
+    }
+    if slots.len() != 3 || hashes.len() != 3 || slots[0] == 0 ||
+        lines[slots[0] - 1] != "  homepage \"$home\"" ||
+        slots[1] < 2 || lines[slots[1] - 2] != "  on_linux do" ||
+        lines[slots[1] - 1] != "    on_arm do" || slots[2] != slots[1] + 4 ||
+        lines[slots[2] - 2] != "    end" || lines[slots[2] - 1] != "    on_intel do" ||
+        slots[2] + 3 >= lines.len() || lines[slots[2] + 2] != "    end" || lines[slots[2] + 3] != "  end" {
+        return .Conflict
+    }
+    let parts = lines[slots[0]].split(base)
+    if parts.len() != 2 { return .Conflict }
+    let tag = parts[1].split("/")[0].clone()
+    let old = Plan { repo: p.repo.clone(), tag: tag.clone(), sha: p.sha.clone(), assets: [] }
+    if !valid_source(old) { return .Conflict }
+    let platforms = ["macos-arm64", "linux-arm64", "linux-x64"]
+    for i in 0..slots.len() {
+        let row = slots[i]
+        if hashes[i] != row + 1 { return .Conflict }
+        let indent = if i == 0 { "  " } else { "      " }
+        let prefix = "${indent}url \"$base$tag/"
+        let url = lines[row].split(prefix)
+        let hash = lines[row + 1].split("\"")
+        if url.len() != 2 || hash.len() != 3 { return .Conflict }
+        let name = url[1].split("\"")[0].clone()
+        if lines[row] != "$prefix$name\"" || lines[row + 1] != "${indent}sha256 \"${hash[1]}\"" {
+            return .Conflict
+        }
+        if !tap_archive(old, name, tool, platforms[i]) { return .Conflict }
+        old.assets.push(Asset { name, digest: "sha256:${hash[1]}" })
+        let .Some(asset) = tap_asset(p, tool, platforms[i]) else { return .Conflict }
+        lines[row] = "${indent}url \"$base${p.tag}/${asset.name}\""
+        lines[row + 1] = "${indent}sha256 \"${asset.digest[7..]}\""
+    }
+    if !valid(old) { return .Conflict }
+    if newer_tag(tag, p.tag) { return .Newer }
+    let proposed = std.text.join(lines, "\n")
+    if proposed == formula { return .Current }
+    if tag == p.tag { return .Conflict }
+    .Update { formula: proposed }
+}
+
+priv fn propose(p: Plan, path: str) -> Outcome needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if std.sys.Fs.exists("proposal")? { return .Conflict }
+    match tap(p, std.sys.Fs.read_text(path)?) {
+        .Update { formula } => {
+            let name = p.repo.split("/")[1].clone()
+            std.sys.Fs.make_dir_all("proposal/Formula")?
+            std.sys.write_text("proposal/Formula/$name.rb", formula)?
+        },
+        .Current => std.sys.Stdio.eprintln("Formula matches ${p.tag}"),
+        .Newer => std.sys.Stdio.eprintln("Formula is newer than ${p.tag}"),
+        .Conflict => return .Conflict,
+    }
+    .Complete
+}
