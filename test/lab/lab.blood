@@ -199,7 +199,7 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
     let code: u8 = if got == "complete" || got == "superseded" { 0 } else { 1 }
     assert out.status == .Code { code }
     if got == "unresolved" {
-        if s.read_error { assert out.stderr.contains("503") }
+        if s.read_error || s.fault == "page error" { assert out.stderr.contains("503") }
         else if run.other && !std.sys.Fs.exists("${s.dir}/other/verified.json")? { assert out.stderr.contains("verified.json: not found") }
         else { assert out.stderr.contains("Empty reply") || out.stderr.contains("reset by peer") }
     }
@@ -222,16 +222,32 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, std.js
         if args.is_empty() || args[0] == "orders" { orders()? }
         if args.is_empty() || args[0] == "delivery" { delivery()? }
         if !args.is_empty() && args[0] != "boundary" { return 0 }
-        for n in [98u64, 99u64, 100u64] {
+        for n in [98u64, 99u64, 100u64, 201u64, 998u64, 999u64, 1000u64] {
             let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
             defer std.r#test.TempDir.close(move temp)?
             let s = setup(temp.path(), "tiny")?
             s.existing = n
-            let allowed = n == 98
+            let allowed = n < 999
             act(mut s, Run { mode: "deliver", owner: "123", attempt: "1" }, if allowed { "complete" } else { "reconcile" })?
             assert s.tag_requests == (if allowed { 1 } else { 0 })
             verify_changes(s, if allowed { 3 } else { 0 })
+            if n == 99 {
+                s.duplicate = true
+                act(mut s, Run { mode: "deliver", owner: "123", attempt: "1" }, "conflict")?
+                assert s.tag_requests == 1
+                verify_changes(s, 3)
+            }
             std.sys.Stdio.eprintln("$n releases passed")
+        }
+        for fault in ["overlap", "page error"] {
+            let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+            defer std.r#test.TempDir.close(move temp)?
+            let s = setup(temp.path(), "tiny")?
+            s.existing = 101
+            s.fault = fault.clone()
+            act(mut s, Run { mode: "deliver", owner: "123", attempt: "1" },
+                if fault == "overlap" { "reconcile" } else { "unresolved" })?
+            assert s.tag_requests == 0 && s.requests.is_empty()
         }
         0
     }

@@ -207,17 +207,28 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source) -> Outcome needs { s
     let owner = "$run:${digest("verified.json")?}"
     let base = "repos/${p.repo}"
     let tag = "$base/git/ref/tags/${p.tag}"
-    let releases = std.json.decode<Vec<Release>>(request(source, "$base/releases?per_page=100", ["--fail"], false)?)?
-    if releases.len() >= 100 { return .Reconcile }
-    let ids = [i for i in 0..releases.len() if releases[i].tag_name == p.tag]
-    if ids.len() > 1 { return .Conflict }
-    if ids.is_empty() {
-        if mode == .Reconcile || releases.len() >= 99 { return .Reconcile }
+    let seen = Set.new<u64>()
+    let found: Option<Release> = .None
+    for page in 1u64..11 {
+        let suffix = if page == 1 { "" } else { "&page=$page" }
+        let releases = std.json.decode<Vec<Release>>(request(source, "$base/releases?per_page=100$suffix", ["--fail"], false)?)?
+        if releases.len() > 100 { return .Reconcile }
+        for release in releases {
+            if release.tag_name == p.tag {
+                if found is .Some(_) { return .Conflict }
+                found = .Some(release.clone())
+            }
+            if !seen.insert(release.id) { return .Reconcile }
+        }
+        if releases.len() < 100 { break }
+        if page == 10 { return .Reconcile }
+    }
+    let .Some(listed) = found else {
+        if mode == .Reconcile || seen.len() >= 999 { return .Reconcile }
         if mode != .Start && mode != .Fresh { return .Wait }
         return start(p, base, owner, source)?
     }
     if std.json.decode<TagRef>(request(source, tag, ["--fail"], false)?)?.object.sha != p.sha { return .Conflict }
-    let listed = releases[ids[0]].clone()
     let path = "$base/releases/${listed.id}"
     let current = std.json.decode<Release>(request(source, path, ["--fail"], false)?)?
     if current.id != listed.id { return .Conflict }

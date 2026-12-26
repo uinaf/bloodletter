@@ -157,7 +157,7 @@ its signed source commit and the absence of uploaded assets.
 
 See [bloodletter's release workflow](.github/workflows/release.yml) for a working example.
 Enable immutable releases and protect release tags. The [shared publisher](https://github.com/uinaf/.github#publish-cli-archives)
-needs fewer than 99 visible releases to leave room for a draft.
+needs fewer than 999 visible releases to leave room for a draft in ten pages.
 
 Pass one artifact from the same run:
 

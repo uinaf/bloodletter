@@ -33,7 +33,8 @@ priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, 
             assert options == ["--fail", "-H", "Accept: application/octet-stream", "-o", "download", "--location", "--max-redirs", "3"]
         } else { assert options == ["--fail"] }
     }
-    assert path.starts_with("/repos/uinaf/recall/") || path.starts_with("/repos/uinaf/.github/")
+    let repo = std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
+    assert (repo == "uinaf/recall" || repo == "uinaf/.github") && path.starts_with("/repos/$repo/")
     args.push("--unix-socket")
     args.push("github.sock")
     args.push("http://localhost$path")
@@ -86,6 +87,7 @@ priv fn publish() needs { Host } fails { std.sys.IoError, std.Malformed, std.Ove
         let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
         defer std.r#test.TempDir.close(move temp)?
         let s = setup(temp.path(), ".github")?
+        s.existing = 100
         act(mut s, Run { mode: "prepare-workflow" }, "complete")?
         assert !std.sys.Fs.exists("${s.dir}/input")?
         let writer = Run { mode: "publish", owner: "123", attempt: "2" }
