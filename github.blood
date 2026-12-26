@@ -214,11 +214,11 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source) -> Outcome needs { s
         let releases = std.json.decode<Vec<Release>>(request(source, "$base/releases?per_page=100$suffix", ["--fail"], false)?)?
         if releases.len() > 100 { return .Reconcile }
         for release in releases {
+            if !seen.insert(release.id) { return .Reconcile }
             if release.tag_name == p.tag {
                 if found is .Some(_) { return .Conflict }
                 found = .Some(release.clone())
             }
-            if !seen.insert(release.id) { return .Reconcile }
         }
         if releases.len() < 100 { break }
         if page == 10 { return .Reconcile }

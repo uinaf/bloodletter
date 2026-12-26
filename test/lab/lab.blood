@@ -234,6 +234,8 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, std.js
             if n == 99 {
                 s.duplicate = true
                 act(mut s, Run { mode: "deliver", owner: "123", attempt: "1" }, "conflict")?
+                s.fault = "repeat matching id"
+                act(mut s, Run { mode: "deliver", owner: "123", attempt: "1" }, "reconcile")?
                 assert s.tag_requests == 1
                 verify_changes(s, 3)
             }

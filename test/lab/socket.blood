@@ -60,7 +60,13 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
         let item = if s.invisible { s.stale.clone() } else { current.clone() }
         if !item.is_empty() {
             for i in s.existing..s.existing + (if s.duplicate { 2 } else { 1 }) {
-                if i >= start && i < start + 100 { items.push(item.clone()) }
+                if i < start || i >= start + 100 { continue }
+                if i == s.existing || s.fault == "repeat matching id" { items.push(item.clone()) }
+                else {
+                    let other = s.release.clone()
+                    other.id += 1
+                    items.push(std.json.encode(other))
+                }
             }
         }
         return reply(fd, 200, "[${std.text.join(items, ",")}]")?
