@@ -23,6 +23,7 @@ run = [
   "bun test/test.ts",
   "bun test/delivery.ts",
   "bun test/attempts.ts",
+  "bun test/publish.ts",
   "node_modules/.bin/tear test test/recovery.tear.ts --runs 50 --seed 17",
 ]
 

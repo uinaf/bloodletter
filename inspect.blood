@@ -10,6 +10,10 @@ priv fn get(path: str) -> str needs { std.sys.Process } fails { std.sys.IoError,
     command("gh", ["api", "--hostname", "github.com", "--method", "GET", path.clone()])?
 }
 
+priv fn provenance(p: Plan, path: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = command("gh", ["attestation", "verify", path.clone(), "-R", p.repo.clone(), "--source-digest", p.sha.clone(), "--source-ref", "refs/heads/main", "--signer-workflow", "${p.repo}/.github/workflows/release.yml"])?
+}
+
 priv fn inspect(p: Plan) -> Outcome needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     if !valid(p) { return .Conflict }
     let base = "repos/${p.repo}"
@@ -33,7 +37,7 @@ priv fn inspect(p: Plan) -> Outcome needs { std.sys.Process } fails { std.sys.Io
         let path = "received/${a.name}"
         if digest(path)? != a.digest { return .Conflict }
         if a.name.ends_with(".tar.gz") {
-            let _ = command("gh", ["attestation", "verify", path.clone(), "-R", p.repo.clone(), "--source-digest", p.sha.clone(), "--source-ref", "refs/heads/main", "--signer-workflow", "${p.repo}/.github/workflows/release.yml"])?
+            provenance(p, path)?
         }
     }
     if std.json.decode<TagRef>(get(tag)?)?.object.sha != p.sha { return .Conflict }

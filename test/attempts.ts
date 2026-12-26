@@ -34,7 +34,10 @@ function seed(app: Lab, n: number) {
 for (const n of [2, 3, 9]) {
   const app = await open("recall");
   try {
-    for (let i = 1; i < n; i++) seed(app, i);
+    for (let i = 1; i < n; i++) {
+      const { writer } = seed(app, i);
+      if (n === 3) writer.name = "publish / publish";
+    }
     assert.equal(await app.act("123", app.other, false, "deliver", String(n)), "complete");
     assert.equal(app.state.historyReads.length, 2 * (n - 1));
     assert.equal(app.state.tagRequests, 1);
@@ -58,6 +61,10 @@ const cases: Record<string, (data: ReturnType<typeof seed>, app: Lab) => void> =
   "writer succeeded": ({ writer }) => (writer.conclusion = "success"),
   "writer cancelled": ({ writer }) => (writer.conclusion = "cancelled"),
   "writer ran a step": ({ writer }) => writer.steps.push({ name: "Publish" }),
+  "nested publisher ran": ({ writer }) => {
+    writer.name = "publish / publish";
+    writer.conclusion = "success";
+  },
   "renamed writer": ({ writer }) => (writer.name = "ship"),
   "duplicate writer": ({ page, writer }) => {
     page.jobs.push(writer);

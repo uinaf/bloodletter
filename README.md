@@ -4,7 +4,7 @@
 
 An experimental GitHub release inspector and recovery simulator written in [Blood](https://github.com/anomalyco/blood).
 
-The CLI reads GitHub releases. The simulator sends writes to a local Unix socket.
+`inspect` reads GitHub releases. `publish` writes from a trusted GitHub Actions job. All simulation commands use a local Unix socket.
 
 ## Install on Linux
 
@@ -27,7 +27,7 @@ Keep `gh` and `shasum` on `PATH` when running `./bloodletter`.
 
 ## Build and test
 
-Use [mise](https://mise.jdx.dev/), Clang 16 or newer, `curl` and `shasum` on Linux or macOS.
+Use [mise](https://mise.jdx.dev/), Clang 16 or newer, Python 3, `curl` 8.3 or newer and `shasum` on Linux or macOS.
 
 ```sh
 mise trust
@@ -45,9 +45,23 @@ Run `bloodletter inspect` in a fresh private directory containing a trusted `ver
 
 The inspector checks lightweight tags, immutable releases and `.tar.gz` provenance from `release.yml` on `main`. It downloads the release to `received/`. Only `{"state":"complete"}` exits successfully. It expects the caller to supply an independently verified plan.
 
+## Publish from GitHub Actions
+
+Run `bloodletter publish` once in a serialized `publish` job in `.github/workflows/release.yml` on a push to `main`.
+Use a pinned binary from an earlier verified release. Never check out the caller in the writer job.
+Supply `GH_TOKEN` from the job token with `contents: write`, `actions: read` and `attestations: read`.
+Enable immutable releases and protect release tags. Use a fresh private directory containing:
+
+- `verified.json` from the same run, in the [inspection format](#inspect-a-release).
+- `input/` with the tested `.tar.gz` archives and one `SHA256SUMS` or `checksums.txt` file.
+- `notes.md` with the release notes.
+
+The publisher checks provenance and hashes, reserves the tag, uploads the draft and downloads every asset before publication.
+It stops at 100 visible releases. After an ambiguous write, rerun only failed jobs with the original artifacts. A rerun can confirm an immutable release. It never replaces a draft, moves a tag or repeats an upload.
+
 ## Recovery boundary
 
-The [simulator](test/lab.ts) assumes one serialized publisher and a stable run ID. [`deliver`](github.blood) can start on the first attempt. On attempts 2–9, [every prior attempt](history.blood) must have failed with the sole `publish` job explicitly skipped. Missing or ambiguous evidence forces read-only reconciliation. A partial draft may need manual recovery.
+The [simulator](test/lab.ts) and [publisher](github.blood) assume one serialized publisher and a stable run ID. On attempts 2–9, [every prior attempt](history.blood) must have failed with the sole `publish` job explicitly skipped. Missing or ambiguous evidence forces read-only reconciliation. A partial draft may need manual recovery.
 
 The low-level `resume` test deliberately demonstrates a duplicate request when both release reads are stale. The [delivery tests](test/delivery.ts) check that the workflow entry point avoids that retry. Keep these commands confined to the test harness.
 
