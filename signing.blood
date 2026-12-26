@@ -1,0 +1,136 @@
+namespace bloodletter
+
+@derive(std.Json, std.Eq)
+priv struct MachFile { priv cpu: str, priv subcpu: str }
+
+@derive(std.Json)
+priv struct Entitlements { priv entitlements: Option<str> }
+
+@derive(std.Json)
+priv struct Requirement { priv detail: str }
+
+@derive(std.Json)
+priv struct Requirements { priv requirements: Option<Vec<Requirement>> }
+
+@derive(std.Json)
+priv struct CmsSignature { priv base64: str }
+
+@derive(std.Json)
+priv struct SuperBlob {
+    priv entitlements: Option<Entitlements>
+    priv signatures: Option<Vec<CmsSignature>>
+    priv requirements: Option<Vec<Requirements>>
+}
+
+@derive(std.Json)
+priv struct MachSlice { priv file: MachFile, priv superBlob: Option<SuperBlob> }
+
+priv fn plist(slice: MachSlice) -> str {
+    if slice.superBlob is .Some(blob) {
+        if blob.entitlements is .Some(entry) { return (entry.entitlements ?? "").clone() }
+    }
+    ""
+}
+
+priv fn developer_id(slice: MachSlice, identifier: str) -> bool {
+    if slice.superBlob is .Some(blob) {
+        if blob.signatures is .Some(signatures) {
+            if signatures.len() == 0 { return false }
+            for signature in signatures {
+                if signature.base64.is_empty() { return false }
+            }
+        } else { return false }
+        if blob.requirements is .Some(groups) {
+            for group in groups {
+                if group.requirements is .Some(entries) {
+                    for entry in entries {
+                        if entry.detail.starts_with("identifier \"$identifier\" ") &&
+                            entry.detail.contains("certificate 1[field.1.2.840.113635.100.6.2.6]") { return true }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn isolated_quill(quill: str, cwd: str, move args: Vec<str>, move env: Vec<str>, seconds: u64) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(quill)
+    cmd.cwd = cwd.clone()
+    env.push("HOME=$cwd")
+    env.push("XDG_CONFIG_HOME=$cwd")
+    env.push("XDG_CONFIG_DIRS=$cwd")
+    cmd.env = .Some(move env)
+    cmd.args = move args
+    cmd.timeout_ns = seconds * 1000000000
+    cmd.stderr = .Null
+    if cmd.args[0] == "sign-and-notarize" { cmd.stdout = .Null }
+    let output = std.sys.Process.run_status(cmd)?
+    if output.status != (.Code { code: 0 }) {
+        output.stderr = "quill ${cmd.args[0]} failed: ${output.status}"
+        fail std.sys.Nonzero { output }
+    }
+    output.stdout
+}
+
+priv fn describe_macho(quill: str, cwd: str, path: str) -> Vec<MachSlice> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let text = isolated_quill(quill, cwd, ["describe", path.clone(), "-o", "json", "-q"], [], 60)?
+    std.json.decode<Vec<MachSlice>>(text)?
+}
+
+priv fn bundle_id(identifier: str) -> bool {
+    in_alphabet(identifier, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")
+}
+
+priv fn verify_macos(binary: str, identifier: str, team: str) -> Outcome needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    if !bundle_id(identifier) || team.len() != 10 || !in_alphabet(team, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") ||
+        std.sys.Fs.stat(binary)?.kind != .File { return .Usage }
+    let policy = "identifier \"$identifier\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team\" and notarized"
+    let cmd = std.sys.command("/usr/bin/codesign")
+    cmd.args = ["--verify", "--strict", "--all-architectures", "-R=$policy", std.sys.Fs.resolve(binary)?]
+    cmd.timeout_ns = 60000000000
+    let _ = std.sys.Process.run(cmd)?
+    .Complete
+}
+
+priv fn sign_macos(binary: str, identifier: str, quill: str) -> Outcome needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    if (std.sys.Env.var("RUNNER_OS") ?? "") != "Linux" || !quill.starts_with("/") || !bundle_id(identifier) { return .Usage }
+    let env: Vec<str> = []
+    for key in ["QUILL_SIGN_P12", "QUILL_SIGN_PASSWORD", "QUILL_NOTARY_KEY", "QUILL_NOTARY_KEY_ID", "QUILL_NOTARY_ISSUER"] {
+        let value = std.sys.Env.var(key) ?? ""
+        if value.is_empty() { return .Usage }
+        env.push("$key=$value")
+    }
+    if std.sys.Fs.stat(binary)?.kind != .File { return .Usage }
+    let target = std.sys.Fs.resolve(binary)?
+    let tmp = std.r#test.TempDir.new_in(std.path.parent(target) ?? "", "sign")?
+    defer tmp.close()?
+    let path = tmp.join("binary")?
+    let cwd = tmp.join("empty")?
+    std.sys.Fs.create_dir_mode(cwd, 0o700)?
+    std.sys.Fs.copy_file_with(target, path, std.sys.CopyOptions {})?
+    let before = describe_macho(quill, cwd, path)?
+    if before.len() == 0 { return .Conflict }
+    let expected = plist(before[0])
+    for slice in before {
+        if plist(slice) != expected { return .Conflict }
+    }
+    let args: Vec<str> = ["sign-and-notarize", path.clone(), "--identity", identifier.clone()]
+    if !expected.is_empty() {
+        let file = tmp.join("entitlements.plist")?
+        std.sys.write_text(file, expected)?
+        args.push("--entitlements")
+        args.push(move file)
+    }
+    for flag in ["--ad-hoc=false", "--dry-run=false", "--wait=true"] { args.push(flag.clone()) }
+    isolated_quill(quill, cwd, move args, move env, 1800)?
+    let after = describe_macho(quill, cwd, path)?
+    if after.len() != before.len() { return .Conflict }
+    for i in 0..after.len() {
+        if after[i].file != before[i].file || plist(after[i]) != expected || !developer_id(after[i], identifier) {
+            return .Conflict
+        }
+    }
+    std.sys.Fs.rename(path, target)?
+    .Complete
+}

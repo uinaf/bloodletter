@@ -1,0 +1,151 @@
+namespace bloodletter
+
+priv fn npm_example() -> Npm {
+    Npm {
+        repo: "Org/Tool"
+        sha: "1234567890abcdef1234567890abcdef12345678"
+        signer: "abcdef1234567890abcdef1234567890abcdef12"
+        previous: "v1.9.9"
+        version: "2.0.0"
+        hash: "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+    }
+}
+
+priv fn npm_record() -> str {
+    r#"{"dist-tags":{"latest":"2.0.0"},"versions":{"2.0.0":{"dist":{"integrity":"sha512-3a81oZNherrMQXNJriBBMRLm+k6JqX6iCp7u5ktV05ohkpkqJ0/BqDa6PCOj/uu9RU1EI2Q86A4qmslPpUyknw==","tarball":"https://registry.npmjs.org/@org/tool/-/tool-2.0.0.tgz"}}}}"#
+}
+
+priv fn npm_verified() -> str {
+    let p = npm_example()
+    let subject = "{\"digest\":{\"sha512\":\"${p.hash}\"}}"
+    let build = r#"{"resolvedDependencies":[{"digest":{"gitCommit":"1234567890abcdef1234567890abcdef12345678"}}],"externalParameters":{"workflow":{"repository":"https://github.com/Org/Tool","ref":"refs/heads/main","path":".github/workflows/release.yml"}}}"#
+    "[{\"verificationResult\":{\"statement\":{\"subject\":[$subject],\"predicate\":{\"buildDefinition\":$build}}}}]"
+}
+
+test "npm rejects unsafe targets and non-advancing versions" {
+    let p = npm_example()
+    assert npm_valid(p)
+    for version in ["1.9.9", "1.9.8", "0.10.0", "2.0.01", "2.0", "2.0.0-beta", "9007199254740992.0.0", "20000000000000000000.0.0"] {
+        p.version = version.clone()
+        assert !npm_valid(p)
+    }
+    p.version = "1.10.0"
+    assert npm_valid(p)
+    p.repo = "Org/../Tool"
+    assert !npm_valid(p)
+    p.repo = "Org/Tool"
+    p.signer = "main"
+    assert !npm_valid(p)
+}
+
+test "npm archive must use public access and the canonical registry" {
+    let pkg = r#"{"name":"@org/tool","version":"2.0.0","publishConfig":{"access":"public"}}"#
+    assert npm_manifest(pkg, "@org/tool", "2.0.0")?
+    let explicit = pkg.replace("\"public\"", r#""public","registry":"https://registry.npmjs.org/""#)
+    assert npm_manifest(explicit, "@org/tool", "2.0.0")?
+    for bad in [pkg.replace("public", "restricted"), pkg.replace("tool", "other"), pkg.replace("2.0.0", "1.9.9"),
+        explicit.replace("npmjs.org", "example.org"), explicit.replace("\"access\"", "\"tag\":\"next\",\"access\""), "$pkg$pkg"] {
+        assert !npm_manifest(bad, "@org/tool", "2.0.0")?
+    }
+}
+
+test "npm waits only on an unchanged baseline and rejects conflicting registry evidence" {
+    let p = npm_example()
+    let url = "https://registry.npmjs.org/@org/tool/-/tool-2.0.0.tgz"
+    let missing = r#"{"dist-tags":{"latest":"1.9.9"},"versions":{}}"#
+    assert npm_publication(missing, p, url)? == .Wait
+    assert npm_publication(missing.replace("1.9.9", "1.9.8"), p, url)? == .Conflict
+    let record = npm_record()
+    assert npm_publication(record, p, url)? == .Inspect
+    for bad in [record.replace("3a81", "AAAA"), record.replace("npmjs.org", "example.org"),
+        record.replace("latest\":\"2.0.0", "latest\":\"1.9.9")] {
+        assert npm_publication(bad, p, url)? == .Conflict
+    }
+}
+
+test "npm binds the verified statement to a single archive, source commit and caller workflow" {
+    let p = npm_example()
+    let proof = npm_verified()
+    assert npm_statement(proof, p)?
+    for bad in [proof.replace("ddaf", "0000"), proof.replace("1234", "4321"), proof.replace("Org", "Other"),
+        proof.replace("main", "dev"), proof.replace("release.yml", "test.yml"), proof.replace("\"path\"", "\"other\":0,\"path\""),
+        proof.replace("],\"predicate\"", ",{}],\"predicate\"")] {
+        assert !npm_statement(bad, p)?
+    }
+}
+
+priv layer NpmFixture(move fault: str): std.sys.Process needs { std.sys.Process } {
+    let delays: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output {
+        let p = npm_example()
+        let args = cmd.args.clone()
+        let count = delays.load(.Relaxed)
+        let schedule = ["2", "4", "8", "16", "30", "30", "30", "30", "30"]
+        let output = if cmd.program == "shasum" && args[1] == "512" {
+            if fault == args[2] { "other" } else { "${p.hash}  ${args[2]}" }
+        } else if cmd.program == "tar" {
+            r#"{"name":"@org/tool","version":"2.0.0","publishConfig":{"access":"public"}}"#
+        } else if cmd.program == "gh" && args.contains("repos/Org/Tool/commits/tags/v2.0.0") && args.contains("GET") {
+            if fault == "tag" { r#"{"sha":"other"}"# } else { "{\"sha\":\"${p.sha}\"}" }
+        } else if cmd.program == "curl" && args.contains("https://registry.npmjs.org/@org%2ftool") {
+            if fault == "pending" && count < schedule.len() { "\n429" }
+            else if fault == "missing" { "\n404" }
+            else if fault == "unavailable" { "\n503" }
+            else if fault == "denied" { "\n403" }
+            else { "${npm_record()}\n200" }
+        } else if cmd.program == "curl" && args.contains("https://registry.npmjs.org/@org/tool/-/tool-2.0.0.tgz") && args.contains("registry.tgz") {
+            "\n200"
+        } else if cmd.program == "curl" && args.contains("https://registry.npmjs.org/-/npm/v1/attestations/@org%2ftool@2.0.0") {
+            if fault == "proof" { "{\"attestations\":[]}\n200" }
+            else { "{\"attestations\":[{\"predicateType\":\"https://slsa.dev/provenance/v1\",\"bundle\":{\"test\":true}}]}\n200" }
+        } else if cmd.program == "sleep" && count < schedule.len() && args[0] == schedule[count] &&
+            (fault == "pending" || fault == "missing" || fault == "unavailable" || fault == "proof") {
+            delays.store(count + 1, .Relaxed)
+            ""
+        } else if cmd.program == "gh" && args == ["attestation", "verify", "payload/package.tgz", "--repo", "Org/Tool",
+            "--bundle", "provenance.json", "--digest-alg", "sha512", "--source-ref", "refs/heads/main",
+            "--source-digest", p.sha.clone(), "--signer-workflow", "uinaf/.github/.github/workflows/publish-npm.yml",
+            "--signer-digest", p.signer.clone(), "--format", "json"] && fault != "signature" {
+            npm_verified()
+        } else {
+            return std.sys.Output { status: .Code { code: 1 }, stdout: "", stderr: cmd.program.clone() }
+        }
+        std.sys.Output { status: .Code { code: 0 }, stdout: output, stderr: "" }
+    }
+    ..
+}
+
+test "npm inspection retries pending evidence within budget and propagates verifier failure" {
+    let p = npm_example()
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test } {
+        std.sys.Env.Test.set("GITHUB_REF", "refs/heads/main")
+        std.sys.Env.Test.set("GITHUB_REPOSITORY", p.repo)
+        std.sys.Env.Test.set("GITHUB_SHA", p.sha)
+        std.sys.Env.Test.set("SIGNER_SHA", p.signer)
+        std.sys.Env.Test.set("PREVIOUS", p.previous)
+        std.sys.Env.Test.set("VERSION", p.version)
+        std.sys.Env.Test.set("DIGEST", p.hash)
+        for cause in ["ok", "pending", "missing", "unavailable", "proof", "denied", "payload/package.tgz", "registry.tgz", "tag", "signature"] {
+            let fault = cause.clone()
+            provide { NpmFixture(move fault) } {
+                let result = inspect_npm() catch {
+                    std.sys.Nonzero { output } => {
+                        assert cause == "signature" && output.stderr == "gh"
+                        continue
+                    },
+                    _ => ?
+                }
+                if cause == "ok" || cause == "pending" {
+                    assert result == .Complete
+                    assert std.sys.Fs.read_text("provenance.json")? == r#"{"test":true}"#
+                } else if cause == "missing" || cause == "unavailable" || cause == "proof" {
+                    assert result == .Reconcile
+                } else if cause == "denied" {
+                    assert result == .Unresolved
+                } else {
+                    assert cause != "signature" && result == .Conflict
+                }
+            }
+        }
+    }
+}

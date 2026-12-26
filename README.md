@@ -58,6 +58,24 @@ Run `bloodletter inspect` in a fresh private directory containing a trusted `ver
 
 The inspector checks lightweight tags, immutable releases and `.tar.gz` provenance from `release.yml` on `main`. It matches the signed commit and every signed asset against the plan, then downloads the release to `received/`. Only `{"state":"complete"}` exits successfully. It expects the caller to supply an independently verified plan.
 
+## Sign a standalone macOS executable
+
+Use a dedicated Linux signing job with a pinned [Quill](https://github.com/anchore/quill) executable.
+Supply the [Quill credentials](signing.blood) only to `bloodletter sign-macos BINARY IDENTIFIER /absolute/path/to/quill`.
+The command signs and notarizes a copy, then replaces the input after checking the signature and entitlements.
+If notarization times out, check Apple’s submission history before retrying.
+
+On macOS, run `bloodletter verify-macos BINARY IDENTIFIER TEAM_ID` before installation tests.
+Supply the expected identifier and Apple team from trusted configuration.
+
+## Inspect an npm publication
+
+Run `bloodletter inspect-npm` in a fresh private directory containing the tested `payload/package.tgz`.
+Pass the [publisher’s environment](https://github.com/uinaf/.github/blob/v4.10.0/.github/workflows/publish-npm.yml):
+`GITHUB_REPOSITORY`, `GITHUB_SHA`, `GITHUB_REF`, `SIGNER_SHA`, `PREVIOUS`, `VERSION` and `DIGEST`.
+`DIGEST` is the lowercase SHA-512 hex digest. `PREVIOUS` includes the `v` prefix and `VERSION` omits it.
+The command checks the current `latest` version, downloaded bytes, tag and provenance. It never publishes.
+
 ## Prepare a Homebrew update
 
 After `verify` succeeds, run `bloodletter tap /path/to/Formula/tool.rb` in the same directory.
