@@ -3,6 +3,7 @@ namespace bloodletter
 @derive(Copy, std.Eq)
 priv enum Outcome {
     Complete
+    Superseded
     Eligible
     Inspect
     Advanced { id: u64 }
@@ -16,6 +17,7 @@ priv enum Outcome {
 priv fn state_name(state: Outcome) -> str {
     match state {
         .Complete => "complete",
+        .Superseded => "superseded",
         .Eligible => "eligible",
         .Inspect => "inspect",
         .Advanced { .. } => "inspect",
@@ -74,7 +76,11 @@ priv fn run() -> Outcome needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys
             if notes.trim().is_empty() { return .Conflict }
             let publication = Publication { name: plan.tag.clone(), body: notes, draft: false }
             std.sys.write_text("publication.json", std.json.encode(publication))?
-            return deliver(plan, run, attempt, .GitHub)?
+            let result = deliver(plan, run, attempt, .GitHub)?
+            if std.sys.Env.var("GITHUB_OUTPUT") is .Some(path) {
+                std.sys.write_text(path, "state=${state_name(result)}\n")?
+            }
+            return result
         }
         return deliver(plan, run, attempt, .Simulator)?
     }
@@ -117,5 +123,5 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
     std.sys.Stdio.write_out("{\"state\":\"${state_name(state)}\"}\n") catch {
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("output failed"); return 2 }
     }
-    if state == .Complete { 0 } else { 1 }
+    if state == .Complete || state == .Superseded { 0 } else { 1 }
 }

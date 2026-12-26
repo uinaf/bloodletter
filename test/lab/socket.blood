@@ -129,6 +129,7 @@ priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { std.sy
         assert s.release.assets.len() == s.bytes.len() && !s.damage && s.tag == s.plan.sha
         for a in s.release.assets { assert s.reads.contains(a.id) }
         s.release.draft = false
+        if req.auth { s.release.body = "Release notes\n" }
         s.release.immutable = true
         s.changes.push("publish")
     } else { fail std.sys.io(.Invalid, "${req.method} ${req.path}") }
