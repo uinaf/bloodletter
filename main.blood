@@ -40,10 +40,11 @@ priv fn run() -> Outcome needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys
         let plan = std.json.decode<Plan>(std.sys.Fs.read_text("verified.json")?)?
         return propose(plan, args[1])?
     }
-    if !args.is_empty() && args[0] == "verify" {
+    if !args.is_empty() && (args[0] == "verify" || args[0] == "prepare") {
         if args.len() < 6 { return .Usage }
         let source = Plan { repo: args[1].clone(), tag: args[2].clone(), sha: args[3].clone(), assets: [] }
         let archives = if args.len() == 6 { args[5].lines() } else { args.slice(5, args.len()) }
+        if args[0] == "prepare" { return prepare(move source, args[4], archives)? }
         return verify(move source, args[4], archives)?
     }
     if args.len() == 3 && args[0] == "history" {

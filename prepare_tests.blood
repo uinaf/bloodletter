@@ -1,0 +1,25 @@
+namespace bloodletter
+
+test "prepare binds exactly the tested archives and checksum file without replacing a plan" {
+    provide { std.sys.MemFs } {
+        let p = example()
+        p.assets = []
+        let name = "tool.tar.gz"
+        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        std.sys.Fs.make_dir_all("input")?
+        std.sys.write_text("input/checksums.txt", "$hash  $name\n")?
+        assert prepare(p.clone(), "checksums.txt", [name.clone()])? == .Conflict
+        std.sys.write_text("input/$name", "changed")?
+        assert prepare(p.clone(), "checksums.txt", [name.clone()])? == .Conflict
+        std.sys.write_text("input/$name", "abc")?
+        std.sys.write_text("input/other.tar.gz", "abc")?
+        assert prepare(p.clone(), "checksums.txt", [name.clone()])? == .Conflict
+        std.sys.Fs.remove("input/other.tar.gz")?
+        assert !std.sys.Fs.exists("verified.json")?
+        assert prepare(p.clone(), "checksums.txt", [name.clone()])? == .Complete
+        let plan = std.json.decode<Plan>(std.sys.Fs.read_text("verified.json")?)?
+        assert valid(plan) && plan.assets.len() == 2 && plan.assets[0].digest == "sha256:$hash"
+        assert plan.assets[1].name == "checksums.txt" && checksums(plan, "input")?
+        assert prepare(move p, "checksums.txt", [name.clone()])? == .Conflict
+    }
+}
