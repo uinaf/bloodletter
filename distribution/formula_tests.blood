@@ -1,5 +1,22 @@
 namespace wax
 
+test "only the isolated tap dispatch can select the canary release" {
+    let tap = "uinaf/homebrew-wax-canary"
+    let workflow = "$tap/.github/workflows/formula.yml@refs/heads/main"
+    let source = formula_source(tap, "workflow_dispatch", workflow, "1514157212")
+    assert source == "uinaf/wax-canary" && formula_tap(source) == tap
+    assert formula_source(tap, "push", workflow, "1514157212").is_empty()
+    assert formula_source(tap, "workflow_dispatch", workflow, "1").is_empty()
+    assert formula_source(source, "workflow_dispatch", workflow, "1514157212").is_empty()
+    assert formula_source(tap, "workflow_dispatch", workflow.replace("main", "other"), "1514157212").is_empty()
+    for repo in ["uinaf/recall", "uinaf/git-ship"] {
+        let release = "$repo/.github/workflows/release.yml@refs/heads/main"
+        assert formula_source(repo, "push", release, "") == repo
+        assert formula_tap(repo) == "uinaf/homebrew-tap"
+        assert formula_source(repo, "workflow_dispatch", release, "1514157212").is_empty()
+    }
+}
+
 priv layer FormulaLatest(move tag: str): std.sys.Process needs { std.sys.Process } {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output {
         if cmd.program == "sleep" {
