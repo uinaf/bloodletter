@@ -39,24 +39,29 @@ priv fn reply(fd: std.os.Fd, code: u64, data: [u8]) needs { std.sys.Net } fails 
     std.sys.Net.send(fd, data)?
 }
 
+priv fn read_failure(fd: std.os.Fd, code: u64) needs { std.sys.Net } fails { std.sys.IoError } {
+    // curl --fail can close as soon as it reads the status.
+    std.sys.Net.send(fd, "HTTP/1.1 $code Response\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?
+}
+
 priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { std.sys.IoError } {
     let base = "/repos/${s.plan.repo}"
     if path.starts_with("$base/actions/runs/") {
         s.history_reads += 1
         if s.history.get_view(path) is .Some(data) { return reply(fd, 200, data)? }
-        return reply(fd, 404, "{}")?
+        return read_failure(fd, 404)?
     }
-    if s.read_error { return reply(fd, 503, "{}")? }
+    if s.read_error { return read_failure(fd, 503)? }
     if !s.tag.is_empty() && s.fault == "read outage" {
         s.boundary += 1
-        return reply(fd, 503, "{}")?
+        return read_failure(fd, 503)?
     }
     if !s.tag.is_empty() && (s.fault == "tag read" && path.contains("/git/ref/tags/") ||
         s.fault == "list read" && path.contains("/releases?") ||
         s.fault == "detail read" && path == "$base/releases/${s.release.id}" ||
         s.fault == "asset read" && path.contains("/releases/assets/")) {
         s.fault = ""
-        return reply(fd, 503, "{}")?
+        return read_failure(fd, 503)?
     }
     if path == "$base/git/ref/heads/main" || path == "$base/git/ref/tags/${s.plan.tag}" {
         let sha = if path.ends_with("/heads/main") { s.main_sha.clone() } else { s.tag.clone() }
@@ -67,7 +72,7 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
         let suffix = if page == 1 { "" } else { "&page=$page" }
         if path != "$base/releases?per_page=100$suffix" { continue }
         let start = (page - 1) * 100
-        if page == 2 && s.fault == "page error" { return reply(fd, 503, "{}")? }
+        if page == 2 && s.fault == "page error" { return read_failure(fd, 503)? }
         let items: Vec<str> = []
         let old = s.release.clone()
         for i in start..start + 100 {
@@ -101,7 +106,7 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
             if s.bytes.get_view(a.name) is .Some(data) { return reply(fd, 200, data.view_of())? }
         }
     }
-    reply(fd, 404, "{}")?
+    read_failure(fd, 404)?
 }
 
 @derive(std.Json)
