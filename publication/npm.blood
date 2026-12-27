@@ -58,6 +58,13 @@ priv fn npm_status(p: Npm, name: str) -> Outcome needs { std.sys.Process, std.sy
 
 priv fn decide_npm(p: Npm, name: str) -> Outcome needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     let state = npm_status(p, name)?
+    let waits = npm_waits()
+    let used = 0u64
+    while state == .Wait && used < waits.len() {
+        npm_delay(waits[used])?
+        used += 1
+        state = npm_status(p, name)?
+    }
     if state == .Wait { return .Unresolved }
     if state != .Eligible { return state }
     let run = std.sys.Env.var("GITHUB_RUN_ID") ?? ""
@@ -70,8 +77,8 @@ priv fn decide_npm(p: Npm, name: str) -> Outcome needs { std.sys.Process, std.sy
     }
     if allowed { return .Eligible }
     std.sys.Stdio.eprintln("Checking the original npm publication without repeating it")
-    for seconds in npm_waits() {
-        npm_delay(seconds)?
+    for i in used..waits.len() {
+        npm_delay(waits[i])?
         let result = npm_status(p, name)?
         if result != .Eligible && result != .Wait { return result }
     }

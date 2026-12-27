@@ -123,11 +123,12 @@ priv layer NpmFixture(move fault: str, legacy: bool): std.sys.Process needs { st
             if fault == "timeout" && count == 0 {
                 return std.sys.Output { status: .Code { code: 28 }, stdout: "partial", stderr: "timeout" }
             }
-            if fault == "pending" && count < schedule.len() { "\n429" }
+            if fault == "brief" && count == 0 { "\n503" }
+            else if fault == "pending" && count < schedule.len() { "\n429" }
             else if fault == "missing" { "\n404" }
             else if fault == "unavailable" { "\n503" }
             else if fault == "denied" { "\n403" }
-            else if fault == "fresh" || fault == "step" || fault == "job" || fault == "partial" ||
+            else if fault == "brief" || fault == "fresh" || fault == "step" || fault == "job" || fault == "partial" ||
                 fault == "denied-history" || fault == "unowned" || fault == "future" || (fault == "lost" && count < 2) {
                 "{\"dist-tags\":{\"latest\":\"1.9.9\"},\"versions\":{}}\n200"
             }
@@ -142,7 +143,7 @@ priv layer NpmFixture(move fault: str, legacy: bool): std.sys.Process needs { st
             if fault == "proof" { "{\"attestations\":[]}\n200" }
             else { "{\"attestations\":[{\"predicateType\":\"https://slsa.dev/provenance/v1\",\"bundle\":{\"test\":true}}]}\n200" }
         } else if cmd.program == "sleep" && count < schedule.len() && args[0] == schedule[count] &&
-            (fault == "pending" || fault == "missing" || fault == "unavailable" || fault == "proof" || fault == "timeout" ||
+            (fault == "brief" || fault == "pending" || fault == "missing" || fault == "unavailable" || fault == "proof" || fault == "timeout" ||
             fault == "lost" || fault == "partial" || fault == "denied-history" || fault == "unowned" || fault == "future") {
             delays.store(count + 1, .Relaxed)
             ""
@@ -186,13 +187,13 @@ test "npm decisions permit only fresh reservations and proven skipped writers" {
         std.sys.Env.Test.set("VERSION", p.version)
         std.sys.Env.Test.set("DIGEST", p.hash)
         std.sys.Env.Test.set("GITHUB_RUN_ID", "42")
-        for cause in ["fresh", "job", "step", "partial", "denied-history", "lost", "ok", "tag", "payload/package.tgz", "missing", "unowned", "future"] {
+        for cause in ["fresh", "brief", "job", "step", "partial", "denied-history", "lost", "ok", "tag", "payload/package.tgz", "missing", "unowned", "future"] {
             std.sys.Env.Test.set("RESERVED_ATTEMPT", if cause == "unowned" { "" } else if cause == "future" { "4" } else { "1" })
-            std.sys.Env.Test.set("GITHUB_RUN_ATTEMPT", if cause == "fresh" { "1" } else { "3" })
+            std.sys.Env.Test.set("GITHUB_RUN_ATTEMPT", if cause == "fresh" || cause == "brief" { "1" } else { "3" })
             let fault = cause.clone()
             provide { NpmFixture(move fault, false) } {
                 let result = run(["decide-npm"])?
-                if cause == "fresh" || cause == "job" || cause == "step" { assert result == .Eligible }
+                if cause == "brief" || cause == "fresh" || cause == "job" || cause == "step" { assert result == .Eligible }
                 else if cause == "lost" || cause == "ok" { assert result == .Complete }
                 else if cause == "partial" || cause == "denied-history" || cause == "unowned" || cause == "future" { assert result == .Reconcile }
                 else if cause == "missing" { assert result == .Unresolved }

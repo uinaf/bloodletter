@@ -133,8 +133,10 @@ the step named `Publish tested npm archive` to run. `complete` means the
 registry already lists the tested digest. Run `inspect-npm` after either path.
 
 Attempts 2–9 can reuse an earlier reservation only when every prior attempt
-explicitly skipped the npm job or its upload step. Without proof, Wax waits
-for registry evidence. On any nonzero exit, stop without uploading.
+explicitly skipped the npm job or its upload step. Wax reads public Actions
+history without credentials. Private or unavailable history makes retries
+read-only. Wax waits up to 180 seconds between registry checks in total.
+On any nonzero exit, stop without uploading.
 
 </details>
 
