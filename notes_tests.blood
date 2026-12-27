@@ -1,0 +1,51 @@
+namespace wax
+
+test "notes retain each bulleted breaking change with its original case" {
+    let c = change_record("fix: remove flag\n\n* BREAKING CHANGE: Old flag removed\n\nBREAKING CHANGE: Second change")
+    for preset in [Preset.Angular, Preset.Conventional] {
+        assert release_notes([c.clone()], preset, notes_example()).contains("BREAKING CHANGES\n\n* Old flag removed\n* Second change\n")
+    }
+}
+
+test "only Conventional notes group uppercase release types" {
+    for message in ["FEAT: search", "FIX: search"] {
+        let c = change_record(message)
+        assert release_notes([c.clone()], .Conventional, notes_example()).contains("* search (")
+        assert !release_notes([c.clone()], .Angular, notes_example()).contains("* search (")
+    }
+}
+
+test "link users and issues without treating scoped packages or uppercase files as users" {
+    let url = "https://github.com/org/project"
+    assert link_issues("@scope/tool @AGENTS.md @someone", url) == "@scope/tool @AGENTS.md [@someone](https://github.com/someone)"
+    assert link_issues("see org/other#123", url) == "see [org/other#123](https://github.com/org/other/issues/123)"
+    assert issue_footer("fix: a (#12)\n\nCloses #12", url, true, link_issues("a (#12)", url)).is_empty()
+}
+
+priv fn notes_example() -> NotesContext {
+    NotesContext { tag: "v1.0.0", version: "2.0.0", repo: "org/project", date: "2026-12-27" }
+}
+
+test "Angular retains unparsed breaking headers and groups references" {
+    let commit = change_record("feat!: replace (#22)\n\nBREAKING CHANGE: new format\n- use v2")
+    let url = "https://github.com/org/project"
+    let expected = "# [2.0.0]($url/compare/v1.0.0...v2.0.0) (2026-12-27)\n\n* feat!: replace (#22) ([aaaaaaa]($url/commit/${commit.hash})), references [#22]($url/issues/22)\n\n### BREAKING CHANGES\n\n* new format\n  - use v2\n"
+    assert release_notes([commit], .Angular, notes_example()) == expected
+}
+
+test "Conventional notes include skipped entries and cross-repository fixes" {
+    let feature = change_record("feat(api)!: rename (#22)")
+    let fix = Commit { hash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", message: "fix: restore [skip release]\n\nFixes other/repo#7\nCloses #8" }
+    let url = "https://github.com/org/project"
+    let expected = "## [2.0.0]($url/compare/v1.0.0...v2.0.0) (2026-12-27)\n\n### ⚠ BREAKING CHANGES\n\n* **api:** rename ([#22]($url/issues/22))\n\n### Features\n\n* **api:** rename ([#22]($url/issues/22)) ([aaaaaaa]($url/commit/${feature.hash}))\n\n### Bug Fixes\n\n* restore [skip release] ([bbbbbbb]($url/commit/${fix.hash})), closes [other/repo#7](https://github.com/other/repo/issues/7) [#8]($url/issues/8)\n"
+    assert release_notes([fix, feature], .Conventional, notes_example()) == expected
+}
+
+test "a matching revert removes both entries from the notes" {
+    let a = change_record("feat: switch")
+    let b = Commit { hash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", message: "Revert \"feat: switch\"\n\nThis reverts commit ${a.hash}." }
+    let c = Commit { hash: "cccccccccccccccccccccccccccccccccccccccc", message: "fix: restore" }
+    for preset in [Preset.Angular, Preset.Conventional] {
+        assert release_notes([c.clone(), b.clone(), a.clone()], preset, notes_example()) == release_notes([c.clone()], preset, notes_example())
+    }
+}

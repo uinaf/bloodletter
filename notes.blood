@@ -1,0 +1,217 @@
+namespace wax
+
+priv fn notes_source(repo: str, date: str) -> bool {
+    let names = repo.split("/")
+    let fields = date.split("-")
+    if names.len() != 2 || !leaf(names[0]) || !(leaf(names[1]) || names[1] == ".github") { return false }
+    if fields.len() != 3 || fields[0].len() != 4 || fields[1].len() != 2 || fields[2].len() != 2 { return false }
+    for f in fields { if !in_alphabet(f, "0123456789") { return false } }
+    fields[1] >= "01" && fields[1] <= "12" && fields[2] >= "01" && fields[2] <= "31"
+}
+
+priv struct NotesContext { priv tag: str, priv version: str, priv repo: str, priv date: str }
+
+priv fn mentions(text: str) -> str {
+    let out = ""
+    let start = 0u64
+    for i in 0..text.len() {
+        if text.byte(i) != 64 || (i > 0 && word(text.byte(i - 1).to_u32())) { continue }
+        let end = i + 1
+        while end < text.len() {
+            let c = text.byte(end)
+            if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45 || c == 47) { break }
+            end += 1
+        }
+        let name = text[i + 1..end]
+        if !leaf(name) || name.ends_with("-") { continue }
+        out.push("${text[start..i]}[@$name](https://github.com/$name)")
+        start = end
+    }
+    out.push(text[start..])
+    out
+}
+
+priv fn issue_path(before: str) -> str {
+    let start = before.len()
+    while start > 0 {
+        let c = before.byte(start - 1)
+        if !(word(c.to_u32()) || c == 45 || c == 46 || c == 47) { break }
+        start -= 1
+    }
+    let path = before[start..].clone()
+    let foreign = path.split("/")
+    if foreign.len() == 2 && leaf(foreign[0]) && leaf(foreign[1]) { return path }
+    ""
+}
+
+priv fn issue_link(path: str, id: str, url: str) -> str {
+    if path.is_empty() { return "[#$id]($url/issues/$id)" }
+    "[$path#$id](https://github.com/$path/issues/$id)"
+}
+
+priv fn link_issues(text: str, url: str) -> str {
+    let parts = text.split("#")
+    let out = parts[0].clone()
+    for i in 1..parts.len() {
+        let part = parts[i]
+        let n = 0u64
+        for c in part.chars() {
+            if c < '0' || c > '9' { break }
+            n += 1
+        }
+        if n == 0 {
+            out.push("#$part")
+            continue
+        }
+        let id = part[0..n]
+        let path = issue_path(parts[i - 1])
+        if !path.is_empty() && out.ends_with(path) { out = out[0..out.len() - path.len()].clone() }
+        let link = issue_link(path, id, url)
+        out.push("$link${part[n..]}")
+    }
+    mentions(out)
+}
+
+priv fn issue_footer(message: str, url: str, parsed: bool, inline: str) -> str {
+    let closes: Vec<str> = []
+    let refs: Vec<str> = []
+    let actions: Vec<str> = ["close", "closed", "closes", "fix", "fixes", "fixed", "resolve", "resolves", "resolved"]
+    let lines = message.lines()
+    for i in 0..lines.len() {
+        if i == 0 && parsed { continue }
+        let parts = lines[i].split("#")
+        let action = false
+        for j in 1..parts.len() {
+            let before = parts[j - 1]
+            for token in std.text.ascii_lower_str(before).split(" ") {
+                if actions.contains(token) { action = true }
+            }
+            let path = issue_path(before)
+            let end = 0u64
+            for c in parts[j].chars() {
+                if c < '0' || c > '9' { break }
+                end += 1
+            }
+            if end == 0 { continue }
+            let id = parts[j][0..end]
+            let link = issue_link(path, id, url)
+            if inline.contains(link) { continue }
+            if action { closes.push(move link) } else { refs.push(move link) }
+        }
+    }
+    let out = ""
+    if !closes.is_empty() { out.push(", closes ${std.text.join(closes, " ")}") }
+    if !refs.is_empty() { out.push(", references ${std.text.join(refs, " ")}") }
+    out
+}
+
+priv fn section(kind: str, breaking: bool, preset: Preset) -> str {
+    if kind == "feat" || (preset is .Conventional && kind == "feature") { return "Features" }
+    if kind == "fix" { return "Bug Fixes" }
+    if kind == "perf" { return "Performance Improvements" }
+    if kind == "revert" { return "Reverts" }
+    if !breaking { return "hidden" }
+    if kind == "refactor" { return "Code Refactoring" }
+    if kind == "docs" { return "Documentation" }
+    if kind == "build" { return "Build System" }
+    if kind == "ci" { return "Continuous Integration" }
+    if kind == "style" { return "Styles" }
+    if kind == "test" { return "Tests" }
+    kind.clone()
+}
+
+priv fn breaking_text(message: str, preset: Preset, prefix: str, subject: str) -> Vec<str> {
+    let lines = message.lines()
+    let notes: Vec<str> = []
+    let text = ""
+    let active = false
+    for i in 1..lines.len() {
+        if breaking_footer(lines[i], preset) is .Some(first) {
+            if active { notes.push(text.trim()) }
+            text = first.clone()
+            active = true
+        } else if active {
+            text.push(if lines[i].is_empty() { "\n" } else { "\n  ${lines[i]}" })
+        }
+    }
+    if active { notes.push(text.trim()) }
+    else if prefix.ends_with("!") { notes.push(subject.clone()) }
+    notes
+}
+
+priv struct Entry { priv key: str, priv row: str }
+
+priv fn compare_entry(a: Entry, b: Entry) -> std.Ordering {
+    if a.key < b.key { .Less } else if a.key > b.key { .Greater } else { .Equal }
+}
+
+priv fn release_notes(commits: Vec<Commit>, preset: Preset, ctx: NotesContext) -> str {
+    let url = "https://github.com/${ctx.repo}"
+    let heading = if preset is .Angular && ctx.version.ends_with(".0") { "#" } else { "##" }
+    let out = "$heading [${ctx.version}]($url/compare/${ctx.tag}...v${ctx.version}) (${ctx.date})\n"
+    let groups = Map.new<str, Vec<Entry>>()
+    let sections: Vec<str> = []
+    let pending = Map.new<str, str>()
+    let removed = Set.new<str>()
+    for c in commits {
+        let msg = c.message.trim()
+        if msg.is_empty() { continue }
+        if pending.remove("${c.hash}:${msg.lines()[0].trim()}") is .Some(hash) {
+            let _ = removed.insert(hash.clone())
+            let _ = removed.insert(c.hash.clone())
+        } else if revert_target(msg, preset) is .Some(key) && !pending.contains(key) {
+            pending.insert(key.clone(), c.hash.clone())
+        }
+    }
+    let breaks: Vec<str> = []
+    for c in commits {
+        let msg = c.message.trim()
+        if msg.is_empty() || removed.contains(c.hash) { continue }
+        let header = msg.lines()[0].clone()
+        let prefix = header_prefix(header, preset)
+        let parsed = !prefix.is_empty()
+        let subject = if parsed { header[prefix.len() + 2..].clone() } else { header.clone() }
+        let name = if prefix.ends_with("!") { prefix[0..prefix.len() - 1].clone() } else { prefix.clone() }
+        let kind = name.split("(")[0].clone()
+        let scope = if name != kind { name[kind.len() + 1..name.len() - 1].clone() } else { "" }
+        let notes = breaking_text(msg, preset, prefix, subject)
+        let category_type = if preset is .Conventional { std.text.ascii_lower_str(kind) } else { kind.clone() }
+        let group = if revert_target(msg, preset).is_some() { "Reverts" } else { section(category_type, !notes.is_empty(), preset) }
+        if group == "hidden" { continue }
+        let label = if scope.is_empty() || scope == "*" { "" } else { "**$scope:** " }
+        let detail = ""
+        for note in notes {
+            let linked = link_issues(note, url)
+            breaks.push("* $label$linked")
+            detail.push("\n$linked")
+        }
+        let body = if parsed { link_issues(subject, url) } else { subject.clone() }
+        let refs = issue_footer(msg, url, parsed, "$body\n$detail")
+        if !groups.contains(group) { sections.push(group.clone()) }
+        let entries = groups.remove(group) ?? []
+        let category = if scope.is_empty() { "null" } else { scope.clone() }
+        let key = std.text.ascii_lower_str("$category $body")
+        entries.push(Entry { key, row: "* $label$body ([${c.hash[0..7]}]($url/commit/${c.hash}))$refs" })
+        groups.insert(group.clone(), move entries)
+    }
+    breaks.sort()
+    sections.sort()
+    if preset is .Conventional {
+        if !breaks.is_empty() { out.push("\n### ⚠ BREAKING CHANGES\n\n${std.text.join(breaks, "\n")}\n") }
+        let order: Vec<str> = ["Features", "Bug Fixes", "Performance Improvements", "Reverts"]
+        for s in sections { if !order.contains(s) { order.push(s.clone()) } }
+        sections = move order
+    }
+    for s in sections {
+        if groups.remove(s) is .Some(entries) {
+            let sorted = entries.clone()
+            sorted.sort_by(compare_entry)
+            let rows: Vec<str> = []
+            for entry in sorted { rows.push(entry.row.clone()) }
+            if !s.is_empty() { out.push("\n### $s\n") }
+            out.push("\n${std.text.join(rows, "\n")}\n")
+        }
+    }
+    if preset is .Angular && !breaks.is_empty() { out.push("\n### BREAKING CHANGES\n\n${std.text.join(breaks, "\n")}\n") }
+    out
+}

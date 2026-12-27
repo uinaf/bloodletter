@@ -9,7 +9,7 @@ priv struct Npm {
     priv hash: str
 }
 
-priv fn npm_version(version: str) -> Vec<u64> {
+priv fn stable_version(version: str) -> Vec<u64> {
     let numbers: Vec<u64> = []
     for part in version.split(".") {
         if !in_alphabet(part, "0123456789") || (part.len() > 1 && part.starts_with("0")) { return [] }
@@ -29,8 +29,8 @@ priv fn npm_valid(p: Npm) -> bool {
     if parts.len() != 2 || !leaf(parts[0]) || parts[0].contains(".") || !leaf(parts[1]) { return false }
     if p.sha.len() != 40 || !in_alphabet(p.sha, hex) || p.signer.len() != 40 || !in_alphabet(p.signer, hex) ||
         p.hash.len() != 128 || !in_alphabet(p.hash, hex) || !p.previous.starts_with("v") { return false }
-    let base = npm_version(p.previous[1..])
-    let next = npm_version(p.version)
+    let base = stable_version(p.previous[1..])
+    let next = stable_version(p.version)
     if base.len() != 3 || next.len() != 3 { return false }
     for i in 0..3 {
         if next[i] != base[i] { return next[i] > base[i] }
