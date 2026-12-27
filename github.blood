@@ -78,8 +78,10 @@ priv fn command(program: str, move args: Vec<str>, seconds: u64 = 15) -> str nee
     std.sys.Process.run(cmd)?.stdout.trim()
 }
 
-priv fn request(source: Source, path: str, options: Vec<str>, upload: bool) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let transfer = upload || options.contains("Accept: application/octet-stream")
+priv enum RequestKind { Read, Write, Upload }
+
+priv fn request(source: Source, path: str, options: Vec<str>, kind: RequestKind) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let transfer = kind is .Upload || options.contains("Accept: application/octet-stream")
     let limit = if transfer { "60" } else { "12" }
     let args: Vec<str> = ["--disable", "--silent", "--show-error", "--noproxy", "*", "--max-time", limit, "--globoff"]
     let origin = match source {
@@ -95,8 +97,11 @@ priv fn request(source: Source, path: str, options: Vec<str>, upload: bool) -> s
             args.push("%GH_TOKEN")
             args.push("--expand-header")
             args.push(r#"Authorization: Bearer {{GH_TOKEN}}"#)
-            if upload { "https://uploads.github.com" } else { "https://api.github.com" }
+            if kind is .Upload { "https://uploads.github.com" } else { "https://api.github.com" }
         },
+    }
+    if source is .GitHub && kind is .Read {
+        for arg in ["--retry", "2", "--retry-max-time", "5"] { args.push(arg.clone()) }
     }
     for option in options { args.push(option.clone()) }
     args.push("$origin/$path")
@@ -125,7 +130,8 @@ priv fn write(source: Source, path: str, change: Mutation) -> str needs { std.sy
             .GitHub => "@publication.json",
         },
     }
-    request(source, path, ["-X", method, "-H", "Content-Type: $content", "--data-binary", data, "-o", "response", "-w", "%{http_code}"], change is .Upload { .. })?
+    let kind: RequestKind = if change is .Upload { .. } { .Upload } else { .Write }
+    request(source, path, ["-X", method, "-H", "Content-Type: $content", "--data-binary", data, "-o", "response", "-w", "%{http_code}"], kind)?
 }
 
 priv fn outcome(status: str, expected: str) -> Outcome {
@@ -146,7 +152,7 @@ priv fn start(p: Plan, base: str, owner: str, source: Source) -> Outcome needs {
     }
     let status = write(source, "$base/git/refs", .Create { json: body })?
     if status != "201" { return outcome(status, "201") }
-    let tag = std.json.decode<TagRef>(request(source, "$base/git/ref/tags/${p.tag}", ["--fail"], false)?)?
+    let tag = std.json.decode<TagRef>(request(source, "$base/git/ref/tags/${p.tag}", ["--fail"], .Read)?)?
     if tag.object.sha != p.sha { return .Conflict }
     let draft = Draft { tag_name: p.tag.clone(), target_commitish: p.sha.clone(), body: marker(p, owner), draft: true }
     outcome(write(source, "$base/releases", .Create { json: std.json.encode(draft) })?, "201")
@@ -212,7 +218,7 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source) -> Outcome needs { s
     let found: Option<Release> = .None
     for page in 1u64..11 {
         let suffix = if page == 1 { "" } else { "&page=$page" }
-        let releases = std.json.decode<Vec<Release>>(request(source, "$base/releases?per_page=100$suffix", ["--fail"], false)?)?
+        let releases = std.json.decode<Vec<Release>>(request(source, "$base/releases?per_page=100$suffix", ["--fail"], .Read)?)?
         if releases.len() > 100 { return .Reconcile }
         for release in releases {
             if !seen.insert(release.id) { return .Reconcile }
@@ -229,9 +235,9 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source) -> Outcome needs { s
         if mode != .Start && mode != .Fresh { return .Wait }
         return start(p, base, owner, source)?
     }
-    if std.json.decode<TagRef>(request(source, tag, ["--fail"], false)?)?.object.sha != p.sha { return .Conflict }
+    if std.json.decode<TagRef>(request(source, tag, ["--fail"], .Read)?)?.object.sha != p.sha { return .Conflict }
     let path = "$base/releases/${listed.id}"
-    let current = std.json.decode<Release>(request(source, path, ["--fail"], false)?)?
+    let current = std.json.decode<Release>(request(source, path, ["--fail"], .Read)?)?
     if current.id != listed.id { return .Conflict }
     if current != listed { return .Wait }
     let action = decide(p, owner, current)
@@ -253,10 +259,10 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source) -> Outcome needs { s
                 options.push("--max-redirs")
                 options.push("3")
             }
-            let _ = request(source, "$base/releases/assets/${a.id}", options, false)?
+            let _ = request(source, "$base/releases/assets/${a.id}", options, .Read)?
             if digest("download")? != a.digest { return .Conflict }
         }
-        if std.json.decode<TagRef>(request(source, tag, ["--fail"], false)?)?.object.sha != p.sha { return .Conflict }
+        if std.json.decode<TagRef>(request(source, tag, ["--fail"], .Read)?)?.object.sha != p.sha { return .Conflict }
     }
     match action {
         .Conflict => .Conflict,
@@ -270,7 +276,7 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source) -> Outcome needs { s
             result
         },
         .Publish => {
-            let final = std.json.decode<Release>(request(source, path, ["--fail"], false)?)?
+            let final = std.json.decode<Release>(request(source, path, ["--fail"], .Read)?)?
             if final != current { return .Wait }
             outcome(write(source, path, .Publish)?, "200")
         },

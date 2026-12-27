@@ -41,7 +41,7 @@ priv enum Source { Simulator, GitHub }
 
 priv fn history_read(source: Source, path: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     match source {
-        .Simulator => request(source, path, ["--fail"], false)?,
+        .Simulator => request(source, path, ["--fail"], .Read)?,
         .GitHub => get(path)?,
     }
 }
