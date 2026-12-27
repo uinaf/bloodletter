@@ -36,13 +36,19 @@ priv fn excluded(message: str) -> bool {
     false
 }
 
+priv fn breaking_footer(raw: str, preset: Preset) -> Option<str> {
+    let line = if raw.starts_with("* ") || raw.starts_with("*\t") { raw[1..].trim() } else { raw.clone() }
+    let lower = std.text.ascii_lower_str(line)
+    if lower.starts_with("breaking change:") || (preset is .Conventional && lower.starts_with("breaking-change:")) {
+        return .Some(line[16..].trim())
+    }
+    .None
+}
+
 priv fn change(message: str, preset: Preset, policy: Policy) -> Bump {
     let lines = message.lines()
     for i in 1..lines.len() {
-        let line = std.text.ascii_lower_str(lines[i])
-        if line.starts_with("* ") || line.starts_with("*\t") { line = line[1..].trim() }
-        if line.starts_with("breaking change:") ||
-            (preset is .Conventional && line.starts_with("breaking-change:")) { return .Major }
+        if breaking_footer(lines[i], preset).is_some() { return .Major }
     }
     let prefix = header_prefix(lines[0], preset)
     if prefix.is_empty() { return .None }

@@ -120,20 +120,23 @@ priv fn section(kind: str, breaking: bool, preset: Preset) -> str {
     kind.clone()
 }
 
-priv fn breaking_text(message: str, preset: Preset, prefix: str, subject: str) -> str {
+priv fn breaking_text(message: str, preset: Preset, prefix: str, subject: str) -> Vec<str> {
     let lines = message.lines()
+    let notes: Vec<str> = []
+    let text = ""
+    let active = false
     for i in 1..lines.len() {
-        let line = std.text.ascii_lower_str(lines[i])
-        if line.starts_with("breaking change:") || (preset is .Conventional && line.starts_with("breaking-change:")) {
-            let text = lines[i][16..].trim()
-            for j in i + 1..lines.len() {
-                text.push(if lines[j].is_empty() { "\n" } else { "\n  ${lines[j]}" })
-            }
-            return text
+        if breaking_footer(lines[i], preset) is .Some(first) {
+            if active { notes.push(text.trim()) }
+            text = first.clone()
+            active = true
+        } else if active {
+            text.push(if lines[i].is_empty() { "\n" } else { "\n  ${lines[i]}" })
         }
     }
-    if prefix.ends_with("!") { return subject.clone() }
-    ""
+    if active { notes.push(text.trim()) }
+    else if prefix.ends_with("!") { notes.push(subject.clone()) }
+    notes
 }
 
 priv struct Entry { priv key: str, priv row: str }
@@ -171,12 +174,17 @@ priv fn release_notes(commits: Vec<Commit>, preset: Preset, ctx: NotesContext) -
         let name = if prefix.ends_with("!") { prefix[0..prefix.len() - 1].clone() } else { prefix.clone() }
         let kind = name.split("(")[0].clone()
         let scope = if name != kind { name[kind.len() + 1..name.len() - 1].clone() } else { "" }
-        let note = breaking_text(msg, preset, prefix, subject)
-        let group = if revert_target(msg, preset).is_some() { "Reverts" } else { section(kind, !note.is_empty(), preset) }
+        let notes = breaking_text(msg, preset, prefix, subject)
+        let category_type = if preset is .Conventional { std.text.ascii_lower_str(kind) } else { kind.clone() }
+        let group = if revert_target(msg, preset).is_some() { "Reverts" } else { section(category_type, !notes.is_empty(), preset) }
         if group == "hidden" { continue }
         let label = if scope.is_empty() || scope == "*" { "" } else { "**$scope:** " }
-        let detail = link_issues(note, url)
-        if !note.is_empty() { breaks.push("* $label$detail") }
+        let detail = ""
+        for note in notes {
+            let linked = link_issues(note, url)
+            breaks.push("* $label$linked")
+            detail.push("\n$linked")
+        }
         let body = if parsed { link_issues(subject, url) } else { subject.clone() }
         let refs = issue_footer(msg, url, parsed, "$body\n$detail")
         if !groups.contains(group) { sections.push(group.clone()) }

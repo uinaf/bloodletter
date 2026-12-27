@@ -1,5 +1,20 @@
 namespace wax
 
+test "notes retain each bulleted breaking change with its original case" {
+    let c = change_record("fix: remove flag\n\n* BREAKING CHANGE: Old flag removed\n\nBREAKING CHANGE: Second change")
+    for preset in [Preset.Angular, Preset.Conventional] {
+        assert release_notes([c.clone()], preset, notes_example()).contains("BREAKING CHANGES\n\n* Old flag removed\n* Second change\n")
+    }
+}
+
+test "only Conventional notes group uppercase release types" {
+    for message in ["FEAT: search", "FIX: search"] {
+        let c = change_record(message)
+        assert release_notes([c.clone()], .Conventional, notes_example()).contains("* search (")
+        assert !release_notes([c.clone()], .Angular, notes_example()).contains("* search (")
+    }
+}
+
 test "link users and issues without treating scoped packages or uppercase files as users" {
     let url = "https://github.com/org/project"
     assert link_issues("@scope/tool @AGENTS.md @someone", url) == "@scope/tool @AGENTS.md [@someone](https://github.com/someone)"
