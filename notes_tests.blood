@@ -1,5 +1,13 @@
 namespace wax
 
+test "keep one issue link per action and repository in first-seen order" {
+    let url = "https://github.com/org/project"
+    let message = "fix: flag\n\nRefs #9\nRefs #7\nRefs #9\nSee other/repo#9\nCloses #9\nCloses #9"
+    let link = "[#9]($url/issues/9)"
+    assert issue_footer(message, url, true, "") ==
+        ", closes $link, references $link [#7]($url/issues/7) [other/repo#9](https://github.com/other/repo/issues/9)"
+}
+
 test "notes retain each bulleted breaking change with its original case" {
     let c = change_record("fix: remove flag\n\n* BREAKING CHANGE: Old flag removed\n\nBREAKING CHANGE: Second change")
     for preset in [Preset.Angular, Preset.Conventional] {

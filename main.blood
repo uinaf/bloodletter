@@ -107,8 +107,55 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.s
     step(plan, args[1], mode, .Simulator)?
 }
 
+priv fn help() -> str {
+    r#"Usage: wax COMMAND [ARGUMENTS]
+
+Preview a release from a JSON array of {hash, message} on stdin, newest first:
+  plan-version PRESET POLICY TAG
+  plan-notes PRESET POLICY TAG OWNER/REPO YYYY-MM-DD
+  PRESET: angular, conventionalcommits    POLICY: semver, cli, app
+
+Check a release:
+  verify OWNER/REPO TAG COMMIT CHECKSUMS ARCHIVE...
+  inspect                       Compare with verified.json in this directory
+  inspect-npm                   Check payload/package.tgz and provenance
+  inspect-ghcr OWNER/IMAGE DIGEST TAG...
+
+Prepare and publish:
+  prepare OWNER/REPO TAG COMMIT CHECKSUMS ARCHIVE...
+  prepare-workflow uinaf/.github TAG COMMIT
+  publish                       Run in the serialized GitHub Actions writer
+  sign-macos BINARY IDENTIFIER QUILL_PATH
+  verify-macos BINARY IDENTIFIER TEAM_ID
+  tap FORMULA_PATH
+
+Use a stable tag such as v1.2.3. Keep the original artifacts for a retry.
+Inputs, credentials and recovery: https://github.com/uinaf/wax#readme
+"#
+}
+
+priv fn diagnostic(args: Vec<str>, state: Outcome) -> str {
+    if state == .Usage { return "Check the arguments and environment. Run wax --help." }
+    if args.is_empty() { return "" }
+    if args[0] == "publish" {
+        if state == .Reconcile || state == .Unresolved {
+            return "Restore missing inputs from the original artifacts. If publication started, check the tag and any draft ID before further writes. Use Re-run failed jobs."
+        }
+        if state == .Conflict { return "Compare the release with verified.json and notes.md. Never move the tag or replace an upload." }
+    }
+    if (args[0] == "plan-version" || args[0] == "plan-notes") && state == .Conflict {
+        return "Check for GPG output, metadata fields or version overflow. Compare with the shared planner."
+    }
+    if args[0] == "inspect" && state == .Conflict { return "Compare the tag, signed subjects and files with verified.json. For workflow releases, check the exact notes.md bytes." }
+    ""
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
     let args = std.os.args()
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
+        std.sys.Stdio.write_out(help()) catch { std.sys.IoError { .. } => return 2 }
+        return 0
+    }
     let state = run(args) catch {
         std.sys.IoError { path, kind } => {
             let reason = match kind {
@@ -133,6 +180,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         std.json.Bad { .. } => { std.sys.Stdio.eprintln("invalid JSON data"); .Unresolved }
     }
     if state == .Rendered { return 0 }
+    let hint = diagnostic(args, state)
+    if !hint.is_empty() { std.sys.Stdio.eprintln(hint) }
     let extra = if state is .Planned { major, minor, patch } { ",\"version\":\"$major.$minor.$patch\"" } else { "" }
     std.sys.Stdio.write_out("{\"state\":\"${state_name(state)}\"$extra}\n") catch {
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("output failed"); return 2 }

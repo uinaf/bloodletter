@@ -96,7 +96,9 @@ priv fn issue_footer(message: str, url: str, parsed: bool, inline: str) -> str {
             let id = parts[j][0..end]
             let link = issue_link(path, id, url)
             if inline.contains(link) { continue }
-            if action { closes.push(move link) } else { refs.push(move link) }
+            if action {
+                if !closes.contains(link) { closes.push(move link) }
+            } else if !refs.contains(link) { refs.push(move link) }
         }
     }
     let out = ""
