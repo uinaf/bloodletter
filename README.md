@@ -164,6 +164,11 @@ Use this preview for comparisons only. It trusts the supplied history and tag.
 It returns `conflict` for GPG log output and metadata blocks such as `-tag-`.
 The shared workflow still checks Git history and selects the release.
 
+To compare Markdown, use `wax plan-notes conventionalcommits semver v1.2.3 org/project 2026-12-27`
+with the same input. The result includes `notes` when a version is planned.
+Skip directives affect version selection only. Use the same date as the workflow
+when comparing output. Sorting and Markdown links can differ outside the tested histories.
+
 </details>
 
 <details>

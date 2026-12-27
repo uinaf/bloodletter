@@ -44,8 +44,18 @@ priv fn change(message: str, preset: Preset, policy: Policy) -> Bump {
         if line.starts_with("breaking change:") ||
             (preset is .Conventional && line.starts_with("breaking-change:")) { return .Major }
     }
-    let header = lines[0]
-    let end = header.find(": ") catch { std.NotFound { .. } => return .None }
+    let prefix = header_prefix(lines[0], preset)
+    if prefix.is_empty() { return .None }
+    if prefix.ends_with("!") { return .Major }
+    let kind = prefix.split("(")[0].clone()
+    if kind == "feat" || kind == "FEAT" { return .Minor }
+    if kind == "fix" || kind == "FIX" || kind == "perf" ||
+        (policy is .App && kind == "refactor") { return .Patch }
+    .None
+}
+
+priv fn header_prefix(header: str, preset: Preset) -> str {
+    let end = header.find(": ") catch { std.NotFound { .. } => return "" }
     if header[0..end].contains("(") {
         for i in end + 2..header.len() {
             if header.byte(i) == 58 && header[i..].starts_with(": ") &&
@@ -55,19 +65,15 @@ priv fn change(message: str, preset: Preset, policy: Policy) -> Bump {
     let prefix = header[0..end].clone()
     let breaking = prefix.ends_with("!")
     if breaking {
-        if preset is .Angular { return .None }
+        if preset is .Angular { return "" }
         prefix = prefix[0..prefix.len() - 1].clone()
     }
     let kind = prefix.split("(")[0].clone()
-    if kind != prefix && !prefix.ends_with(")") { return .None }
+    if kind != prefix && !prefix.ends_with(")") { return "" }
     for c in kind.chars() {
-        if js_space(c) || c == ')' || c == '!' || c == ':' { return .None }
+        if js_space(c) || c == ')' || c == '!' || c == ':' { return "" }
     }
-    if breaking { return .Major }
-    if kind == "feat" || kind == "FEAT" { return .Minor }
-    if kind == "fix" || kind == "FIX" || kind == "perf" ||
-        (policy is .App && kind == "refactor") { return .Patch }
-    .None
+    header[0..end].clone()
 }
 
 priv fn word(c: u32) -> bool {
@@ -134,13 +140,23 @@ priv fn select_bump(commits: Vec<Commit>, preset: Preset, policy: Policy) -> Bum
 }
 
 priv fn version_plan(args: Vec<str>) -> Outcome needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    if args.len() != 4 || !args[3].starts_with("v") { return .Usage }
+    let notes = args[0] == "plan-notes"
+    if args.len() != (if notes { 6u64 } else { 4u64 }) || !args[3].starts_with("v") { return .Usage }
     let preset: Preset = if args[1] == "angular" { .Angular }
         else if args[1] == "conventionalcommits" { .Conventional } else { return .Usage }
     let policy: Policy = if args[2] == "semver" { .Semver }
         else if args[2] == "cli" { .Cli } else if args[2] == "app" { .App } else { return .Usage }
     let commits = std.json.decode<Vec<Commit>>(std.sys.Stdio.read_all_bytes(16777216)?.to_str()?)?
-    next_version(args[3][1..], commits, preset, policy)
+    let result = next_version(args[3][1..], commits, preset, policy)
+    if notes && result is .Planned { major, minor, patch } {
+        if !notes_source(args[4], args[5]) { return .Usage }
+        let version = "$major.$minor.$patch"
+        let ctx = NotesContext { tag: args[3].clone(), version: version.clone(), repo: args[4].clone(), date: args[5].clone() }
+        let body = release_notes(commits, preset, ctx)
+        std.sys.Stdio.write_out("{\"state\":\"planned\",\"version\":\"$version\",\"notes\":${std.json.encode(body)}}\n")?
+        return .Rendered
+    }
+    result
 }
 
 priv fn next_version(base: str, commits: Vec<Commit>, preset: Preset, policy: Policy) -> Outcome {

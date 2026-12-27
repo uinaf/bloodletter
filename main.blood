@@ -4,6 +4,7 @@ namespace wax
 priv enum Outcome {
     Planned { major: u64, minor: u64, patch: u64 }
     Skip
+    Rendered
     Complete
     Superseded
     Eligible
@@ -20,6 +21,7 @@ priv fn state_name(state: Outcome) -> str {
     match state {
         .Planned { .. } => "planned",
         .Skip => "skip",
+        .Rendered => "planned",
         .Complete => "complete",
         .Superseded => "superseded",
         .Eligible => "eligible",
@@ -38,7 +40,7 @@ priv fn close(move fd: std.os.Fd) needs { std.sys.Fs, std.sys.Stdio } {
 }
 
 priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
-    if !args.is_empty() && args[0] == "plan-version" { return version_plan(args)? }
+    if !args.is_empty() && (args[0] == "plan-version" || args[0] == "plan-notes") { return version_plan(args)? }
     if args.len() == 1 && args[0] == "inspect-npm" { return inspect_npm()? }
     if args.len() >= 4 && args[0] == "inspect-ghcr" {
         return inspect_ghcr(args[1], args[2], args.slice(3, args.len()))?
@@ -129,6 +131,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         std.Malformed { .. } => { std.sys.Stdio.eprintln("malformed text"); .Unresolved },
         std.json.Bad { .. } => { std.sys.Stdio.eprintln("invalid JSON data"); .Unresolved }
     }
+    if state == .Rendered { return 0 }
     let extra = if state is .Planned { major, minor, patch } { ",\"version\":\"$major.$minor.$patch\"" } else { "" }
     std.sys.Stdio.write_out("{\"state\":\"${state_name(state)}\"$extra}\n") catch {
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("output failed"); return 2 }

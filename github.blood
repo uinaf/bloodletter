@@ -204,6 +204,7 @@ priv fn deliver(p: Plan, run: str, attempt: str, source: Source) -> Outcome need
             .Eligible => return .Usage,
             .Planned { .. } => return .Usage,
             .Skip => return .Usage,
+            .Rendered => return .Usage,
             .Conflict => return .Conflict,
             .Reconcile => return .Reconcile,
             .Complete => return .Complete,
