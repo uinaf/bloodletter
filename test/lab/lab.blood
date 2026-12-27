@@ -53,14 +53,24 @@ priv fn digest(data: [u8]) -> str {
     "sha256:${std.enc.hex_32(std.crypto.sha256(data))}"
 }
 
-priv fn setup(dir: str, name: str) -> Lab needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let fixture = if name == "tiny" || name == ".github" { "recall" } else { name.clone() }
+priv fn setup(dir: str, name: str) -> Lab needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let fixture = if name == "tiny" || name == ".github" || name == "zip" { "recall" } else { name.clone() }
     let release = std.json.decode<Release>(std.sys.Fs.read_text("../$fixture.json")?)?
     let sha = if fixture == "recall" { "a54eba31ccb35f6d009a358e5aa279612e0f7bff" }
         else { "2b52d6d3404dc88ede6ea77768e5cfba0b181463" }
     let files = Map.new<str, Vec<u8>>()
     if name == "tiny" {
         files.insert("sample", std.bytes.of_str("trial"))
+    } else if name == "zip" {
+        std.sys.write_text("$dir/sample", "trial")?
+        let cmd = std.sys.command("zip")
+        cmd.cwd = dir.clone()
+        cmd.args = ["-q", "sample.zip", "sample"]
+        assert std.sys.Process.run_status(cmd)?.status == .Code { code: 0 }
+        let data = std.sys.Fs.read("$dir/sample.zip")?
+        let hash = digest(data)
+        files.insert("sample.zip", move data)
+        files.insert("SHA256SUMS", std.bytes.of_str("${hash[7..]}  sample.zip\n"))
     } else if name != ".github" {
         let live = (std.sys.Env.var("BLOODLETTER_FIXTURES") ?? "") == "live"
         let sums = ""

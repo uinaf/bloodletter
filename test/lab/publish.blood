@@ -6,7 +6,7 @@ priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, 
     if gh {
         if args[0] == "attestation" {
             let sha = std.sys.Env.var("GITHUB_SHA") ?? ""
-            assert args[2].starts_with("input/") && args[2].ends_with(".tar.gz")
+            assert args[2] == "input/sample.zip" || (args[2].starts_with("input/") && args[2].ends_with(".tar.gz"))
             assert args == ["attestation", "verify", args[2].clone(), "-R", "uinaf/recall",
                 "--source-digest", sha, "--source-ref", "refs/heads/main", "--signer-workflow",
                 "uinaf/recall/.github/workflows/release.yml"]
@@ -58,32 +58,44 @@ priv fn publish() needs { Host } fails { std.sys.IoError, std.Malformed, std.Ove
         act(mut s, Run { mode: "publish", owner: "123", attempt: "1", invalid: invalid.clone() }, "usage")?
         assert s.tag_requests + s.requests.len() == 0
     }
+    for name in ["recall", "zip"] {
+        archive_trials(name)?
+    }
+    workflow_trials()?
+    std.sys.Stdio.eprintln("Publisher: 7 invalid contexts, 14 archive and 5 workflow socket trials passed")
+}
+
+priv fn archive_trials(name: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     for scenario in ["success", "stale", "advance main", "changed draft", "lost upload", "corrupt download", "lost publication"] {
         let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
         defer std.r#test.TempDir.close(move temp)?
-        let s = setup(temp.path(), "recall")?
+        let s = setup(temp.path(), name)?
+        let total = s.plan.assets.len() + 2
         if scenario == "stale" { s.main_sha = "0000000000000000000000000000000000000000" }
         if scenario == "changed draft" || scenario == "advance main" { s.fault = scenario.clone() }
         s.damage = scenario == "corrupt download"
         if scenario.starts_with("lost") {
             s.fault = "loss"
-            s.boundary = if scenario == "lost upload" { 2 } else { 6 }
+            s.boundary = if scenario == "lost upload" { 2 } else { total }
         }
         let want = if s.boundary > 0 { "unresolved" } else if scenario == "success" || scenario == "advance main" { "complete" }
             else if scenario == "stale" { "superseded" } else { "conflict" }
         act(mut s, Run { mode: "publish", owner: "123", attempt: "1" }, want)?
         if scenario == "advance main" { assert s.main_sha != s.tag && s.tag == s.plan.sha }
         let writes: u64 = if scenario == "stale" { 0 } else if scenario == "changed draft" { 1 }
-            else if s.damage { 5 } else if scenario == "lost upload" { 2 } else { 6 }
+            else if s.damage { total - 1 } else if scenario == "lost upload" { 2 } else { total }
         verify_changes(s, writes)
-        act(mut s, Run { mode: "publish", owner: "123", attempt: "10" }, if writes == 6 { "complete" } else { "reconcile" })?
-        if writes == 6 {
+        act(mut s, Run { mode: "publish", owner: "123", attempt: "10" }, if writes == total { "complete" } else { "reconcile" })?
+        if writes == total {
             s.release.body = "Different notes\n"
             act(mut s, Run { mode: "publish", owner: "123", attempt: "10" }, "conflict")?
         }
         verify_changes(s, writes)
         assert s.tag_requests == (if scenario == "stale" { 0 } else { 1 })
     }
+}
+
+priv fn workflow_trials() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     for boundary in 0u64..3 {
         let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
         defer std.r#test.TempDir.close(move temp)?
@@ -147,5 +159,4 @@ priv fn publish() needs { Host } fails { std.sys.IoError, std.Malformed, std.Ove
         }
         assert s.tag_requests == 1
     }
-    std.sys.Stdio.eprintln("Publisher: 7 invalid contexts, 7 archive and 5 workflow socket trials passed")
 }
