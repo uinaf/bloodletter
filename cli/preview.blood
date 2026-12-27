@@ -8,11 +8,7 @@ priv fn version_plan(args: Vec<str>) -> Outcome needs { std.sys.Stdio } fails { 
     let policy: Policy = if args[2] == "semver" { .Semver }
         else if args[2] == "cli" { .Cli } else if args[2] == "app" { .App } else { return .Usage }
     let input = std.json.decode<Vec<Commit>>(std.sys.Stdio.read_all_bytes(16777216)?.to_str()?)?
-    let commits: Vec<Commit> = []
-    for c in input {
-        if ambiguous_message(c.message) { return .Conflict }
-        commits.push(Commit { hash: c.hash.clone(), message: git_message(c.message) })
-    }
+    let commits = preview_commits(input)
     match next_version(args[3][1..], commits, preset, policy) {
         .Invalid => .Usage,
         .Skip => .Skip,

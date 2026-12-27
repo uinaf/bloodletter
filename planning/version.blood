@@ -192,12 +192,23 @@ priv fn ambiguous_message(message: str) -> bool {
     false
 }
 
+priv fn preview_commits(input: Vec<Commit>) -> Vec<Commit> {
+    let commits: Vec<Commit> = []
+    for c in input {
+        let message = if ambiguous_message(c.message) { c.message.clone() } else { git_message(c.message) }
+        commits.push(Commit { hash: c.hash.clone(), message })
+    }
+    commits
+}
+
 priv fn next_version(base: str, commits: Vec<Commit>, preset: Preset, policy: Policy) -> VersionDecision {
     let v = stable_version(base)
     if v.len() != 3 { return .Invalid }
     let seen = Set.new<str>()
     for c in commits {
         if c.hash.len() != 40 || !in_alphabet(c.hash, "0123456789abcdef") || !seen.insert(c.hash.clone()) { return .Invalid }
+    }
+    for c in commits {
         if ambiguous_message(c.message) { return .Conflict }
     }
     let bump = select_bump(commits, preset, policy)
