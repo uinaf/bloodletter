@@ -39,6 +39,8 @@ test "Git Reapply and nested Revert have different version effects" {
     let c = "cccccccccccccccccccccccccccccccccccccccc"
     for preset in [Preset.Angular, Preset.Conventional] {
         let feature = change_record("feat: switch")
+        let short = Commit { hash: b.clone(), message: "Revert \"feat: switch\"\n\nThis reverts commit aaaaaaa." }
+        assert select_bump([short, feature.clone()], preset, .Semver) == .Minor
         let revert = Commit { hash: b.clone(), message: "Revert \"feat: switch\"\n\nThis reverts commit $a." }
         let breaking = Commit { hash: b.clone(), message: "${revert.message}\n\nBREAKING CHANGE: removed switch" }
         assert select_bump([breaking.clone()], preset, .Semver) == .Major
@@ -65,6 +67,8 @@ test "Git Reapply and nested Revert have different version effects" {
 
 test "reject ambiguous history and versions outside the planner range" {
     let fix: Vec<Commit> = [change_record("fix: test")]
+    assert next_version("1.2.3", [change_record("feat: x\n\n- see docs -")], .Angular, .Semver) ==
+        .Planned { major: 1, minor: 3, patch: 0 }
     for bad in ["", "1.0", "1.2.03", "1.0.0-beta", "1.2.9007199254740992"] {
         assert next_version(bad, fix, .Angular, .Semver) == .Usage
     }
