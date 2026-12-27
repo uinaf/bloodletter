@@ -2,6 +2,8 @@ namespace wax
 
 @derive(Copy, std.Eq)
 priv enum Outcome {
+    Planned { major: u64, minor: u64, patch: u64 }
+    Skip
     Complete
     Superseded
     Eligible
@@ -16,6 +18,8 @@ priv enum Outcome {
 
 priv fn state_name(state: Outcome) -> str {
     match state {
+        .Planned { .. } => "planned",
+        .Skip => "skip",
         .Complete => "complete",
         .Superseded => "superseded",
         .Eligible => "eligible",
@@ -34,6 +38,7 @@ priv fn close(move fd: std.os.Fd) needs { std.sys.Fs, std.sys.Stdio } {
 }
 
 priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+    if !args.is_empty() && args[0] == "plan-version" { return version_plan(args)? }
     if args.len() == 1 && args[0] == "inspect-npm" { return inspect_npm()? }
     if args.len() >= 4 && args[0] == "inspect-ghcr" {
         return inspect_ghcr(args[1], args[2], args.slice(3, args.len()))?
@@ -124,7 +129,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         std.Malformed { .. } => { std.sys.Stdio.eprintln("malformed text"); .Unresolved },
         std.json.Bad { .. } => { std.sys.Stdio.eprintln("invalid JSON data"); .Unresolved }
     }
-    std.sys.Stdio.write_out("{\"state\":\"${state_name(state)}\"}\n") catch {
+    let extra = if state is .Planned { major, minor, patch } { ",\"version\":\"$major.$minor.$patch\"" } else { "" }
+    std.sys.Stdio.write_out("{\"state\":\"${state_name(state)}\"$extra}\n") catch {
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("output failed"); return 2 }
     }
     if args.len() == 1 && args[0] == "publish" && std.sys.Env.var("GITHUB_OUTPUT") is .Some(path) {
@@ -132,5 +138,5 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("GITHUB_OUTPUT write failed"); return 2 }
         }
     }
-    if state == .Complete || state == .Superseded { 0 } else { 1 }
+    if state == .Complete || state == .Superseded || state == .Skip || state is .Planned { .. } { 0 } else { 1 }
 }

@@ -1,0 +1,76 @@
+namespace wax
+
+priv fn change_record(message: str) -> Commit {
+    Commit { hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", message: message.clone() }
+}
+
+test "version policy keeps CLI breaks below one and gives app refactors a patch" {
+    let breaking: Vec<Commit> = [change_record("feat(api)!: rename")]
+    let major = Outcome.Planned { major: 1, minor: 0, patch: 0 }
+    assert next_version("0.1.3", breaking, .Conventional, .Cli) == .Planned { major: 0, minor: 2, patch: 0 }
+    assert next_version("0.1.3", breaking, .Conventional, .Semver) == major
+    assert next_version("0.1.3", breaking, .Conventional, .App) == major
+    assert next_version("1.1.3", breaking, .Conventional, .Cli) == .Planned { major: 2, minor: 0, patch: 0 }
+    assert next_version("0.1.3", breaking, .Angular, .Semver) == .Skip
+    let refactor: Vec<Commit> = [change_record("refactor: change layout")]
+    assert next_version("1.2.3", refactor, .Conventional, .App) == .Planned { major: 1, minor: 2, patch: 4 }
+    assert next_version("1.2.3", refactor, .Conventional, .Semver) == .Skip
+}
+
+test "skip directives, notes and commit order select the strongest surviving bump" {
+    for preset in [Preset.Angular, Preset.Conventional] {
+        for skip in ["[skip release]", "[release  SKIP]", "[Skip\trelease]", "[skip release]"] {
+            assert select_bump([change_record("feat: hidden\n\n$skip")], preset, .Semver) == .None
+        }
+        assert select_bump([change_record("fix: [skip release")], preset, .Semver) == .Patch
+        assert select_bump([change_record("perf: optimize")], preset, .Semver) == .Patch
+        assert change("feat(foo: bar): x", preset, .Semver) == .Minor
+        assert change("fix: a\n* BREAKING CHANGE: x", preset, .Semver) == .Major
+        assert change("fix: a\n    BREAKING CHANGE: x", preset, .Semver) == .Patch
+        assert select_bump([change_record("fix: a"), change_record("feat: b")], preset, .Semver) == .Minor
+        assert select_bump([change_record("feat: a"), change_record("fix: b")], preset, .Semver) == .Minor
+        assert select_bump([change_record("docs: notice\n\nBREAKING CHANGE: new format")], preset, .Semver) == .Major
+    }
+}
+
+test "Git Reapply and nested Revert have different version effects" {
+    let a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    let c = "cccccccccccccccccccccccccccccccccccccccc"
+    for preset in [Preset.Angular, Preset.Conventional] {
+        let feature = change_record("feat: switch")
+        let revert = Commit { hash: b.clone(), message: "Revert \"feat: switch\"\n\nThis reverts commit $a." }
+        let breaking = Commit { hash: b.clone(), message: "${revert.message}\n\nBREAKING CHANGE: removed switch" }
+        assert select_bump([breaking.clone()], preset, .Semver) == .Major
+        assert select_bump([breaking, feature.clone()], preset, .Semver) == .None
+        let merge = Commit { hash: b.clone(), message: "Revert \"feat: switch\"\n\nThis reverts commit $a, reversing changes." }
+        if preset is .Angular {
+            assert change("feat(a): b (c)!: d", preset, .Semver) == .Minor
+            assert select_bump([merge.clone()], preset, .Semver) == .Patch
+            assert select_bump([merge, feature.clone()], preset, .Semver) == .None
+        } else { assert select_bump([merge], preset, .Semver) == .None }
+        let reapply = Commit { hash: c.clone(), message: "Reapply \"feat: switch\"\n\nThis reverts commit $b." }
+        let nested = Commit { hash: c.clone(), message: "Revert \"Revert \"feat: switch\"\"\n\nThis reverts commit $b." }
+        assert select_bump([revert.clone()], preset, .Semver) == .Patch
+        assert select_bump([revert.clone(), feature.clone()], preset, .Semver) == .None
+        for sep in ["\t", "  "] {
+            let alternate = Commit { hash: b.clone(), message: "Revert$sep\"feat: switch\"\n\nThis reverts commit $a." }
+            let expected = if sep == "\t" { Bump.None } else { Bump.Minor }
+            assert select_bump([alternate, feature.clone()], preset, .Semver) == expected
+        }
+        assert select_bump([reapply, revert.clone(), feature.clone()], preset, .Semver) == .None
+        assert select_bump([nested, revert, feature], preset, .Semver) == .Minor
+    }
+}
+
+test "reject ambiguous history and versions outside the planner range" {
+    let fix: Vec<Commit> = [change_record("fix: test")]
+    for bad in ["", "1.0", "1.2.03", "1.0.0-beta", "1.2.9007199254740992"] {
+        assert next_version(bad, fix, .Angular, .Semver) == .Usage
+    }
+    assert next_version("1.0.9007199254740991", fix, .Angular, .Semver) == .Conflict
+    assert next_version("1.0.0", [change_record("fix: a"), change_record("fix: b")], .Angular, .Semver) == .Usage
+    for unsupported in ["gpg: signature\nfeat: change", "docs: change\n-tag-\nFix"] {
+        assert next_version("1.0.0", [change_record(unsupported)], .Angular, .Semver) == .Conflict
+    }
+}

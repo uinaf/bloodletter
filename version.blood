@@ -1,0 +1,167 @@
+namespace wax
+
+@derive(std.Json)
+priv struct Commit { priv hash: str, priv message: str }
+
+@derive(Copy)
+priv enum Preset { Angular, Conventional }
+@derive(Copy)
+priv enum Policy { Semver, Cli, App }
+@derive(Copy, std.Eq)
+priv enum Bump { None, Patch, Minor, Major }
+
+priv fn js_space(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 32 || c == 160 || c == 0x1680 ||
+        (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 ||
+        c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff
+}
+
+priv fn spaces(s: str) -> bool {
+    for c in s.chars() { if !js_space(c) { return false } }
+    !s.is_empty()
+}
+
+priv fn excluded(message: str) -> bool {
+    let lower = std.text.ascii_lower_str(message)
+    if !lower.contains("[") { return false }
+    let parts = lower.split("[")
+    for i in 1..parts.len() {
+        let part = parts[i]
+        if !part.contains("]") { continue }
+        let words = part.split("]")[0]
+        if words.len() <= 11 { continue }
+        if words.starts_with("skip") && words.ends_with("release") && spaces(words[4..words.len() - 7]) { return true }
+        if words.starts_with("release") && words.ends_with("skip") && spaces(words[7..words.len() - 4]) { return true }
+    }
+    false
+}
+
+priv fn change(message: str, preset: Preset, policy: Policy) -> Bump {
+    let lines = message.lines()
+    for i in 1..lines.len() {
+        let line = std.text.ascii_lower_str(lines[i])
+        if line.starts_with("* ") || line.starts_with("*\t") { line = line[1..].trim() }
+        if line.starts_with("breaking change:") ||
+            (preset is .Conventional && line.starts_with("breaking-change:")) { return .Major }
+    }
+    let header = lines[0]
+    let end = header.find(": ") catch { std.NotFound { .. } => return .None }
+    if header[0..end].contains("(") {
+        for i in end + 2..header.len() {
+            if header.byte(i) == 58 && header[i..].starts_with(": ") &&
+                (header[0..i].ends_with(")") || (preset is .Conventional && header[0..i].ends_with(")!"))) { end = i }
+        }
+    }
+    let prefix = header[0..end].clone()
+    let breaking = prefix.ends_with("!")
+    if breaking {
+        if preset is .Angular { return .None }
+        prefix = prefix[0..prefix.len() - 1].clone()
+    }
+    let kind = prefix.split("(")[0].clone()
+    if kind != prefix && !prefix.ends_with(")") { return .None }
+    for c in kind.chars() {
+        if js_space(c) || c == ')' || c == '!' || c == ':' { return .None }
+    }
+    if breaking { return .Major }
+    if kind == "feat" || kind == "FEAT" { return .Minor }
+    if kind == "fix" || kind == "FIX" || kind == "perf" ||
+        (policy is .App && kind == "refactor") { return .Patch }
+    .None
+}
+
+priv fn word(c: u32) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
+}
+
+priv fn revert_target(message: str, preset: Preset) -> Option<str> {
+    let lower = std.text.ascii_lower_str(message)
+    let start: u64 = if lower.starts_with("revert:") { 7 } else if lower.starts_with("revert") { 6 } else { return .None }
+    for c in lower[start..].chars() {
+        if !js_space(c) { return .None }
+        start += 1
+        while !message.is_char_boundary(start) { start += 1 }
+        break
+    }
+    let end = lower.find("this reverts commit ") catch { std.NotFound { .. } => return .None }
+    if start >= end { return .None }
+    let title = message[start..end].clone()
+    if title.starts_with("\"") { title = title[1..].clone() }
+    title = title.trim()
+    if title.ends_with("\"") { title = title[0..title.len() - 1].trim() }
+    let tail = message[end + 20..].clone()
+    let size = 0u64
+    for c in tail.chars() {
+        if !word(c) { break }
+        size += 1
+    }
+    let hash = tail[0..size].clone()
+    if preset is .Angular {
+        if hash.len() < 7 || hash.len() > 40 { return .None }
+    } else if !tail[size..].starts_with(".") { return .None }
+    .Some("$hash:$title")
+}
+
+priv fn select_bump(commits: Vec<Commit>, preset: Preset, policy: Policy) -> Bump {
+    let pending = Set.new<str>()
+    let breaking = Set.new<str>()
+    let result = Bump.None
+    for commit in commits {
+        let message = commit.message.trim()
+        if message.is_empty() || excluded(message) { continue }
+        let key = "${commit.hash}:${message.lines()[0].trim()}"
+        if pending.remove(key) {
+            let _ = breaking.remove(key)
+            continue
+        }
+        if revert_target(message, preset) is .Some(target) {
+            if !pending.insert(target.clone()) {
+                if change(message, preset, policy) == .Major { return .Major }
+                if result == .None { result = .Patch }
+            } else if change(message, preset, policy) == .Major { let _ = breaking.insert(target.clone()) }
+            continue
+        }
+        match change(message, preset, policy) {
+            .Major => return .Major,
+            .Minor => result = .Minor,
+            .Patch => { if result == .None { result = .Patch } },
+            .None => {},
+        }
+    }
+    if breaking.len() > 0 { return .Major }
+    if result == .None && pending.len() > 0 { return .Patch }
+    result
+}
+
+priv fn version_plan(args: Vec<str>) -> Outcome needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if args.len() != 4 || !args[3].starts_with("v") { return .Usage }
+    let preset: Preset = if args[1] == "angular" { .Angular }
+        else if args[1] == "conventionalcommits" { .Conventional } else { return .Usage }
+    let policy: Policy = if args[2] == "semver" { .Semver }
+        else if args[2] == "cli" { .Cli } else if args[2] == "app" { .App } else { return .Usage }
+    let commits = std.json.decode<Vec<Commit>>(std.sys.Stdio.read_all_bytes(16777216)?.to_str()?)?
+    next_version(args[3][1..], commits, preset, policy)
+}
+
+priv fn next_version(base: str, commits: Vec<Commit>, preset: Preset, policy: Policy) -> Outcome {
+    let v = stable_version(base)
+    if v.len() != 3 { return .Usage }
+    let seen = Set.new<str>()
+    for c in commits {
+        if c.hash.len() != 40 || !in_alphabet(c.hash, "0123456789abcdef") || !seen.insert(c.hash.clone()) { return .Usage }
+        for line in c.message.lines() {
+            if line.trim().starts_with("gpg:") { return .Conflict }
+            if line.starts_with("-") && line.ends_with("-") {
+                for ch in line.chars() { if word(ch) { return .Conflict } }
+            }
+        }
+    }
+    let bump = select_bump(commits, preset, policy)
+    if bump == .None { return .Skip }
+    if policy is .Cli && v[0] == 0 && bump == .Major { bump = .Minor }
+    let index: u64 = if bump == .Major { 0 } else if bump == .Minor { 1 } else { 2 }
+    if v[index] == 9007199254740991 { return .Conflict }
+    v[index] += 1
+    for i in index + 1..3 { v[i] = 0 }
+    .Planned { major: v[0], minor: v[1], patch: v[2] }
+}

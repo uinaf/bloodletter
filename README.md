@@ -145,6 +145,28 @@ pinning by digest. This command doesn't run the image or check the deployment.
 ## Publish from GitHub Actions
 
 <details>
+<summary><code>plan-version</code> · Preview a version offline</summary>
+
+```sh
+echo '[{"hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","message":"fix: restore search"}]' |
+  wax plan-version conventionalcommits semver v1.2.3
+```
+
+This prints `{"state":"planned","version":"1.2.4"}`. A history without a release
+returns `{"state":"skip"}`. Both exit successfully.
+
+Pass commits since the last stable tag, newest first, with full hashes and messages.
+Choose `angular` or `conventionalcommits`. Use `semver` for standard bumps,
+`cli` for minor bumps on breaking changes below 1.0, or `app` for standard
+bumps plus patches on refactors.
+
+Use this preview for comparisons only. It trusts the supplied history and tag.
+It returns `conflict` for GPG log output and metadata blocks such as `-tag-`.
+The shared workflow still checks Git history and selects the release.
+
+</details>
+
+<details>
 <summary><code>prepare</code> · Check local archives before publication</summary>
 
 Put the tested archives and checksum file in `input/`. Run this in the parent directory:
