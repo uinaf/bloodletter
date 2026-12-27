@@ -189,8 +189,10 @@ priv fn intent(phase: Phase, id: u64) -> str needs { std.sys.Env } {
 
 priv fn category(body: str) -> str {
     let message = std.json.Cursor.new(body).field("message")?.as_str()? catch { std.json.Bad { .. } => return "unknown" }
+    let limit = "You have exceeded a secondary rate limit."
+    if message.starts_with(limit) { return limit }
     for known in ["Resource not accessible by integration", "Validation Failed", "Not Found", "Bad credentials",
-        "You have exceeded a secondary rate limit.", "Repository access blocked"] {
+        "Repository access blocked"] {
         if message == known { return known.clone() }
     }
     "unknown"
@@ -211,8 +213,14 @@ priv fn request_id(headers: str) -> str {
 
 priv fn run() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     let args = std.os.args()
+    for key in ["LINUX_SHA", "MAC_SHA", "SUMS_SHA"] {
+        if env(key).is_empty() {
+            std.sys.Stdio.eprintln("Missing required digest: $key")
+            return 1
+        }
+    }
     if args == ["inspect"] {
-        if !original()? { return 1 }
+        if !original()? { std.sys.Stdio.eprintln("Archive or manifest mismatch"); return 1 }
         std.sys.Stdio.write_out("Both tested archives match SHA256SUMS: ${hash(2)}\n")?
         return 0
     }

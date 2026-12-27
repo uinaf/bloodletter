@@ -122,4 +122,5 @@ test "diagnostics discard arbitrary headers and API messages" {
     assert category(r#"{"message":"Resource not accessible by integration","token":"secret"}"#) == "Resource not accessible by integration"
     assert category(r#"{"message":"private-value"}"#) == "unknown"
     assert category("invalid") == "unknown"
+    assert category(r#"{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}"#) == "You have exceeded a secondary rate limit."
 }
