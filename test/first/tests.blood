@@ -1,0 +1,73 @@
+namespace first
+
+priv fn fixture() -> Release {
+    Release { id: 123, tag_name: "v0.1.0", target_commitish: source(), name: "v0.1.0", body: notes(), draft: true, prerelease: false, author: Author { login: "github-actions[bot]" }, assets: [] }
+}
+
+test "a known draft is required before the first tag and before publishing" {
+    let r = fixture()
+    let tag = Tag { name: "v0.1.0", commit: Ref { sha: source() } }
+    assert inventory(.Draft, [[]], [[]], 0)
+    assert inventory(.Tag, [[]], [[r.clone()]], 123)
+    assert inventory(.Publish, [[tag.clone()]], [[r.clone()]], 123)
+    assert !inventory(.Draft, [[]], [[r.clone()]], 0)
+    assert !inventory(.Draft, [[tag.clone()]], [[]], 0)
+    assert !inventory(.Draft, [[]], [[], [r.clone()]], 0)
+    assert !inventory(.Draft, [], [[]], 0)
+    assert !inventory(.Tag, [[]], [[]], 123)
+    assert !inventory(.Tag, [[]], [[r.clone()]], 124)
+    assert !inventory(.Tag, [[]], [[r.clone(), r.clone()]], 123)
+    assert !inventory(.Tag, [[tag.clone()]], [[r.clone()]], 123)
+    assert !inventory(.Publish, [[]], [[r.clone()]], 123)
+    assert !inventory(.Publish, [[tag.clone()], []], [[r.clone()]], 123)
+    assert !inventory(.Publish, [[tag.clone()]], [[]], 123)
+    tag.commit.sha = "main"
+    assert !inventory(.Publish, [[tag]], [[r]], 123)
+}
+
+test "reject changed notes, foreign drafts, prereleases, assets and the wrong target" {
+    let r = fixture()
+    r.body = "changed"
+    assert !inventory(.Tag, [[]], [[r]], 123)
+    r = fixture()
+    r.author.login = "someone"
+    assert !inventory(.Tag, [[]], [[r]], 123)
+    r = fixture()
+    r.prerelease = true
+    assert !inventory(.Tag, [[]], [[r]], 123)
+    r = fixture()
+    r.draft = false
+    assert !inventory(.Tag, [[]], [[r]], 123)
+    r = fixture()
+    r.assets.push(Identity { id: 5 })
+    assert !inventory(.Tag, [[]], [[r]], 123)
+    r = fixture()
+    r.target_commitish = "main"
+    assert !inventory(.Tag, [[]], [[r]], 123)
+}
+
+test "only the signed main push workflow can request a first attempt" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("GITHUB_ACTIONS", "true")
+        std.sys.Env.Test.set("GITHUB_REPOSITORY", repo())
+        std.sys.Env.Test.set("GITHUB_REPOSITORY_ID", "1514157223")
+        std.sys.Env.Test.set("GITHUB_EVENT_NAME", "push")
+        std.sys.Env.Test.set("GITHUB_REF", "refs/heads/main")
+        std.sys.Env.Test.set("GITHUB_RUN_ID", "102")
+        std.sys.Env.Test.set("GITHUB_RUN_ATTEMPT", "1")
+        std.sys.Env.Test.set("GITHUB_SHA", source())
+        std.sys.Env.Test.set("GITHUB_WORKFLOW_SHA", source())
+        std.sys.Env.Test.set("GITHUB_WORKFLOW_REF", "${repo()}/.github/workflows/release.yml@refs/heads/main")
+        assert context()
+        assert intent(.Tag, 123) != intent(.Tag, 124)
+        assert intent(.Draft, 0) != intent(.Publish, 123)
+        std.sys.Env.Test.set("GITHUB_RUN_ATTEMPT", "2")
+        assert !context()
+        std.sys.Env.Test.set("GITHUB_RUN_ATTEMPT", "1")
+        std.sys.Env.Test.set("GITHUB_REPOSITORY_ID", "1514157219")
+        assert !context()
+        std.sys.Env.Test.set("GITHUB_REPOSITORY_ID", "1514157223")
+        std.sys.Env.Test.set("GITHUB_WORKFLOW_REF", "${repo()}/.github/workflows/verify.yml@refs/heads/main")
+        assert !context()
+    }
+}

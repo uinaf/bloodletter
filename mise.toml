@@ -45,6 +45,11 @@ hide = true
 dir = "test/live"
 run = ["blood check", "blood lint"]
 
+[tasks.first]
+description = "Check the fixed npm canary release record"
+dir = "test/first"
+run = ["blood check", "blood lint", "blood test --release", "blood build --release -o .blood/first"]
+
 [tasks.verify]
 description = "Check Blood and run isolated delivery and recovery trials"
 env.BLOOD_NO_VERDICT_CACHE = "1"
@@ -55,6 +60,7 @@ run = [
   "mise run build",
   "mise run packaging",
   "mise run check-live",
+  "mise run first",
   "mise run lab",
 ]
 
