@@ -189,7 +189,13 @@ priv fn act(mut s: Lab, run: Run, want: str) needs { Host } fails { std.sys.IoEr
     defer std.sys.Fs.remove(path)?
     defer std.sys.Net.close_quiet(move listener)
     std.sys.Net.set_nonblocking(listener, true)?
-    run_child(mut s, listener, run, want)?
+    run_child(mut s, listener, run, want) catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("${run.mode} attempt=${run.attempt} fault=${s.fault} boundary=${s.boundary} writes=${s.changes.len()} expected=$want")
+            fail std.sys.IoError { kind, path }
+        },
+        _ => ?
+    }
 }
 
 priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
@@ -246,7 +252,29 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, std.js
         if args.is_empty() || args[0] == "attempts" { attempts()? }
         if args.is_empty() || args[0] == "recovery" { recovery()? }
         if args.is_empty() || args[0] == "orders" { orders()? }
-        if args.is_empty() || args[0] == "delivery" { delivery()? }
+        if args.is_empty() || args[0] == "delivery" {
+            delivery() catch {
+                std.sys.IoError { kind, path } => {
+                    let reason = match kind {
+                        .Other { code } => "OS error $code",
+                        .NotFound => "not found",
+                        .Denied => "denied",
+                        .Exists => "exists",
+                        .NotDir => "not a directory",
+                        .IsDir => "is a directory",
+                        .Invalid => "invalid",
+                        .NotEmpty => "not empty",
+                        .TimedOut => "timeout",
+                        .BrokenPipe => "broken pipe",
+                        .UnexpectedEof => "unexpected EOF",
+                        .WouldBlock => "would block",
+                    }
+                    std.sys.Stdio.eprintln("delivery: $path: $reason")
+                    fail std.sys.IoError { kind, path }
+                },
+                _ => ?
+            }
+        }
         if !args.is_empty() && args[0] != "boundary" { return 0 }
         for n in [98u64, 99u64, 100u64, 201u64, 998u64, 999u64, 1000u64] {
             let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
