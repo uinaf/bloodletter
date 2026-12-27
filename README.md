@@ -119,6 +119,23 @@ This checks the Git tag, registry tarball and signed provenance. It doesn't publ
 
 </details>
 
+<details>
+<summary><code>inspect-ghcr</code> · Check container tags before pinning an image</summary>
+
+Use `gh` with package read access for the organization. Supply the digest from
+the build and the tags that must still identify it:
+
+```sh
+bloodletter inspect-ghcr example/tool "$DIGEST" "$VERSION" "sha-$GITHUB_SHA"
+```
+
+Only `complete` confirms the tag mapping in GitHub Container Registry. A tag on
+another digest returns `conflict`. Missing tags get 30 seconds of backoff before
+`reconcile`. Check the original build before retrying. This read-only command
+doesn't run the image or check the deployed workload.
+
+</details>
+
 ## Publish from GitHub Actions
 
 <details>

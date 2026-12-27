@@ -1,0 +1,45 @@
+namespace bloodletter
+
+@derive(std.Json)
+priv struct Container { priv tags: Vec<str> }
+@derive(std.Json)
+priv struct PackageMetadata { priv container: Container }
+@derive(std.Json)
+priv struct ImageVersion { priv name: str, priv metadata: PackageMetadata }
+
+priv fn image_state(text: str, digest: str, tags: Vec<str>) -> Outcome fails { std.json.Bad } {
+    let pages = std.json.decode<Vec<Vec<ImageVersion>>>(text)?
+    let found = false
+    let pending = false
+    for page in pages {
+        for image in page {
+            if image.name == digest {
+                for tag in tags {
+                    if !image.metadata.container.tags.contains(tag) { pending = true }
+                }
+                found = true
+            } else {
+                for tag in tags {
+                    if image.metadata.container.tags.contains(tag) { return .Conflict }
+                }
+            }
+        }
+    }
+    if found && !pending { .Complete } else { .Wait }
+}
+
+priv fn inspect_ghcr(image: str, digest: str, tags: Vec<str>) -> Outcome needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let parts = image.split("/")
+    if parts.len() != 2 || !leaf(parts[0]) || !leaf(parts[1]) || !sha256_digest(digest) || tags.is_empty() { return .Usage }
+    for tag in tags {
+        if !leaf(tag) || tag.len() > 128 { return .Usage }
+    }
+    let path = "orgs/${parts[0]}/packages/container/${parts[1]}/versions?per_page=100"
+    for delay in ["0", "2", "4", "8", "16"] {
+        if delay != "0" { let _ = command("sleep", [delay.clone()], 20)? }
+        let text = command("gh", ["api", "--hostname", "github.com", "--method", "GET", "--paginate", "--slurp", path.clone()], 60)?
+        let state = image_state(text, digest, tags)?
+        if state != .Wait { return state }
+    }
+    .Reconcile
+}

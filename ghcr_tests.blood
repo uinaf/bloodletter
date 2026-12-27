@@ -1,0 +1,55 @@
+namespace bloodletter
+
+priv fn image_record(hash: str, tags: str) -> str {
+    "{\"name\":\"$hash\",\"metadata\":{\"container\":{\"tags\":[$tags]}}}"
+}
+
+test "GHCR checks all requested tags on the same digest across pages" {
+    let hash = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let tags: Vec<str> = ["1.2.3", "sha-abc"]
+    let current = image_record(hash, "\"1.2.3\",\"sha-abc\",\"latest\"")
+    let pending = image_record(hash, "\"1.2.3\"")
+    let other = image_record(hash.replace("aa", "bb"), "\"sha-abc\"")
+    assert image_state("[[],[$current]]", hash, tags)? == .Complete
+    assert image_state("[[$current],[$other]]", hash, tags)? == .Conflict
+    assert image_state("[[$pending],[$other]]", hash, tags)? == .Conflict
+    assert image_state("[[$pending]]", hash, tags)? == .Wait
+    assert image_state("[[]]", hash, tags)? == .Wait
+}
+
+priv layer Registry: std.sys.Process needs { std.sys.Process } {
+    let delays: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output {
+        let count = delays.load(.Relaxed)
+        let output = if cmd.program == "sleep" {
+            assert cmd.args == [["2", "4", "8", "16"][count].clone()]
+            delays.store(count + 1, .Relaxed)
+            ""
+        } else {
+            assert cmd.program == "gh"
+            assert cmd.args == ["api", "--hostname", "github.com", "--method", "GET", "--paginate", "--slurp",
+                "orgs/example/packages/container/tool/versions?per_page=100"]
+            let item = image_record("sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "\"1.2.3\"")
+            if count == 0 { "[[]]" } else { "[[$item]]" }
+        }
+        std.sys.Output { status: .Code { code: 0 }, stdout: output, stderr: "" }
+    }
+    ..
+}
+
+test "GHCR rejects invalid input before reading and bounds visibility retries" {
+    let hash = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    provide { std.sys.Process.Test } {
+        for image in ["example", "example/..", "example/a/b", "example/tool?query", "example/tool#path"] {
+            assert inspect_ghcr(image, hash, ["1.2.3"])? == .Usage
+        }
+        assert inspect_ghcr("example/tool", "latest", ["1.2.3"])? == .Usage
+        assert inspect_ghcr("example/tool", hash, [""])? == .Usage
+        provide { Registry } {
+            assert inspect_ghcr("example/tool", hash, ["1.2.3"])? == .Complete
+        }
+        provide { Registry } {
+            assert inspect_ghcr("example/tool", hash, ["other"])? == .Reconcile
+        }
+    }
+}
