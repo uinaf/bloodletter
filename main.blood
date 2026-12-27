@@ -139,7 +139,7 @@ priv fn diagnostic(args: Vec<str>, state: Outcome) -> str {
     if args.is_empty() { return "" }
     if args[0] == "publish" {
         if state == .Reconcile || state == .Unresolved {
-            return "Keep the original artifacts. Check the tag and draft ID before any further write. Use Re-run failed jobs."
+            return "Restore missing inputs from the original artifacts. If publication started, check the tag and any draft ID before further writes. Use Re-run failed jobs."
         }
         if state == .Conflict { return "Compare the release with verified.json and notes.md. Never move the tag or replace an upload." }
     }

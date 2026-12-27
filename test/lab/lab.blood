@@ -208,7 +208,10 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
     if run.mode == "publish" {
         assert std.sys.Fs.read_text("${s.dir}/output")? == "state=$got\n"
         if got == "usage" { assert out.stderr.contains("wax --help") }
-        if got == "reconcile" || got == "unresolved" { assert out.stderr.contains("Re-run failed jobs") }
+        if got == "reconcile" || got == "unresolved" {
+            assert out.stderr.contains("Restore missing inputs from the original artifacts")
+            assert out.stderr.contains("Re-run failed jobs")
+        }
         if got == "conflict" { assert out.stderr.contains("Never move the tag") }
         let created = before == 0 && !s.changes.is_empty() && !(s.fault == "loss" && s.boundary == 1)
         let id = if s.fault == "changed draft" { 7 } else { s.release.id }
