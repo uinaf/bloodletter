@@ -170,8 +170,9 @@ wax prepare-workflow uinaf/.github TAG SHA
 ```
 
 This writes `verified.json` with an empty `assets` array. Pass it and `notes.md`
-to `publish`. Run `inspect` with the same plan to check the immutable release,
-its signed source commit and the absence of uploaded assets.
+to `publish`. Keep the original `notes.md` beside `verified.json` for `inspect`.
+Wax checks the exact release body, immutability, signed source commit and absence
+of uploaded assets.
 
 </details>
 
