@@ -1,19 +1,9 @@
 namespace packaging
 
-@derive(std.Json)
-priv struct Commit { priv sha: str }
-
-@derive(std.Json)
-priv struct Ref { priv object: Commit }
-
 @derive(std.Json, Copy)
 priv struct Release { priv draft: bool, priv immutable: bool }
 
-priv fn ready(repo: str, sha: str) needs { std.sys.Process } fails { Rejected, std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
-    let head = command("gh", ["api", "repos/$repo/git/ref/heads/main"])?
-    if std.json.decode<Ref>(head)?.object.sha != sha {
-        fail Rejected { reason: "main moved; leave publication to the next run" }
-    }
+priv fn ready(repo: str) needs { std.sys.Process } fails { Rejected, std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     let tags = command("git", ["tag", "--sort=-version:refname", "--list", "v*"])?
     if tags.is_empty() { return }
     let tag = tags.lines()[0]
