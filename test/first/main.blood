@@ -1,11 +1,11 @@
 namespace first
 
-priv fn source() -> str { "4e19c10e20c2214aae813597e8bc7fdf719bd50c" }
-priv fn parent() -> str { "bd43c76e0e13dc69531223261ea6812041d0d61c" }
+priv fn source() -> str needs { std.sys.Env } { env("GITHUB_SHA") }
+priv fn parent() -> str { "63ddbf458b1da4e8bd2bd02491c8a6f3e229db3a" }
 priv fn repo() -> str { "uinaf/wax-canary" }
 
 priv fn notes() -> str {
-    "Run `wax-canary --version` to check the installation.\n\n- [Linux x64 installation trial](https://github.com/${repo()}/actions/runs/52162609023)\n- [macOS arm64 signing and notarization](https://github.com/${repo()}/actions/runs/52162642881)\n\nVerify the downloaded archive against `SHA256SUMS` before extracting it."
+    "Run `wax-canary --version` to check the installation.\n\nVerify the Linux x64 or notarized macOS arm64 archive against `SHA256SUMS` before extracting it."
 }
 
 @derive(Copy, std.Json)
@@ -55,13 +55,11 @@ priv fn name(i: u64) -> str {
     else { "SHA256SUMS" }
 }
 
-priv fn hash(i: u64) -> str {
-    if i == 0 { "38519e6abd63688cef91df0dfe1122e42d7f015baca64ab37cdd07c3c8fa1694" }
-    else if i == 1 { "f9a16dbf767a7257f52f8a44c18ca915b681eec8f1d655832bf27191b56908bb" }
-    else { "3b390eaeab440e685975451a433e5516b46076aac077dd4c63f8d3b5b7453d13" }
+priv fn hash(i: u64) -> str needs { std.sys.Env } {
+    env(["LINUX_SHA", "MAC_SHA", "SUMS_SHA"][i])
 }
 
-priv fn matches(assets: Vec<Asset>, expected: u64) -> bool {
+priv fn matches(assets: Vec<Asset>, expected: u64) -> bool needs { std.sys.Env } {
     if assets.len() != expected { return false }
     let ids = Set.new<u64>()
     for i in 0u64..expected {
@@ -74,7 +72,7 @@ priv fn matches(assets: Vec<Asset>, expected: u64) -> bool {
     true
 }
 
-priv fn inventory(phase: Phase, tags: Vec<Vec<Tag>>, releases: Vec<Vec<Release>>, id: u64) -> bool {
+priv fn inventory(phase: Phase, tags: Vec<Vec<Tag>>, releases: Vec<Vec<Release>>, id: u64) -> bool needs { std.sys.Env } {
     if tags.len() != 1 || releases.len() != 1 { return false }
     if tagged(phase) {
         if tags[0].len() != 1 || tags[0][0].name != "v0.1.0" || tags[0][0].commit.sha != source() { return false }
@@ -123,12 +121,12 @@ priv fn signed(sha: str) -> bool needs { std.sys.Process } fails { std.sys.IoErr
     commit.field("sha")?.as_str()? == sha && commit.field("commit")?.field("verification")?.field("verified")?.as_bool()?
 }
 
-priv fn original() -> bool needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+priv fn original() -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
     for i in 0u64..3 {
         let file = "original/${name(i)}"
         if command("shasum", ["-a", "256", file.clone()])? != "${hash(i)}  $file" { return false }
     }
-    true
+    std.sys.Fs.read_text("original/SHA256SUMS")? == "${hash(0)}  ${name(0)}\n${hash(1)}  ${name(1)}\n"
 }
 
 priv fn check(phase: Phase, id: u64) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
@@ -136,11 +134,10 @@ priv fn check(phase: Phase, id: u64) -> bool needs { std.sys.Process, std.sys.En
     if !context() { return false }
     let project = std.json.decode<Repository>(get("")?)?
     if project.id != 1514157219 || project.full_name != repo() || project.owner.id != 261665463 || project.visibility != "public" ||
-        project.default_branch != "main" || project.fork || !signed(head)? || !signed(parent())? || !signed(source())? { return false }
+        project.default_branch != "main" || project.fork || !signed(head)? || !signed(parent())? { return false }
     if command("git", ["-C", "project", "rev-parse", "--is-shallow-repository"])? != "false" ||
         command("git", ["-C", "project", "rev-parse", "HEAD"])? != head ||
         command("git", ["-C", "project", "rev-list", "--parents", "-1", head.clone()])? != "$head ${parent()}" ||
-        command("git", ["-C", "project", "rev-parse", "HEAD^^"])? != source() ||
         !original()? { return false }
     let local = command("git", ["-C", "project", "tag", "--list"])?
     if !local.is_empty() && (!tagged(phase) || local != "v0.1.0" ||
@@ -190,10 +187,40 @@ priv fn intent(phase: Phase, id: u64) -> str needs { std.sys.Env } {
     std.json.encode(Intent { run: env("GITHUB_RUN_ID"), attempt: "1", head: env("GITHUB_SHA"), source: source(), checksums_sha256: hash(2), draft: id, path, body })
 }
 
+priv fn category(body: str) -> str {
+    let message = std.json.Cursor.new(body).field("message")?.as_str()? catch { std.json.Bad { .. } => return "unknown" }
+    let limit = "You have exceeded a secondary rate limit."
+    if message.starts_with(limit) { return limit }
+    for known in ["Resource not accessible by integration", "Validation Failed", "Not Found", "Bad credentials",
+        "Repository access blocked"] {
+        if message == known { return known.clone() }
+    }
+    "unknown"
+}
+
+priv fn request_id(headers: str) -> str {
+    for line in headers.lines() {
+        if !std.text.ascii_lower_str(line).starts_with("x-github-request-id:") { continue }
+        let id = line[20..].trim()
+        if id.len() < 8 || id.len() > 80 { return "unknown" }
+        for c in id.chars() {
+            if !(c >= 48 && c <= 58 || c >= 65 && c <= 70 || c >= 97 && c <= 102) { return "unknown" }
+        }
+        return id.clone()
+    }
+    "unknown"
+}
+
 priv fn run() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     let args = std.os.args()
+    for key in ["LINUX_SHA", "MAC_SHA", "SUMS_SHA"] {
+        if env(key).is_empty() {
+            std.sys.Stdio.eprintln("Missing required digest: $key")
+            return 1
+        }
+    }
     if args == ["inspect"] {
-        if !original()? { return 1 }
+        if !original()? { std.sys.Stdio.eprintln("Archive or manifest mismatch"); return 1 }
         std.sys.Stdio.write_out("Both tested archives match SHA256SUMS: ${hash(2)}\n")?
         return 0
     }
@@ -225,10 +252,15 @@ priv fn run() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.St
     let output = "${args[1]}.json"
     if std.sys.Fs.exists(output)? { return 1 }
     let status = command("curl", ["-q", "-sS", "--variable", "%GH_TOKEN", "--expand-header", r#"Authorization: Bearer {{GH_TOKEN}}"#,
-        "-X", method.clone(), "-H", "Content-Type: $content", "--data-binary", record.body.clone(), "-o", output.clone(), "-w", "%{http_code}",
+        "-X", method.clone(), "-H", "Content-Type: $content", "--data-binary", record.body.clone(), "-D", "headers", "-o", output.clone(), "-w", "%{http_code}",
         "https://$host/repos/${repo()}/${record.path}"])?
     std.sys.Stdio.eprintln("$method ${record.path}: $status")
-    if status != (if phase == .Publish { "200" } else { "201" }) { return 1 }
+    if status != (if phase == .Publish { "200" } else { "201" }) {
+        let id = request_id(std.sys.Fs.read_text("headers")?)
+        let reason = category(std.sys.Fs.read_text(output)?)
+        std.sys.Stdio.eprintln("GitHub request: $id; reason: $reason")
+        return 1
+    }
     if upload {
         let asset = std.json.decode<Asset>(std.sys.Fs.read_text(output)?)?
         if asset.id == 0 || asset.name != name(count(phase)) || asset.digest != "sha256:${hash(count(phase))}" || asset.state != "uploaded" { return 1 }
@@ -244,7 +276,7 @@ priv fn run() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.St
 pub fn main() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     run() catch {
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("I/O failure; inspect before proceeding"); 1 },
-        std.sys.Nonzero { output } => { std.sys.Stdio.eprintln(output.stderr); 1 },
+        std.sys.Nonzero { .. } => { std.sys.Stdio.eprintln("Command failed; inspect before proceeding"); 1 },
         std.json.Bad { .. } => { std.sys.Stdio.eprintln("Invalid evidence"); 1 },
         std.Malformed { .. } => { std.sys.Stdio.eprintln("Malformed evidence"); 1 },
     }
