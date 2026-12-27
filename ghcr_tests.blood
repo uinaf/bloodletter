@@ -1,4 +1,4 @@
-namespace bloodletter
+namespace wax
 
 priv fn image_record(hash: str, tags: str) -> str {
     "{\"name\":\"$hash\",\"metadata\":{\"container\":{\"tags\":[$tags]}}}"

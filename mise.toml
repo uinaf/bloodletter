@@ -6,7 +6,7 @@ lockfile = true
 
 [tasks.build]
 description = "Build the native CLI"
-run = "blood build --release -o ./bloodletter"
+run = "blood build --release -o ./wax"
 
 [tasks.packaging]
 description = "Check and build the Linux release helper"
@@ -63,5 +63,5 @@ run = "blood run --release"
 [tasks.replay]
 hide = true
 dir = "test/lab"
-env.BLOODLETTER_FIXTURES = "live"
+env.WAX_FIXTURES = "live"
 run = "blood run --release -- delivery"

@@ -33,7 +33,7 @@ priv fn registry_trials() needs { Host } fails { std.sys.IoError, std.Malformed 
     let dir = temp.path()
     for tool in ["gh", "sleep"] { std.sys.Fs.symlink(std.sys.Process.self_path()?, "$dir/$tool")? }
     for state in ["complete", "conflict", "unresolved", "reconcile"] {
-        let cmd = std.sys.command(std.sys.Fs.resolve("../../bloodletter")?)
+        let cmd = std.sys.command(std.sys.Fs.resolve("../../wax")?)
         cmd.args = ["inspect-ghcr", "example/tool", registry_digest(), "1.2.3", "sha-abc"]
         cmd.env = .Some(["REGISTRY_CASE=$state", "PATH=$dir"])
         cmd.cwd = dir.clone()

@@ -123,8 +123,8 @@ jobs:
       tag: v${{ needs.plan.outputs.version }}
       checksums: SHA256SUMS
       archives: &archives |
-        bloodletter-${{ needs.plan.outputs.version }}-linux-arm64.tar.gz
-        bloodletter-${{ needs.plan.outputs.version }}-linux-x64.tar.gz
+        wax-${{ needs.plan.outputs.version }}-linux-arm64.tar.gz
+        wax-${{ needs.plan.outputs.version }}-linux-x64.tar.gz
 
   self-check:
     needs: [plan, collect, inspect]
@@ -138,11 +138,11 @@ jobs:
         with:
           artifact-ids: ${{ needs.collect.outputs.payload }}
           merge-multiple: true
-      - run: tar -xzf "input/bloodletter-$VERSION-linux-x64.tar.gz"
+      - run: tar -xzf "input/wax-$VERSION-linux-x64.tar.gz"
         env:
           VERSION: ${{ needs.plan.outputs.version }}
       - run: mkdir trial
-      - run: ../bloodletter verify "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" SHA256SUMS "$ARCHIVES"
+      - run: ../wax verify "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA" SHA256SUMS "$ARCHIVES"
         working-directory: trial
         env:
           GH_TOKEN: ${{ github.token }}

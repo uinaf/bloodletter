@@ -72,7 +72,7 @@ priv fn setup(dir: str, name: str) -> Lab needs { std.sys.Fs, std.sys.Env, std.s
         files.insert("sample.zip", move data)
         files.insert("SHA256SUMS", std.bytes.of_str("${hash[7..]}  sample.zip\n"))
     } else if name != ".github" {
-        let live = (std.sys.Env.var("BLOODLETTER_FIXTURES") ?? "") == "live"
+        let live = (std.sys.Env.var("WAX_FIXTURES") ?? "") == "live"
         let sums = ""
         let manifest = ""
         for a in release.assets {
@@ -124,7 +124,7 @@ priv struct Run {
 }
 
 priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let cmd = std.sys.command(std.sys.Fs.resolve("../../bloodletter")?)
+    let cmd = std.sys.command(std.sys.Fs.resolve("../../wax")?)
     cmd.timeout_ns = 60000000000
     cmd.cwd = if run.other { "${s.dir}/other" } else { s.dir.clone() }
     cmd.args = [run.mode.clone()]

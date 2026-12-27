@@ -19,21 +19,21 @@ priv fn target(host: str) -> str fails { Rejected } {
 }
 
 priv fn archive(version: str, arch: str) -> str {
-    "bloodletter-$version-linux-$arch.tar.gz"
+    "wax-$version-linux-$arch.tar.gz"
 }
 
 priv fn pack(name: str) needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { Rejected, std.sys.IoError, std.sys.Nonzero } {
     std.sys.Fs.create_dir_mode("input", 0o755)?
     let path = "input/$name"
-    command("tar", ["-czf", path.clone(), "bloodletter"])?
-    if command("tar", ["-tzf", path.clone()])? != "bloodletter" {
+    command("tar", ["-czf", path.clone(), "wax"])?
+    if command("tar", ["-tzf", path.clone()])? != "wax" {
         fail Rejected { reason: "Expected one executable" }
     }
-    let tmp = std.r#test.TempDir.with_prefix("bloodletter")?
+    let tmp = std.r#test.TempDir.with_prefix("wax")?
     defer tmp.close()?
     command("tar", ["-xzf", path.clone(), "-C", tmp.path()])?
-    let binary = tmp.join("bloodletter")?
-    if std.sys.Fs.stat(binary)?.kind != .File || std.sys.Fs.read(binary)? != std.sys.Fs.read("bloodletter")? {
+    let binary = tmp.join("wax")?
+    if std.sys.Fs.stat(binary)?.kind != .File || std.sys.Fs.read(binary)? != std.sys.Fs.read("wax")? {
         fail Rejected { reason: "Changed binary" }
     }
     std.sys.write_text(tmp.join("verified.json")?, r#"{"repo":"invalid","sha":"","tag":"","assets":[]}"#)?

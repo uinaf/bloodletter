@@ -1,4 +1,4 @@
-namespace bloodletter
+namespace wax
 
 priv fn example() -> Plan {
     let a = Asset {

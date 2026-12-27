@@ -1,17 +1,17 @@
-![bloodletter](https://uinaf.dev/og/banner/bloodletter.png)
+![A vampire biting a sealed letter](https://uinaf.dev/og/banner/bloodletter.png)
 
-# bloodletter
+# wax
 
 A CLI for publishing and checking GitHub releases, written in [Blood](https://github.com/anomalyco/blood).
 
-To check [bloodletter v0.4.0](https://github.com/uinaf/bloodletter/releases/tag/v0.4.0),
+To check [Bloodletter v0.4.0](https://github.com/uinaf/wax/releases/tag/v0.4.0),
 run this after [installation](#install). Each run uses a fresh directory so it
 won't overwrite earlier results.
 
 ```sh
 out=$(mktemp -d) && (
   cd "$out" || exit 1
-  "$OLDPWD/bloodletter" verify uinaf/bloodletter v0.4.0 5faef483adbec9cc4676c15a55defd4caf05f6da \
+  "$OLDPWD/wax" verify uinaf/bloodletter v0.4.0 5faef483adbec9cc4676c15a55defd4caf05f6da \
   SHA256SUMS \
   bloodletter-0.4.0-linux-arm64.tar.gz \
   bloodletter-0.4.0-linux-x64.tar.gz
@@ -26,6 +26,9 @@ out=$(mktemp -d) && (
 If the hashes and build attestations match, you'll find the files in `$out/received/`
 and their digests in `$out/verified.json`.
 
+Wax was called Bloodletter through v0.9.1. Use the original repository name
+and filenames when checking those releases. Their signatures bind those names.
+
 ## Install
 
 To check releases, sign in with [GitHub CLI](https://cli.github.com/) (`gh auth login`) and keep `shasum` on your `PATH`.
@@ -38,17 +41,17 @@ Run in an empty directory. Set `arch=arm64` for ARM64.
 ```sh
 (
   set -e
-  export GH_REPO=uinaf/bloodletter
+  export GH_REPO=uinaf/wax
   arch=x64
   tag=$(gh release view --json tagName --jq .tagName)
-  archive="bloodletter-${tag#v}-linux-$arch.tar.gz"
+  archive="wax-${tag#v}-linux-$arch.tar.gz"
   gh release download "$tag" --pattern "$archive"
   gh release verify "$tag"
   gh release verify-asset "$tag" "$archive"
   gh attestation verify "$archive" -R "$GH_REPO" \
     --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
     --source-ref refs/heads/main
-  tar -xzf "$archive" bloodletter
+  tar -xzf "$archive" wax
 )
 ```
 
@@ -60,14 +63,14 @@ Run in an empty directory. Set `arch=arm64` for ARM64.
 With [mise](https://mise.jdx.dev/) and Clang 16 or newer:
 
 ```sh
-git clone https://github.com/uinaf/bloodletter.git
-cd bloodletter
+git clone https://github.com/uinaf/wax.git
+cd wax
 mise trust
 mise install
 mise run build
 ```
 
-The build produces `./bloodletter`. Put it on your `PATH` to use it from other directories.
+The build produces `./wax`. Put it on your `PATH` to use it from other directories.
 
 </details>
 
@@ -77,7 +80,7 @@ The build produces `./bloodletter`. Put it on your `PATH` to use it from other d
 <summary><code>verify</code> · Check a commit and a list of files</summary>
 
 ```sh
-bloodletter verify OWNER/REPO TAG COMMIT CHECKSUMS ARCHIVE...
+wax verify OWNER/REPO TAG COMMIT CHECKSUMS ARCHIVE...
 ```
 
 Use a fresh private directory. Supply a lightweight tag such as `v1.2.3`, the
@@ -92,7 +95,7 @@ The release must be immutable. Each archive needs a build attestation from
 <details>
 <summary><code>inspect</code> · Compare a release with a trusted build</summary>
 
-Run `bloodletter inspect` in a fresh directory with the build's [`verified.json`](packaging/archive.blood).
+Run `wax inspect` in a fresh directory with the build's [`verified.json`](packaging/archive.blood).
 It compares the downloads with the digests in that file.
 
 The plan needs `repo`, `tag`, `sha` and an `assets` array. Give each file a `name`
@@ -103,7 +106,7 @@ and a `digest` starting with `sha256:`. Include the checksum file.
 <details>
 <summary><code>inspect-npm</code> · Check the package tagged <code>latest</code></summary>
 
-Run `bloodletter inspect-npm` in a fresh directory with the tested `payload/package.tgz`
+Run `wax inspect-npm` in a fresh directory with the tested `payload/package.tgz`
 and the [publishing job's environment](https://github.com/uinaf/.github/blob/v4.10.0/.github/workflows/publish-npm.yml#L76-L81).
 
 Use `GITHUB_REPOSITORY`, `GITHUB_REF` and `GITHUB_SHA` from the caller.
@@ -126,7 +129,7 @@ Use `gh` with package read access for the organization. Supply the digest from
 the build and the tags that must still identify it:
 
 ```sh
-bloodletter inspect-ghcr example/tool "$DIGEST" "$VERSION" "sha-$GITHUB_SHA"
+wax inspect-ghcr example/tool "$DIGEST" "$VERSION" "sha-$GITHUB_SHA"
 ```
 
 Only `complete` confirms the tag mapping in GitHub Container Registry. A tag on
@@ -147,7 +150,7 @@ pinning by digest. This command doesn't run the image or check the deployment.
 Put the tested archives and checksum file in `input/`. Run this in the parent directory:
 
 ```sh
-bloodletter prepare OWNER/REPO TAG COMMIT CHECKSUMS ARCHIVE...
+wax prepare OWNER/REPO TAG COMMIT CHECKSUMS ARCHIVE...
 ```
 
 Use the same arguments as `verify`. `prepare` checks the filenames and hashes
@@ -163,7 +166,7 @@ Only [uinaf/.github](https://github.com/uinaf/.github) releases without assets.
 In a fresh directory with no `input/`, run:
 
 ```sh
-bloodletter prepare-workflow uinaf/.github TAG SHA
+wax prepare-workflow uinaf/.github TAG SHA
 ```
 
 This writes `verified.json` with an empty `assets` array. Pass it and `notes.md`
@@ -175,7 +178,7 @@ its signed source commit and the absence of uploaded assets.
 <details>
 <summary><code>publish</code> · Publish a prepared release</summary>
 
-See [bloodletter's release workflow](.github/workflows/release.yml) for a working example.
+See [Wax's release workflow](.github/workflows/release.yml) for a working example.
 Enable immutable releases and protect release tags. The [shared publisher](https://github.com/uinaf/.github#publish-cli-archives)
 needs fewer than 999 visible releases to leave room for a draft in ten pages.
 
@@ -189,7 +192,7 @@ input/
   tool-1.2.3-linux-x64.tar.gz
 ```
 
-On pushes to `main`, run `bloodletter publish` once in a serialized `publish` job
+On pushes to `main`, run `wax publish` once in a serialized `publish` job
 in `.github/workflows/release.yml`. Use a pinned, verified binary and `curl` 8.3+.
 Never check out the caller in this job. Set `GH_TOKEN` to the job token with
 `contents: write`, `actions: read` and `attestations: read`.
@@ -205,7 +208,7 @@ A push after that read can still leave the tag on the verified commit.
 <summary>What if the job stops halfway through?</summary>
 
 Choose **Re-run failed jobs**. Keep the original artifacts. On attempts 2–9,
-bloodletter can publish only if [every earlier attempt](history.blood) failed and
+Wax can publish only if [every earlier attempt](history.blood) failed and
 skipped the writer. Otherwise it can only confirm a completed release.
 
 If the writer failed during setup, even before a write, a retry only reads.
@@ -226,16 +229,16 @@ Before packaging, use a separate Linux job with a pinned [Quill](https://github.
 Give only this step the [signing credentials](signing.blood).
 
 ```sh
-bloodletter sign-macos BINARY IDENTIFIER /absolute/path/to/quill
+wax sign-macos BINARY IDENTIFIER /absolute/path/to/quill
 ```
 
-Bloodletter signs and notarizes a copy, checks its entitlements, then replaces
+Wax signs and notarizes a copy, checks its entitlements, then replaces
 the original. After a timeout, check Apple's submission history before retrying.
 
 On macOS, verify the binary against your expected identifier and team before installation:
 
 ```sh
-bloodletter verify-macos BINARY IDENTIFIER TEAM_ID
+wax verify-macos BINARY IDENTIFIER TEAM_ID
 ```
 
 </details>
@@ -243,7 +246,7 @@ bloodletter verify-macos BINARY IDENTIFIER TEAM_ID
 <details>
 <summary><code>tap</code> · Prepare a Homebrew formula or cask update</summary>
 
-After `verify`, run `bloodletter tap /path/to/Formula/tool.rb` in the same directory.
+After `verify`, run `wax tap /path/to/Formula/tool.rb` in the same directory.
 Use the [recall or git-ship layout](https://github.com/uinaf/homebrew-tap/tree/main/Formula)
 for macOS ARM64, Linux ARM64 and Linux x64.
 

@@ -1,4 +1,4 @@
-namespace bloodletter
+namespace wax
 
 priv struct Context {
     priv actions: str
