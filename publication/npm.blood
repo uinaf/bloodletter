@@ -1,10 +1,17 @@
 namespace wax
 
-priv fn npm_skipped(page: Jobs, run: str, n: u64, sha: str) -> bool {
+priv fn npm_skipped(page: Jobs, run: str, n: u64, sha: str, writer: str = "npm") -> bool {
     if page.total_count != page.jobs.len() { return false }
+    let step_name = if writer == "tag" { "Reserve npm tag" } else if writer == "github" { "Finalize npm release" } else { "Publish tested npm archive" }
     let found = false
+    let collapsed = false
+    let nested = false
     for job in page.jobs {
-        if job.name != "release / npm" && job.name != "npm" { continue }
+        if job.name.starts_with("release / ") { nested = true }
+        if writer != "npm" && job.name == "release" {
+            if job.conclusion != "skipped" || !job.steps.is_empty() { return false }
+            collapsed = true
+        } else if job.name != "release / $writer" && job.name != writer { continue }
         if found || "${job.run_id}" != run || job.run_attempt != n || job.head_sha != sha || job.status != "completed" { return false }
         if job.conclusion == "skipped" && job.steps.is_empty() {
             found = true
@@ -12,19 +19,24 @@ priv fn npm_skipped(page: Jobs, run: str, n: u64, sha: str) -> bool {
         }
         if job.conclusion != "failure" { return false }
         for step in job.steps {
-            if step.name != "Publish tested npm archive" { continue }
+            if step.name != step_name { continue }
             if found || (step.conclusion ?? "") != "skipped" { return false }
             found = true
         }
         if !found { return false }
     }
-    found
+    found && !(collapsed && nested)
 }
 
 priv fn npm_history(p: Npm, run: str, attempt: str, reserved: str) -> bool needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     if !valid_run(run) || !valid_run(attempt) || !valid_run(reserved) { return false }
     if reserved == attempt { return true }
     if attempt.len() != 1 || reserved.len() != 1 || reserved.byte(0) >= attempt.byte(0) { return false }
+    npm_skips(p, run, attempt, "npm")?
+}
+
+priv fn npm_skips(p: Npm, run: str, attempt: str, writer: str) -> bool needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    if !valid_run(run) || !valid_run(attempt) || attempt.len() != 1 { return false }
     for n in 1u64..9 {
         if "$n" == attempt { break }
         let url = "https://api.github.com/repos/${p.repo}/actions/runs/$run/attempts/$n/jobs?per_page=100"
@@ -38,7 +50,7 @@ priv fn npm_history(p: Npm, run: str, attempt: str, reserved: str) -> bool needs
             std.sys.Stdio.eprintln("Job history for attempt $n: HTTP ${response.after}")
             return false
         }
-        if !npm_skipped(std.json.decode<Jobs>(response.before)?, run, n, p.sha) { return false }
+        if !npm_skipped(std.json.decode<Jobs>(response.before)?, run, n, p.sha, writer) { return false }
     }
     true
 }

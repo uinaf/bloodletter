@@ -22,6 +22,15 @@ priv fn npm_verified() -> str {
     "[{\"verificationResult\":{\"statement\":{\"subject\":[$subject],\"predicate\":{\"buildDefinition\":$build}}}}]"
 }
 
+test "npm rejects ambiguous package and registry identity" {
+    let manifest = r#"{"name":"@org/tool","name":"other","version":"2.0.0","publishConfig":{"access":"public"}}"#
+    let accepted = npm_manifest(manifest, "@org/tool", "2.0.0") catch { std.json.Bad { .. } => false }
+    assert !accepted
+    let metadata = r#"{"dist-tags":{"latest":"1.9.9","latest":"9.9.9"},"versions":{}}"#
+    let state = npm_publication(metadata, npm_example(), "") catch { std.json.Bad { .. } => Outcome.Conflict, _ => ? }
+    assert state == .Conflict
+}
+
 test "npm rejects unsafe targets and non-advancing versions" {
     let p = npm_example()
     assert npm_valid(p)
@@ -172,6 +181,24 @@ test "npm rejects ambiguous writers and upload steps" {
         page.replace("completed", "in_progress"), page.replace("42", "43"),
         "{\"total_count\":2,\"jobs\":[$writer,$writer]}"] {
         assert !npm_skipped(std.json.decode<Jobs>(bad)?, "42", 1, "abc")
+    }
+}
+
+test "npm GitHub writers require the exact skipped step after setup failure" {
+    for writer in ["tag", "github"] {
+        let name = if writer == "tag" { "Reserve npm tag" } else { "Finalize npm release" }
+        let job = "\"name\":\"release / $writer\",\"run_id\":42,\"run_attempt\":1,\"head_sha\":\"abc\",\"status\":\"completed\",\"conclusion\":\"failure\""
+        let step = "{\"name\":\"$name\",\"conclusion\":\"skipped\"}"
+        let text = "{\"total_count\":1,\"jobs\":[{$job,\"steps\":[$step]}]}"
+        assert npm_skipped(std.json.decode<Jobs>(text)?, "42", 1, "abc", writer)
+        let collapsed = text.replace("release / $writer", "release").replace("failure", "skipped").replace(step, "")
+        assert npm_skipped(std.json.decode<Jobs>(collapsed)?, "42", 1, "abc", writer)
+        assert !npm_skipped(std.json.decode<Jobs>(collapsed)?, "42", 1, "abc")
+        assert !npm_skipped(std.json.decode<Jobs>(collapsed.replace("skipped", "cancelled"))?, "42", 1, "abc", writer)
+        for bad in [text.replace("skipped", "failure"), text.replace(name, "Publish tested npm archive"),
+            text.replace(step, "$step,$step"), text.replace(step, ""), text.replace("count\":1", "count\":2")] {
+            assert !npm_skipped(std.json.decode<Jobs>(bad)?, "42", 1, "abc", writer)
+        }
     }
 }
 
