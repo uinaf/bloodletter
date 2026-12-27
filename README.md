@@ -120,13 +120,22 @@ This checks the Git tag, registry tarball and signed provenance. It doesn't publ
 </details>
 
 <details>
-<summary><code>decide-npm</code> · Check whether an upload can start</summary>
+<summary><code>reserve-npm</code> · <code>decide-npm</code> · <code>finalize-npm</code></summary>
+
+Keep the tag, npm upload, inspection and GitHub release in separate jobs.
+Give only the tag and GitHub release jobs `contents: write`. Both require
+the original Actions push context and the `inspect-npm` environment.
+
+Run `wax reserve-npm` before uploading. It checks the previous release,
+commit signature, registry and main branch. A newer main returns `superseded`.
+Only `reserved` permits the next job. Wax appends `attempt` to `GITHUB_OUTPUT`
+only when it creates the tag and verifies its target.
 
 Run `wax decide-npm` on a serialized main push after reserving the tag.
 Use the same archive and environment as `inspect-npm`. Keep the caller’s
 `GITHUB_EVENT_NAME`, `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`. Set
 `RESERVED_ATTEMPT` from the tag job that created the tag in this run.
-Leave it empty if the tag already existed.
+If `reserve-npm` finds an existing tag, it returns `reconcile`. Stop there.
 
 On success, Wax appends `state` to `GITHUB_OUTPUT`. Only `eligible` permits
 the step named `Publish tested npm archive` to run. `complete` means the
@@ -137,6 +146,13 @@ explicitly skipped the npm job or its upload step. Wax reads public Actions
 history without credentials. Private or unavailable history makes retries
 read-only. Wax waits up to 180 seconds between registry checks in total.
 On any nonzero exit, stop without uploading.
+
+After independent inspection, run `wax finalize-npm` with `payload/notes.md`
+and the planner’s `NOTES_DIGEST`. Wax checks the archive and npm provenance
+again, then publishes the notes and verifies the immutable release signature.
+On retries, each GitHub writer needs proof that its job or named write step
+skipped on every prior attempt. Preserve the original run and artifacts.
+If a tag exists without a reservation output, stop and reconcile it manually.
 
 </details>
 

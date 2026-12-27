@@ -1,0 +1,138 @@
+namespace wax
+
+priv fn npm_tag_matches(p: Npm) -> bool needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let ref = std.json.decode<TagRef>(get("repos/${p.repo}/git/ref/tags/v${p.version}")?)?
+    ref.object.sha == p.sha
+}
+
+priv fn npm_create(path: str, data: str) -> bool needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let status = write(.GitHub, path, .Create { json: data.clone() })?
+    if status == "201" { return true }
+    std.sys.Stdio.eprintln("POST $path: HTTP $status")
+    false
+}
+
+priv fn confirm_reservation(p: Npm) -> Outcome needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let path = "repos/${p.repo}/git/ref/tags/v${p.version}"
+    for delay in ["0", "2", "4", "8"] {
+        if delay != "0" { npm_delay(delay)? }
+        let result = request(.GitHub, path, ["--write-out", ":%{http_code}"], .Read)?
+        let response = result.rsplit_once(":") catch { std.NotFound { .. } => return .Unresolved }
+        if response.after == "200" {
+            if std.json.decode<TagRef>(response.before)?.object.sha != p.sha { return .Conflict }
+            return .Reserved
+        }
+        std.sys.Stdio.eprintln("GET $path: HTTP ${response.after}")
+        if response.after != "404" && !response.after.starts_with("5") { return .Unresolved }
+    }
+    .Reconcile
+}
+
+priv fn reserve_npm(p: Npm, run: str, attempt: str, output: str) -> Outcome needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+    let base = "repos/${p.repo}"
+    let tag = "v${p.version}"
+    let latest = std.json.decode<Predecessor>(get("$base/releases/latest")?)?
+    if !latest.immutable || latest.draft || latest.prerelease || latest.tag_name != p.previous { return .Conflict }
+    let commit = std.json.Cursor.new(get("$base/commits/${p.sha}")?)
+    if commit.field("sha")?.as_str()? != p.sha || !commit.field("commit")?.field("verification")?.field("verified")?.as_bool()? { return .Conflict }
+    let name = npm_name(p)
+    let state = npm_status(p, name)?
+    for delay in ["2", "4", "8"] {
+        if state != .Wait { break }
+        npm_delay(delay)?
+        state = npm_status(p, name)?
+    }
+    if state == .Wait { return .Unresolved }
+    if state == .Complete { return .Conflict }
+    if state != .Eligible { return state }
+    let refs = std.json.Cursor.new(get("$base/git/matching-refs/tags/$tag")?)
+    while refs.next_elem()? is .Some(item) {
+        if item.field("ref")?.as_str()? == "refs/tags/$tag" {
+            let checked = confirm_reservation(p)?
+            if checked == .Reserved { return .Reconcile }
+            return checked
+        }
+    }
+    let fd = std.sys.Fs.open(output, .Append)?
+    defer std.sys.Fs.close(move fd)?
+    if !npm_skips(p, run, attempt, "tag")? { return .Reconcile }
+    let head = std.json.decode<TagRef>(get("$base/git/ref/heads/main")?)?.object.sha
+    if head.len() != 40 || !in_alphabet(head, "0123456789abcdef") { return .Conflict }
+    if head != p.sha {
+        std.sys.Fs.write_all(fd, "state=superseded\n")?
+        return .Superseded
+    }
+    let json = "{\"ref\":\"refs/tags/$tag\",\"sha\":\"${p.sha}\"}"
+    if !npm_create("$base/git/refs", json)? { return .Reconcile }
+    let checked = confirm_reservation(p)?
+    if checked != .Reserved { return checked }
+    std.sys.Fs.write_all(fd, "attempt=$attempt\nstate=reserved\n")?
+    .Reserved
+}
+
+@derive(std.Json)
+priv struct NpmRelease {
+    priv tag_name: str
+    priv target_commitish: str
+    priv name: str
+    priv body: str
+}
+
+priv fn finalize_npm(p: Npm, run: str, attempt: str, notes: str) -> Outcome needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let base = "repos/${p.repo}"
+    let tag = "v${p.version}"
+    let plan = Plan { repo: p.repo.clone(), sha: p.sha.clone(), tag: tag.clone(), assets: [] }
+    let text = get("$base/releases/latest")?
+    let current = std.json.decode<Predecessor>(text)?
+    if current.tag_name != p.previous && current.tag_name != tag { return .Conflict }
+    if current.tag_name == p.previous {
+        if !current.immutable || current.draft || current.prerelease { return .Conflict }
+        if npm_skips(p, run, attempt, "github")? && release_ids(plan)?.is_empty() {
+            let body = NpmRelease { tag_name: tag.clone(), target_commitish: p.sha.clone(), name: tag.clone(), body: notes.clone() }
+            std.sys.write_text("publication.json", std.json.encode(body))?
+            if !npm_tag_matches(p)? { return .Conflict }
+            if !npm_create("$base/releases", "@publication.json")? { return .Reconcile }
+        }
+    }
+    let seen = current.tag_name == tag
+    for delay in ["0", "2", "4", "8", "16", "30"] {
+        if delay != "0" { npm_delay(delay)? }
+        if delay != "0" || !seen {
+            text = get("$base/releases/latest")?
+            current = std.json.decode<Predecessor>(text)?
+        }
+        if current.draft || current.prerelease { return .Conflict }
+        if !seen && current.tag_name == p.previous && current.immutable { continue }
+        let release = std.json.decode<Release>(text)?
+        if current.tag_name != tag || !release.assets.is_empty() || release.body != notes || !npm_tag_matches(p)? { return .Conflict }
+        seen = true
+        if !current.immutable { continue }
+        if release_statement(plan, true)? is .Some(proof) {
+            if !signed(proof, plan)? { return .Conflict }
+            return .Complete
+        }
+    }
+    .Reconcile
+}
+
+priv fn npm_writer(reserve: bool) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+    let p = npm_inputs()
+    let run = std.sys.Env.var("GITHUB_RUN_ID") ?? ""
+    let attempt = std.sys.Env.var("GITHUB_RUN_ATTEMPT") ?? ""
+    let file = if npm_legacy(p) { "ci.yml" } else { "release.yml" }
+    if !npm_valid(p) || !valid_run(run) || !valid_run(attempt) ||
+        (std.sys.Env.var("GITHUB_ACTIONS") ?? "") != "true" ||
+        (std.sys.Env.var("GITHUB_EVENT_NAME") ?? "") != "push" ||
+        (std.sys.Env.var("GITHUB_REF") ?? "") != "refs/heads/main" ||
+        (std.sys.Env.var("GITHUB_WORKFLOW_REF") ?? "") != "${p.repo}/.github/workflows/$file@refs/heads/main" { return .Usage }
+    if reserve {
+        let .Some(output) = std.sys.Env.var("GITHUB_OUTPUT") else { return .Usage }
+        return reserve_npm(p, run, attempt, output)?
+    }
+    let notes = std.sys.Fs.read_text("payload/notes.md")?
+    let hash = std.sys.Env.var("NOTES_DIGEST") ?? ""
+    if notes.trim().is_empty() || !sha256_digest(hash) || "sha256:${std.enc.hex_32(std.crypto.sha256(notes))}" != hash { return .Conflict }
+    let state = inspect_npm()?
+    if state != .Complete { return state }
+    finalize_npm(p, run, attempt, notes)?
+}
