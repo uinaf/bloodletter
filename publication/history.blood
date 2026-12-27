@@ -17,7 +17,7 @@ priv struct Attempt {
 }
 
 @derive(std.Json)
-priv struct JobStep { priv name: str }
+priv struct JobStep { priv name: str, priv conclusion: Option<str> }
 
 @derive(std.Json)
 priv struct Job {
