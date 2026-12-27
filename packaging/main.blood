@@ -20,7 +20,7 @@ priv fn run() needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { Rejecte
     if args.len() != 1 || (args[0] != "pack" && args[0] != "collect" && args[0] != "ready") {
         fail Rejected { reason: "Expected pack, collect or ready" }
     }
-    if args[0] == "ready" { return ready(required("GITHUB_REPOSITORY")?, required("GITHUB_SHA")?)? }
+    if args[0] == "ready" { return ready(required("GITHUB_REPOSITORY")?)? }
     let version = required("VERSION")?
     if !valid_version(version) { fail Rejected { reason: "Invalid version" } }
     if args[0] == "pack" {
