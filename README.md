@@ -131,8 +131,11 @@ bloodletter inspect-ghcr example/tool "$DIGEST" "$VERSION" "sha-$GITHUB_SHA"
 
 Only `complete` confirms the tag mapping in GitHub Container Registry. A tag on
 another digest returns `conflict`. Missing tags get 30 seconds of backoff before
-`reconcile`. Check the original build before retrying. This read-only command
-doesn't run the image or check the deployed workload.
+`reconcile`. The same retry budget covers timeouts and HTTP 502–504.
+An inaccessible package (including HTTP 404) or rate limit stops the check
+with `unresolved`. Check package visibility, access and any retry deadline.
+After a tag move, compare the original build and repeat the read before
+pinning by digest. This command doesn't run the image or check the deployment.
 
 </details>
 

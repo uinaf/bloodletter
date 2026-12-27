@@ -1,0 +1,48 @@
+namespace lab
+
+priv fn registry_digest() -> str {
+    "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}
+
+priv fn registry_response(exe: str, args: Vec<str>, scenario: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if exe == "sleep" || exe.ends_with("/sleep") {
+        assert scenario == "reconcile" && args.len() == 1
+        let prior = if std.sys.Fs.exists("waits")? { std.sys.Fs.read_text("waits")? } else { "" }
+        std.sys.write_text("waits", "$prior${args[0]} ")?
+        return 0
+    }
+    assert exe == "gh" || exe.ends_with("/gh")
+    assert args == ["api", "--hostname", "github.com", "--method", "GET", "--paginate", "--slurp",
+        "orgs/example/packages/container/tool/versions?per_page=100"]
+    let hash = registry_digest()
+    let record = "{\"name\":\"$hash\",\"metadata\":{\"container\":{\"tags\":[\"1.2.3\",\"sha-abc\"]}}}"
+    let data = match scenario {
+        "complete" => "[[],[$record]]",
+        "conflict" => "[[$record],[${record.replace("aa", "bb")}]]",
+        "reconcile" => "[[]]",
+        "unresolved" => "[[",
+        _ => return 2,
+    }
+    std.sys.Stdio.write_out(data)?
+    0
+}
+
+priv fn registry_trials() needs { Host } fails { std.sys.IoError, std.Malformed } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let dir = temp.path()
+    for tool in ["gh", "sleep"] { std.sys.Fs.symlink(std.sys.Process.self_path()?, "$dir/$tool")? }
+    for state in ["complete", "conflict", "unresolved", "reconcile"] {
+        let cmd = std.sys.command(std.sys.Fs.resolve("../../bloodletter")?)
+        cmd.args = ["inspect-ghcr", "example/tool", registry_digest(), "1.2.3", "sha-abc"]
+        cmd.env = .Some(["REGISTRY_CASE=$state", "PATH=$dir"])
+        cmd.cwd = dir.clone()
+        cmd.timeout_ns = 10_000_000_000
+        let out = std.sys.Process.run_status(cmd)?
+        let code: u8 = if state == "complete" { 0 } else { 1 }
+        assert out.status == .Code { code }
+        assert out.stdout == "{\"state\":\"$state\"}\n"
+    }
+    assert std.sys.Fs.read_text("$dir/waits")? == "2 4 8 16 "
+    std.sys.Stdio.eprintln("GHCR: 4 compiled registry trials passed")
+}

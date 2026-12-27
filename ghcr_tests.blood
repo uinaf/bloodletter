@@ -19,7 +19,7 @@ test "GHCR checks all requested tags on the same digest across pages" {
 
 priv layer Registry(fault: str): std.sys.Process needs { std.sys.Process } {
     let delays: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
-    fn run_status(cmd: std.sys.Command) -> std.sys.Output {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
         let count = delays.load(.Relaxed)
         let output = if cmd.program == "sleep" {
             assert cmd.args == [["2", "4", "8", "16"][count].clone()]
@@ -30,6 +30,10 @@ priv layer Registry(fault: str): std.sys.Process needs { std.sys.Process } {
             assert cmd.args == ["api", "--hostname", "github.com", "--method", "GET", "--paginate", "--slurp",
                 "orgs/example/packages/container/tool/versions?per_page=100"]
             if !fault.is_empty() && (count == 0 || fault == "502") {
+                if fault == "timeout" { fail std.sys.io(.TimedOut, "gh") }
+                if fault == "504" {
+                    return std.sys.Output { status: .Code { code: 1 }, stdout: "partial", stderr: "gh: HTTP 504\n" }
+                }
                 return std.sys.Output { status: .Code { code: 1 }, stdout: "partial", stderr: "gh: error (HTTP $fault)\n" }
             }
             let item = image_record("sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "\"1.2.3\"")
@@ -48,7 +52,10 @@ test "GHCR rejects invalid input before reading and bounds visibility retries" {
         }
         assert inspect_ghcr("example/tool", "latest", ["1.2.3"])? == .Usage
         assert inspect_ghcr("example/tool", hash, [""])? == .Usage
-        for fault in ["", "503"] {
+        assert inspect_ghcr("example/tool", hash.replace("aa", "AA"), ["1.2.3"])? == .Usage
+        let part = hash[7..].clone()
+        assert inspect_ghcr("example/tool", hash, ["$part${part}a"])? == .Usage
+        for fault in ["", "503", "504", "timeout"] {
             provide { Registry(fault) } {
                 assert inspect_ghcr("example/tool", hash, ["1.2.3"])? == .Complete
             }
@@ -56,7 +63,7 @@ test "GHCR rejects invalid input before reading and bounds visibility retries" {
         provide { Registry("") } {
             assert inspect_ghcr("example/tool", hash, ["other"])? == .Reconcile
         }
-        for fault in ["403", "502"] {
+        for fault in ["403", "404", "429", "502"] {
             provide { Registry(fault) } {
                 let failed = try { let _ = inspect_ghcr("example/tool", hash, ["1.2.3"])?; false } catch {
                     std.sys.Nonzero { output } => output.stderr.contains("(HTTP $fault)"),
