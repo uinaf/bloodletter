@@ -45,7 +45,7 @@ test "only a confirmed new tag emits a reservation attempt" {
                 if scenario == "unsigned" { assert result == .Conflict && output == "previous=1\n" }
                 if scenario == "rejected" { assert result == .Reconcile && output == "previous=1\n" }
                 if scenario == "newer" { assert result == .Superseded && output == "previous=1\nstate=superseded\n" }
-                if scenario == "existing" { assert result == .Reserved && output == "previous=1\nstate=reserved\n" }
+                if scenario == "existing" { assert result == .Reconcile && output == "previous=1\n" }
                 if scenario == "fresh" { assert result == .Reserved && output == "previous=1\nattempt=1\nstate=reserved\n" }
             }
         }

@@ -135,7 +135,7 @@ Run `wax decide-npm` on a serialized main push after reserving the tag.
 Use the same archive and environment as `inspect-npm`. Keep the caller’s
 `GITHUB_EVENT_NAME`, `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`. Set
 `RESERVED_ATTEMPT` from the tag job that created the tag in this run.
-Leave it empty if the tag already existed.
+If `reserve-npm` finds an existing tag, it returns `reconcile`. Stop there.
 
 On success, Wax appends `state` to `GITHUB_OUTPUT`. Only `eligible` permits
 the step named `Publish tested npm archive` to run. `complete` means the

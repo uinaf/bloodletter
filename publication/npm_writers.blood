@@ -46,27 +46,27 @@ priv fn reserve_npm(p: Npm, run: str, attempt: str, output: str) -> Outcome need
     if state == .Complete { return .Conflict }
     if state != .Eligible { return state }
     let refs = std.json.Cursor.new(get("$base/git/matching-refs/tags/$tag")?)
-    let exists = false
     while refs.next_elem()? is .Some(item) {
-        if item.field("ref")?.as_str()? == "refs/tags/$tag" { exists = true }
+        if item.field("ref")?.as_str()? == "refs/tags/$tag" {
+            let checked = confirm_reservation(p)?
+            if checked == .Reserved { return .Reconcile }
+            return checked
+        }
     }
     let fd = std.sys.Fs.open(output, .Append)?
     defer std.sys.Fs.close(move fd)?
-    if !exists {
-        if !npm_skips(p, run, attempt, "tag")? { return .Reconcile }
-        let head = std.json.decode<TagRef>(get("$base/git/ref/heads/main")?)?.object.sha
-        if head.len() != 40 || !in_alphabet(head, "0123456789abcdef") { return .Conflict }
-        if head != p.sha {
-            std.sys.Fs.write_all(fd, "state=superseded\n")?
-            return .Superseded
-        }
-        let json = "{\"ref\":\"refs/tags/$tag\",\"sha\":\"${p.sha}\"}"
-        if !npm_create("$base/git/refs", json)? { return .Reconcile }
+    if !npm_skips(p, run, attempt, "tag")? { return .Reconcile }
+    let head = std.json.decode<TagRef>(get("$base/git/ref/heads/main")?)?.object.sha
+    if head.len() != 40 || !in_alphabet(head, "0123456789abcdef") { return .Conflict }
+    if head != p.sha {
+        std.sys.Fs.write_all(fd, "state=superseded\n")?
+        return .Superseded
     }
+    let json = "{\"ref\":\"refs/tags/$tag\",\"sha\":\"${p.sha}\"}"
+    if !npm_create("$base/git/refs", json)? { return .Reconcile }
     let checked = confirm_reservation(p)?
     if checked != .Reserved { return checked }
-    if !exists { std.sys.Fs.write_all(fd, "attempt=$attempt\n")? }
-    std.sys.Fs.write_all(fd, "state=reserved\n")?
+    std.sys.Fs.write_all(fd, "attempt=$attempt\nstate=reserved\n")?
     .Reserved
 }
 
@@ -101,11 +101,12 @@ priv fn finalize_npm(p: Npm, run: str, attempt: str, notes: str) -> Outcome need
             text = get("$base/releases/latest")?
             current = std.json.decode<Predecessor>(text)?
         }
-        if current.draft || current.prerelease || !current.immutable { return .Conflict }
-        if !seen && current.tag_name == p.previous { continue }
+        if current.draft || current.prerelease { return .Conflict }
+        if !seen && current.tag_name == p.previous && current.immutable { continue }
         let release = std.json.decode<Release>(text)?
         if current.tag_name != tag || !release.assets.is_empty() || release.body != notes || !npm_tag_matches(p)? { return .Conflict }
         seen = true
+        if !current.immutable { continue }
         if release_statement(plan, true)? is .Some(proof) {
             if !signed(proof, plan)? { return .Conflict }
             return .Complete
