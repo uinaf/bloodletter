@@ -1,41 +1,32 @@
-![A vampire biting a sealed letter](https://uinaf.dev/og/banner/bloodletter.png)
+![wax · a vampire biting a sealed letter](https://uinaf.dev/og/banner/wax.png)
 
 # wax
 
-A CLI for publishing and checking GitHub releases, written in [Blood](https://github.com/anomalyco/blood).
+Wax plans, publishes and verifies software releases. It’s a command-line tool
+written in [Blood](https://github.com/anomalyco/blood).
 
-To check [Bloodletter v0.4.0](https://github.com/uinaf/wax/releases/tag/v0.4.0),
-run this after [installation](#install). Each run uses a fresh directory so it
-won't overwrite earlier results.
+What comes after `v1.2.3` if the only change is a fix?
+[Install Wax](#install), then run this offline from the directory containing `wax`:
 
 ```sh
-out=$(mktemp -d) && (
-  cd "$out" || exit 1
-  "$OLDPWD/wax" verify uinaf/bloodletter v0.4.0 5faef483adbec9cc4676c15a55defd4caf05f6da \
-  SHA256SUMS \
-  bloodletter-0.4.0-linux-arm64.tar.gz \
-  bloodletter-0.4.0-linux-x64.tar.gz
-)
+echo '[{"hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","message":"fix: restore"}]' |
+  ./wax plan-version conventionalcommits semver v1.2.3
 ```
 
 ```json
-{"state":"complete"}
+{"state":"planned","version":"1.2.4"}
 ```
 
-`verify` checks the signed release against the commit and filenames you give it.
-If the hashes and build attestations match, you'll find the files in `$out/received/`
-and their digests in `$out/verified.json`.
-
-Wax was called Bloodletter through v0.9.1. Use the original repository name
-and filenames when checking those releases. Their signatures bind those names.
+Change `fix:` to `docs:` and Wax returns `{"state":"skip"}`.
+The preview trusts your input. In [GitHub Actions](#publish-from-github-actions),
+Wax checks Git history and the previous release before it writes notes.
 
 ## Install
-
-To check releases, sign in with [GitHub CLI](https://cli.github.com/) (`gh auth login`) and keep `shasum` on your `PATH`.
 
 <details>
 <summary>Linux · x64 or ARM64</summary>
 
+Sign in with [GitHub CLI](https://cli.github.com/) (`gh auth login`).
 Run in an empty directory. Set `arch=arm64` for ARM64.
 
 ```sh
@@ -76,6 +67,8 @@ The build produces `./wax`. Put it on your `PATH` to use it from other directori
 
 ## Check a release
 
+Sign in with `gh auth login` and keep `shasum` on your `PATH`.
+
 <details>
 <summary><code>verify</code> · Check a commit and a list of files</summary>
 
@@ -89,6 +82,10 @@ Actions can pass the filenames as one quoted argument, one per line.
 
 The release must be immutable. Each archive needs a build attestation from
 `.github/workflows/release.yml` on `main`.
+
+On `complete`, the downloads are in `received/` and their digests are in
+`verified.json`. For releases through v0.9.1, use `uinaf/bloodletter` and the
+original filenames. The signatures bind those names.
 
 </details>
 
@@ -107,7 +104,7 @@ and a `digest` starting with `sha256:`. Include the checksum file.
 <summary><code>inspect-npm</code> · Check the package tagged <code>latest</code></summary>
 
 Run `wax inspect-npm` in a fresh directory with the tested `payload/package.tgz`
-and the [publishing job's environment](https://github.com/uinaf/.github/blob/v4.10.0/.github/workflows/publish-npm.yml#L76-L81).
+and the [publishing job's environment](https://github.com/uinaf/.github/blob/v4.18.0/.github/workflows/publish-npm.yml#L90-L95).
 
 Use `GITHUB_REPOSITORY`, `GITHUB_REF` and `GITHUB_SHA` from the caller.
 Set `SIGNER_SHA` to the reusable workflow's commit and `DIGEST` to the
@@ -153,8 +150,8 @@ Give `gh` read access to the repository. Wax reads the Actions repository,
 SHA, event, ref and attempt. It checks the latest immutable release, its tag,
 and ancestry against `origin/main`.
 
-On `planned`, use `previous` and `version` from the step outputs and save
-`notes.md` from the working directory. On `skip`, leave downstream jobs idle.
+On `planned`, save `notes.md` and the `previous`, `version` and `notes_digest`
+step outputs. Check the digest after packaging. On `skip`, leave downstream jobs idle.
 On `reconcile`, inspect the original run and tags. A full rerun of a tagged
 commit cannot recreate the original artifacts.
 
@@ -168,15 +165,8 @@ starts a metadata block in the shared parser. Indent examples such as
 <details>
 <summary><code>plan-version</code> · Preview a version offline</summary>
 
-```sh
-echo '[{"hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","message":"fix: restore search"}]' |
-  wax plan-version conventionalcommits semver v1.2.3
-```
-
-This prints `{"state":"planned","version":"1.2.4"}`. A history without a release
-returns `{"state":"skip"}`. Both exit successfully.
-
-Pass commits since the last stable tag, newest first, with full hashes and messages.
+Use the [offline example](#wax). Pass commits since the last stable tag,
+newest first, with full hashes and messages. Both `planned` and `skip` exit successfully.
 Choose `angular` or `conventionalcommits`. Use `semver` for standard bumps,
 `cli` for minor bumps on breaking changes below 1.0, or `app` for standard
 bumps plus patches on refactors.
