@@ -1,5 +1,19 @@
 namespace wax
 
+test "a later subject delimiter cannot hide a breaking header" {
+    let header = "fix(api)!: replace foo(): use bar"
+    assert change(header, .Conventional, .Semver) == .Major
+    assert header_prefix(header, .Conventional) == "fix(api)!"
+    assert change(header, .Angular, .Semver) == .Patch
+}
+
+test "breaking bullets accept JavaScript whitespace" {
+    for preset in [Preset.Angular, Preset.Conventional] {
+        assert change("fix: endpoint\n\n* BREAKING CHANGE: remove endpoint", preset, .Semver) == .Major
+        assert change("fix: endpoint\n\n*BREAKING CHANGE: remove endpoint", preset, .Semver) == .Patch
+    }
+}
+
 priv fn change_record(message: str) -> Commit {
     Commit { hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", message: message.clone() }
 }

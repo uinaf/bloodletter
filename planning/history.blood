@@ -59,6 +59,21 @@ priv fn git(dir: str, move args: Vec<str>) -> str needs { std.sys.Process } fail
     std.sys.Process.run(cmd)?.stdout
 }
 
+priv fn git_message(raw: str) -> str {
+    let lines: Vec<str> = []
+    for line in raw.trim().lines() {
+        if line[whitespace_end(line, 0)..].starts_with("gpg:") { continue }
+        if !lines.is_empty() && line.starts_with("-") && line.ends_with("-") {
+            let metadata = for c in line.chars() { if word(c) { break true } } else { false }
+            if metadata { break }
+        }
+        lines.push(line.clone())
+    }
+    let message = std.text.join(lines, "\n").trim()
+    if excluded(raw) && !excluded(message) { return "$message\n\n[skip release]" }
+    message
+}
+
 priv fn release_history(c: Candidate, dir: str) -> HistoryDecision needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     let latest = std.json.decode<Predecessor>(get("repos/${c.repo}/releases/latest")?)?
     let tag = latest.tag_name.clone()
@@ -104,7 +119,7 @@ priv fn release_history(c: Candidate, dir: str) -> HistoryDecision needs { std.s
     }
     let commits: Vec<Commit> = []
     for i in 0..fields.len() / 2 {
-        commits.push(Commit { hash: fields[i * 2].clone(), message: fields[i * 2 + 1].trim() })
+        commits.push(Commit { hash: fields[i * 2].clone(), message: git_message(fields[i * 2 + 1]) })
     }
     .Ready { tag, commits }
 }

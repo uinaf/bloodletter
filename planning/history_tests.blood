@@ -1,5 +1,11 @@
 namespace wax
 
+test "Git log filtering preserves release skips and ignores signature and metadata lines" {
+    assert git_message("gpg: signed\nfix: restore\n\ngpg: details") == "fix: restore"
+    assert git_message("fix: restore\n\n-tag-\nBREAKING CHANGE: metadata") == "fix: restore"
+    assert excluded(git_message("fix: restore\n\n-tag-\n[release skip]"))
+}
+
 priv layer PlanningHistory(move fault: str): std.sys.Process needs { std.sys.Process } {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output {
         let base = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
