@@ -1,7 +1,7 @@
 namespace first
 
 priv fn source() -> str needs { std.sys.Env } { env("GITHUB_SHA") }
-priv fn parent() -> str { "63ddbf458b1da4e8bd2bd02491c8a6f3e229db3a" }
+priv fn parent() -> str { "8f4bf7bc53647c5a95fcc77ae2b072465c5b9792" }
 priv fn repo() -> str { "uinaf/wax-canary" }
 
 priv fn notes() -> str {
