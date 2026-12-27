@@ -63,7 +63,8 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.s
     }
     if args.len() == 1 && args[0] == "inspect" {
         let plan = std.json.decode<Plan>(std.sys.Fs.read_text("verified.json")?)?
-        return inspect(plan)?
+        let notes = if workflow_repo(plan) { std.sys.Fs.read_text("notes.md")? } else { "" }
+        return inspect(plan, notes)?
     }
     if args.len() == 1 && (args[0] == "deliver" || args[0] == "publish") {
         let plan = std.json.decode<Plan>(std.sys.Fs.read_text("verified.json")?)?
