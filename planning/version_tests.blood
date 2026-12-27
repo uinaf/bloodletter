@@ -79,6 +79,14 @@ test "Git Reapply and nested Revert have different version effects" {
     }
 }
 
+test "a dashed subject does not block a later fix" {
+    let wip = Commit { hash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", message: git_message("-wip-") }
+    for preset in [Preset.Angular, Preset.Conventional] {
+        let commits: Vec<Commit> = [change_record("fix: restore"), wip.clone()]
+        assert next_version("1.0.0", commits, preset, .Semver) == .Planned { major: 1, minor: 0, patch: 1 }
+    }
+}
+
 test "reject ambiguous history and versions outside the planner range" {
     let fix: Vec<Commit> = [change_record("fix: test")]
     assert next_version("1.2.3", [change_record("feat: x\n\n- see docs -")], .Angular, .Semver) ==

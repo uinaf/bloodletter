@@ -184,9 +184,11 @@ priv enum VersionDecision {
 }
 
 priv fn ambiguous_message(message: str) -> bool {
-    for line in message.lines() {
+    let lines = message.trim().lines()
+    for i in 0..lines.len() {
+        let line = lines[i]
         if line.trim().starts_with("gpg:") { return true }
-        if line.len() > 2 && line.starts_with("-") && line.ends_with("-") &&
+        if i > 0 && line.len() > 2 && line.starts_with("-") && line.ends_with("-") &&
             in_alphabet(line[1..line.len() - 1], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") { return true }
     }
     false
