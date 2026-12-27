@@ -81,14 +81,17 @@ priv fn valid_source(p: Plan) -> bool {
     true
 }
 
+priv fn sha256_digest(value: str) -> bool {
+    value.len() == 71 && value.starts_with("sha256:") && in_alphabet(value[7..], "0123456789abcdef")
+}
+
 priv fn valid(p: Plan) -> bool {
     if !valid_source(p) { return false }
     if workflow_repo(p) { return p.assets.is_empty() }
-    let hex = "0123456789abcdef"
     let names = Set.new<str>()
     for a in p.assets {
         if !leaf(a.name) || !names.insert(a.name.clone()) { return false }
-        if a.digest.len() != 71 || !a.digest.starts_with("sha256:") || !in_alphabet(a.digest[7..], hex) { return false }
+        if !sha256_digest(a.digest) { return false }
     }
     !p.assets.is_empty()
 }
