@@ -1,0 +1,25 @@
+namespace wax
+
+priv fn version_plan(args: Vec<str>) -> Outcome needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let notes = args[0] == "plan-notes"
+    if args.len() != (if notes { 6u64 } else { 4u64 }) || !args[3].starts_with("v") { return .Usage }
+    let preset: Preset = if args[1] == "angular" { .Angular }
+        else if args[1] == "conventionalcommits" { .Conventional } else { return .Usage }
+    let policy: Policy = if args[2] == "semver" { .Semver }
+        else if args[2] == "cli" { .Cli } else if args[2] == "app" { .App } else { return .Usage }
+    let commits = std.json.decode<Vec<Commit>>(std.sys.Stdio.read_all_bytes(16777216)?.to_str()?)?
+    match next_version(args[3][1..], commits, preset, policy) {
+        .Invalid => .Usage,
+        .Skip => .Skip,
+        .Conflict => .Conflict,
+        .Planned { major, minor, patch } => {
+            if !notes { return .Planned { major: major, minor: minor, patch: patch } }
+            if !notes_source(args[4], args[5]) { return .Usage }
+            let version = "$major.$minor.$patch"
+            let ctx = NotesContext { tag: args[3].clone(), version: version.clone(), repo: args[4].clone(), date: args[5].clone() }
+            let body = release_notes(commits, preset, ctx)
+            std.sys.Stdio.write_out("{\"state\":\"planned\",\"version\":\"$version\",\"notes\":${std.json.encode(body)}}\n")?
+            .Rendered
+        },
+    }
+}
