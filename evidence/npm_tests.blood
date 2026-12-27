@@ -104,14 +104,34 @@ priv layer NpmFixture(move fault: str, legacy: bool): std.sys.Process needs { st
             r#"{"name":"@org/tool","version":"2.0.0","publishConfig":{"access":"public"}}"#.replace("@org/tool", name)
         } else if cmd.program == "gh" && args.contains("repos/${p.repo}/commits/tags/v2.0.0") && args.contains("GET") {
             if fault == "tag" { r#"{"sha":"other"}"# } else { "{\"sha\":\"${p.sha}\"}" }
+        } else if cmd.program == "curl" && args[args.len() - 1].starts_with("https://api.github.com/repos/Org/Tool/actions/runs/42/attempts/") {
+            let url = args[args.len() - 1]
+            let n = if url.ends_with("/1/jobs?per_page=100") { "1" } else {
+                assert url.ends_with("/2/jobs?per_page=100")
+                "2"
+            }
+            let job = "\"name\":\"release / npm\",\"run_id\":42,\"run_attempt\":$n,\"head_sha\":\"${p.sha}\",\"status\":\"completed\""
+            let step = r#"{"name":"Publish tested npm archive","conclusion":"skipped"}"#
+            let result = if fault == "step" || fault == "lost" { "\"conclusion\":\"failure\",\"steps\":[$step]" }
+                else { "\"conclusion\":\"skipped\",\"steps\":[]" }
+            let page = "{\"total_count\":1,\"jobs\":[{$job,$result}]}\n200"
+            if fault == "denied-history" { "\n403" }
+            else if fault == "partial" { page.replace("count\":1", "count\":2") }
+            else if n == "2" && fault == "lost" { page.replace("skipped", "failure") }
+            else { page }
         } else if cmd.program == "curl" && args.contains("https://registry.npmjs.org/$path") {
             if fault == "timeout" && count == 0 {
                 return std.sys.Output { status: .Code { code: 28 }, stdout: "partial", stderr: "timeout" }
             }
-            if fault == "pending" && count < schedule.len() { "\n429" }
+            if fault == "brief" && count == 0 { "\n503" }
+            else if fault == "pending" && count < schedule.len() { "\n429" }
             else if fault == "missing" { "\n404" }
             else if fault == "unavailable" { "\n503" }
             else if fault == "denied" { "\n403" }
+            else if fault == "brief" || fault == "fresh" || fault == "step" || fault == "job" || fault == "partial" ||
+                fault == "denied-history" || fault == "unowned" || fault == "future" || (fault == "lost" && count < 2) {
+                "{\"dist-tags\":{\"latest\":\"1.9.9\"},\"versions\":{}}\n200"
+            }
             else {
                 let record = npm_record().replace("@org/tool/-/tool", archive)
                 if fault == "filename" { record = record.replace("logic-2.0.0.tgz", "other-2.0.0.tgz") }
@@ -123,7 +143,8 @@ priv layer NpmFixture(move fault: str, legacy: bool): std.sys.Process needs { st
             if fault == "proof" { "{\"attestations\":[]}\n200" }
             else { "{\"attestations\":[{\"predicateType\":\"https://slsa.dev/provenance/v1\",\"bundle\":{\"test\":true}}]}\n200" }
         } else if cmd.program == "sleep" && count < schedule.len() && args[0] == schedule[count] &&
-            (fault == "pending" || fault == "missing" || fault == "unavailable" || fault == "proof" || fault == "timeout") {
+            (fault == "brief" || fault == "pending" || fault == "missing" || fault == "unavailable" || fault == "proof" || fault == "timeout" ||
+            fault == "lost" || fault == "partial" || fault == "denied-history" || fault == "unowned" || fault == "future") {
             delays.store(count + 1, .Relaxed)
             ""
         } else if cmd.program == "gh" && args == ["attestation", "verify", "payload/package.tgz", "--repo", p.repo.clone(),
@@ -140,6 +161,48 @@ priv layer NpmFixture(move fault: str, legacy: bool): std.sys.Process needs { st
     ..
 }
 
+test "npm rejects ambiguous writers and upload steps" {
+    let job = r#""name":"npm","run_id":42,"run_attempt":1,"head_sha":"abc","status":"completed","conclusion":"failure""#
+    let step = r#"{"name":"Publish tested npm archive","conclusion":"skipped"}"#
+    let writer = "{$job,\"steps\":[$step]}"
+    let page = "{\"total_count\":1,\"jobs\":[$writer]}"
+    assert npm_skipped(std.json.decode<Jobs>(page)?, "42", 1, "abc")
+    for bad in [page.replace("skipped", "failure"), page.replace("skipped", "success"),
+        page.replace(step, "$step,$step"), page.replace(step, ""), page.replace("abc", "def"),
+        page.replace("completed", "in_progress"), page.replace("42", "43"),
+        "{\"total_count\":2,\"jobs\":[$writer,$writer]}"] {
+        assert !npm_skipped(std.json.decode<Jobs>(bad)?, "42", 1, "abc")
+    }
+}
+
+test "npm decisions permit only fresh reservations and proven skipped writers" {
+    let p = npm_example()
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.SystemStdio } {
+        std.sys.Env.Test.set("GITHUB_REF", "refs/heads/main")
+        std.sys.Env.Test.set("GITHUB_EVENT_NAME", "push")
+        std.sys.Env.Test.set("GITHUB_REPOSITORY", p.repo)
+        std.sys.Env.Test.set("GITHUB_SHA", p.sha)
+        std.sys.Env.Test.set("SIGNER_SHA", p.signer)
+        std.sys.Env.Test.set("PREVIOUS", p.previous)
+        std.sys.Env.Test.set("VERSION", p.version)
+        std.sys.Env.Test.set("DIGEST", p.hash)
+        std.sys.Env.Test.set("GITHUB_RUN_ID", "42")
+        for cause in ["fresh", "brief", "job", "step", "partial", "denied-history", "lost", "ok", "tag", "payload/package.tgz", "missing", "unowned", "future"] {
+            std.sys.Env.Test.set("RESERVED_ATTEMPT", if cause == "unowned" { "" } else if cause == "future" { "4" } else { "1" })
+            std.sys.Env.Test.set("GITHUB_RUN_ATTEMPT", if cause == "fresh" || cause == "brief" { "1" } else { "3" })
+            let fault = cause.clone()
+            provide { NpmFixture(move fault, false) } {
+                let result = run(["decide-npm"])?
+                if cause == "brief" || cause == "fresh" || cause == "job" || cause == "step" { assert result == .Eligible }
+                else if cause == "lost" || cause == "ok" { assert result == .Complete }
+                else if cause == "partial" || cause == "denied-history" || cause == "unowned" || cause == "future" { assert result == .Reconcile }
+                else if cause == "missing" { assert result == .Unresolved }
+                else { assert result == .Conflict }
+            }
+        }
+    }
+}
+
 test "npm inspection retries pending evidence within budget and propagates verifier failure" {
     let p = npm_example()
     provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test } {
@@ -152,7 +215,7 @@ test "npm inspection retries pending evidence within budget and propagates verif
         std.sys.Env.Test.set("DIGEST", p.hash)
         for cause in ["ok", "pending", "timeout", "missing", "unavailable", "proof", "denied", "payload/package.tgz", "registry.tgz", "tag", "signature", "unscoped"] {
             let fault = cause.clone()
-            provide { NpmFixture(move fault, false) } {
+            provide { NpmFixture(move fault, false), std.sys.SystemStdio } {
                 let result = inspect_npm() catch {
                     std.sys.Nonzero { output } => {
                         assert cause == "signature" && output.stderr == "gh"
@@ -187,7 +250,7 @@ test "npm inspects the legacy unscoped package and rejects name and tarball subs
         std.sys.Env.Test.set("DIGEST", p.hash)
         for cause in ["ok", "scoped", "filename"] {
             let fault = cause.clone()
-            provide { NpmFixture(move fault, true) } {
+            provide { NpmFixture(move fault, true), std.sys.SystemStdio } {
                 let result = inspect_npm()?
                 if cause == "ok" { assert result == .Complete }
                 else { assert result == .Conflict }

@@ -104,7 +104,7 @@ priv enum NpmResponse {
     Found { body: str }
 }
 
-priv fn npm_read(url: str, archive: bool) -> NpmResponse needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+priv fn npm_read(url: str, archive: bool) -> NpmResponse needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
     let args: Vec<str> = ["--disable", "--silent", "--show-error", "--proto", "=https", "--max-time", "15",
         "--globoff", "--write-out", "\n%{http_code}"]
     if archive {
@@ -126,16 +126,32 @@ priv fn npm_read(url: str, archive: bool) -> NpmResponse needs { std.sys.Process
     let output = result.stdout
     let response = output.rsplit_once("\n") catch { std.NotFound { .. } => return .Refused }
     let status = response.after.clone()
+    if status != "200" { std.sys.Stdio.eprintln("$url: HTTP $status") }
     if status == "404" || status == "429" || status.starts_with("5") { return .Pending }
     if status != "200" { return .Refused }
     .Found { body: response.before.trim() }
 }
 
-priv fn npm_evidence(p: Npm, name: str) -> Outcome needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn npm_tarball(p: Npm, name: str) -> str {
+    let base = std.text.ascii_lower_str(p.repo.split("/")[1])
+    "https://registry.npmjs.org/$name/-/$base-${p.version}.tgz"
+}
+
+priv fn npm_waits() -> Vec<str> {
+    ["2", "4", "8", "16", "30", "30", "30", "30", "30"]
+}
+
+priv fn npm_delay(seconds: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let sleep = std.sys.command("sleep")
+    sleep.args = [seconds.clone()]
+    sleep.timeout_ns = 35000000000
+    let _ = std.sys.Process.run(sleep)?
+}
+
+priv fn npm_evidence(p: Npm, name: str) -> Outcome needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     let registry = "https://registry.npmjs.org"
     let path = name.replace("/", "%2f")
-    let base = std.text.ascii_lower_str(p.repo.split("/")[1])
-    let tarball = "$registry/$name/-/$base-${p.version}.tgz"
+    let tarball = npm_tarball(p, name)
     for url in ["$registry/$path", tarball.clone(), "$registry/-/npm/v1/attestations/$path@${p.version}"] {
         match npm_read(url, url == tarball)? {
             .Pending => return .Wait,
@@ -155,7 +171,7 @@ priv fn npm_evidence(p: Npm, name: str) -> Outcome needs { std.sys.Process, std.
     .Unresolved
 }
 
-priv fn inspect_npm() -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn inspect_npm(decide: bool = false) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     let p = Npm {
         repo: std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
         sha: std.sys.Env.var("GITHUB_SHA") ?? ""
@@ -171,13 +187,14 @@ priv fn inspect_npm() -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.F
     if !npm_manifest(manifest, name, p.version)? { return .Conflict }
     let tag = "repos/${p.repo}/commits/tags/v${p.version}"
     if std.json.decode<ObjectRef>(get(tag)?)?.sha != p.sha { return .Conflict }
+    if decide {
+        if (std.sys.Env.var("GITHUB_EVENT_NAME") ?? "") != "push" { return .Usage }
+        return decide_npm(p, name)?
+    }
     let result = npm_evidence(p, name)?
-    for seconds in ["2", "4", "8", "16", "30", "30", "30", "30", "30"] {
+    for seconds in npm_waits() {
         if result != .Wait { break }
-        let sleep = std.sys.command("sleep")
-        sleep.args = [seconds.clone()]
-        sleep.timeout_ns = 35000000000
-        let _ = std.sys.Process.run(sleep)?
+        npm_delay(seconds)?
         result = npm_evidence(p, name)?
     }
     if result == .Wait { return .Reconcile }

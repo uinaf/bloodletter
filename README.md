@@ -120,6 +120,27 @@ This checks the Git tag, registry tarball and signed provenance. It doesn't publ
 </details>
 
 <details>
+<summary><code>decide-npm</code> · Check whether an upload can start</summary>
+
+Run `wax decide-npm` on a serialized main push after reserving the tag.
+Use the same archive and environment as `inspect-npm`. Keep the caller’s
+`GITHUB_EVENT_NAME`, `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`. Set
+`RESERVED_ATTEMPT` from the tag job that created the tag in this run.
+Leave it empty if the tag already existed.
+
+On success, Wax appends `state` to `GITHUB_OUTPUT`. Only `eligible` permits
+the step named `Publish tested npm archive` to run. `complete` means the
+registry already lists the tested digest. Run `inspect-npm` after either path.
+
+Attempts 2–9 can reuse an earlier reservation only when every prior attempt
+explicitly skipped the npm job or its upload step. Wax reads public Actions
+history without credentials. Private or unavailable history makes retries
+read-only. Wax waits up to 180 seconds between registry checks in total.
+On any nonzero exit, stop without uploading.
+
+</details>
+
+<details>
 <summary><code>inspect-ghcr</code> · Check container tags before pinning an image</summary>
 
 Use `gh` with package read access for the organization. Supply the digest from

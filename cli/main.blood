@@ -41,6 +41,15 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.s
     if args.len() == 3 && args[0] == "plan" { return plan_release(args[1], args[2])? }
     if !args.is_empty() && (args[0] == "plan-version" || args[0] == "plan-notes") { return version_plan(args)? }
     if args.len() == 1 && args[0] == "inspect-npm" { return inspect_npm()? }
+    if args.len() == 1 && args[0] == "decide-npm" {
+        let state = inspect_npm(true)?
+        if (state == .Eligible || state == .Complete) && std.sys.Env.var("GITHUB_OUTPUT") is .Some(path) {
+            let fd = std.sys.Fs.open(path, .Append)?
+            defer std.sys.Fs.close(move fd)?
+            std.sys.Fs.write_all(fd, "state=${state_name(state)}\n")?
+        }
+        return state
+    }
     if args.len() >= 4 && args[0] == "inspect-ghcr" {
         return inspect_ghcr(args[1], args[2], args.slice(3, args.len()))?
     }
@@ -135,6 +144,7 @@ Check a release:
   verify OWNER/REPO TAG COMMIT CHECKSUMS ARCHIVE...
   inspect                       Compare with verified.json in this directory
   inspect-npm                   Check payload/package.tgz and provenance
+  decide-npm                    Check whether the reserved npm version can be uploaded
   inspect-ghcr OWNER/IMAGE DIGEST TAG...
 
 Prepare and publish:
@@ -153,6 +163,11 @@ Inputs, credentials and recovery: https://github.com/uinaf/wax#readme
 priv fn diagnostic(args: Vec<str>, state: Outcome) -> str {
     if state == .Usage { return "Check the arguments and environment. Run wax --help." }
     if args.is_empty() { return "" }
+    if args[0] == "decide-npm" {
+        if state == .Reconcile { return "npm publication is unconfirmed. Check the original run and registry before any further upload." }
+        if state == .Conflict { return "Compare the reserved tag, tested archive and registry metadata. Do not replace the package." }
+        if state == .Unresolved { return "Restore access to the original artifact, GitHub and the npm registry. Re-run failed jobs." }
+    }
     if args[0] == "publish" {
         if state == .Reconcile || state == .Unresolved {
             return "Restore missing inputs from the original artifacts. If publication started, check the tag and any draft ID before further writes. Use Re-run failed jobs."
@@ -207,5 +222,6 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("GITHUB_OUTPUT write failed"); return 2 }
         }
     }
+    if state == .Eligible && args[0] == "decide-npm" { return 0 }
     if state == .Complete || state == .Superseded || state == .Skip || state is .Planned { .. } { 0 } else { 1 }
 }
