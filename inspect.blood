@@ -63,9 +63,10 @@ priv fn published(p: Plan) -> Option<Release> needs { std.sys.Process } fails { 
     .Some(move release)
 }
 
-priv fn inspect(p: Plan) -> Outcome needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+priv fn inspect(p: Plan, notes: str = "") -> Outcome needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     if !valid(p) { return .Conflict }
     let .Some(release) = published(p)? else { return .Conflict }
+    if workflow_repo(p) && (notes.trim().is_empty() || release.body != notes) { return .Conflict }
     evidence(p, release, "received")?
 }
 
