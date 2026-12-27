@@ -18,25 +18,27 @@ priv fn deliver(attempt: str, other: bool) -> Run {
 }
 
 priv fn delivery() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
-    for name in ["recall", "git-ship"] {
+    for name in ["recall", "git-ship", "zip"] {
+        let total = if name == "zip" { 4u64 } else { 6u64 }
         for fault in ["normal", "kill", "loss", "stale"] {
-            for boundary in 0u64..7 {
+            for boundary in 0u64..(total + 1) {
                 if (boundary == 0) != (fault == "normal") { continue }
                 let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
                 defer std.r#test.TempDir.close(move temp)?
                 let s = setup(temp.path(), name)?
+                assert s.plan.assets.len() + 2 == total
                 s.boundary = boundary
                 s.fault = fault.clone()
                 let want = if fault == "normal" { "complete" } else if fault == "kill" { "killed" }
                     else if fault == "loss" { "unresolved" } else { "reconcile" }
                 act(mut s, deliver("1", false), want)?
-                let count = if boundary == 0 { 6 } else { boundary }
+                let count = if boundary == 0 { total } else { boundary }
                 verify_changes(s, count)
                 visibility(mut s, true)
                 act(mut s, deliver("2", true), "reconcile")?
                 act(mut s, Run { owner: "123", other: true, attempt: "2" }, "usage")?
                 visibility(mut s, false)
-                act(mut s, deliver("3", true), if count == 6 { "complete" } else { "reconcile" })?
+                act(mut s, deliver("3", true), if count == total { "complete" } else { "reconcile" })?
                 verify_changes(s, count)
                 assert s.tag_requests == 1
             }

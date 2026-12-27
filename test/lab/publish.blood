@@ -6,7 +6,8 @@ priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, 
     if gh {
         if args[0] == "attestation" {
             let sha = std.sys.Env.var("GITHUB_SHA") ?? ""
-            assert args[2] == "input/sample.zip" || (args[2].starts_with("input/") && args[2].ends_with(".tar.gz"))
+            if (std.sys.Env.var("ZIP_FIXTURE") ?? "") == "1" { assert args[2] == "input/sample.zip" }
+            else { assert args[2].starts_with("input/") && args[2].ends_with(".tar.gz") }
             assert args == ["attestation", "verify", args[2].clone(), "-R", "uinaf/recall",
                 "--source-digest", sha, "--source-ref", "refs/heads/main", "--signer-workflow",
                 "uinaf/recall/.github/workflows/release.yml"]

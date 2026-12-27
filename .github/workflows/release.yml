@@ -14,7 +14,7 @@ jobs:
   plan:
     permissions:
       contents: read
-    uses: uinaf/.github/.github/workflows/plan-cli.yml@5f4268347199c4c553f02de23af21d7cebd6355d # v4.14.1
+    uses: uinaf/.github/.github/workflows/plan-cli.yml@88f652353d0e67f2efc4c1d7f14d5afaba978573 # v4.15.0
 
   build:
     needs: plan
@@ -107,7 +107,7 @@ jobs:
       actions: read
       attestations: read
       contents: write
-    uses: uinaf/.github/.github/workflows/publish-cli.yml@5f4268347199c4c553f02de23af21d7cebd6355d # v4.14.1
+    uses: uinaf/.github/.github/workflows/publish-cli.yml@88f652353d0e67f2efc4c1d7f14d5afaba978573 # v4.15.0
     with:
       artifact-id: ${{ needs.collect.outputs.payload }}
 
@@ -117,8 +117,9 @@ jobs:
     permissions:
       contents: read
       attestations: read
-    uses: uinaf/.github/.github/workflows/inspect-release.yml@5f4268347199c4c553f02de23af21d7cebd6355d # v4.14.1
+    uses: uinaf/.github/.github/workflows/inspect-release.yml@88f652353d0e67f2efc4c1d7f14d5afaba978573 # v4.15.0
     with:
+      require-bloodletter: true
       tag: v${{ needs.plan.outputs.version }}
       checksums: SHA256SUMS
       archives: &archives |

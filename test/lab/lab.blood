@@ -148,6 +148,7 @@ priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.
         }
         env.push("PATH=${s.dir}/bin")
         env.push("GITHUB_OUTPUT=${s.dir}/output")
+        if s.bytes.contains("sample.zip") { env.push("ZIP_FIXTURE=1") }
         for item in ["GH_TOKEN=fixture", "GITHUB_REPOSITORY=${s.plan.repo}", "GITHUB_SHA=${s.plan.sha}",
             "GITHUB_ACTIONS=true", "GITHUB_EVENT_NAME=push", "GITHUB_REF=refs/heads/main",
             "GITHUB_WORKFLOW_REF=${s.plan.repo}/.github/workflows/release.yml@refs/heads/main"] {
@@ -224,13 +225,17 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, std.js
     provide { std.sys.Host } {
         let args = std.os.args()
         let exe = (std.os.argv0_bytes() ?? std.bytes.Bytes.new()).to_str()?
+        if std.sys.Env.var("REGISTRY_CASE") is .Some(scenario) {
+            return registry_response(exe, args, scenario)?
+        }
         if exe == "curl" || exe.ends_with("/curl") { return transport(false, move args)? }
         if exe == "gh" || exe.ends_with("/gh") { return transport(true, move args)? }
-        let groups: Vec<str> = ["publish", "attempts", "recovery", "orders", "delivery", "boundary"]
+        let groups: Vec<str> = ["registry", "publish", "attempts", "recovery", "orders", "delivery", "boundary"]
         if args.len() > 1 || (!args.is_empty() && !groups.contains(args[0])) {
             std.sys.Stdio.eprintln("Expected one of: ${std.text.join(groups, ", ")}")
             return 2
         }
+        if args.is_empty() || args[0] == "registry" { registry_trials()? }
         if args.is_empty() || args[0] == "publish" { publish()? }
         if args.is_empty() || args[0] == "attempts" { attempts()? }
         if args.is_empty() || args[0] == "recovery" { recovery()? }

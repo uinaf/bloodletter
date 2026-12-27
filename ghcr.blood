@@ -40,9 +40,15 @@ priv fn inspect_ghcr(image: str, digest: str, tags: Vec<str>) -> Outcome needs {
         let text = command("gh", ["api", "--hostname", "github.com", "--method", "GET", "--paginate", "--slurp", path.clone()], 60) catch {
             std.sys.Nonzero { output } => {
                 let message = output.stderr.trim()
-                if delay != "16" && (message.ends_with("(HTTP 502)") || message.ends_with("(HTTP 503)") ||
-                    message.ends_with("(HTTP 504)")) { continue }
+                let transient = for code in ["502", "503", "504"] {
+                    if message == "gh: HTTP $code" || message.ends_with("(HTTP $code)") { break true }
+                } else { false }
+                if delay != "16" && transient { continue }
                 fail std.sys.Nonzero { output }
+            },
+            std.sys.IoError { kind: .TimedOut, path } => {
+                if delay != "16" { continue }
+                fail std.sys.io(.TimedOut, path)
             },
             _ => ?,
         }

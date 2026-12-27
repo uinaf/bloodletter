@@ -1,13 +1,14 @@
 namespace lab
 
 priv fn recovery() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
-    for name in ["recall", "git-ship"] {
+    for name in ["recall", "git-ship", "zip"] {
         for fault in ["kill", "loss"] {
             let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
             defer std.r#test.TempDir.close(move temp)?
             let s = setup(temp.path(), name)?
             s.fault = fault.clone()
-            for i in 0u64..6 {
+            let total = s.plan.assets.len() + 2
+            for i in 0u64..total {
                 let next = i % 2 == 0
                 let mode = if i == 0 { "start" } else { "resume" }
                 act(mut s, Run { mode, other: !next }, if fault == "kill" { "killed" } else { "unresolved" })?
@@ -15,7 +16,7 @@ priv fn recovery() needs { Host } fails { std.sys.IoError, std.Malformed, std.Ov
                 s.invisible = true
                 act(mut s, Run { other: next }, "wait")?
                 s.invisible = false
-                if i < 5 {
+                if i + 1 < total {
                     act(mut s, Run { owner: "other", other: next }, "conflict")?
                     assert s.release.draft
                     let body = s.release.body.clone()
@@ -34,7 +35,7 @@ priv fn recovery() needs { Host } fails { std.sys.IoError, std.Malformed, std.Ov
                     act(mut s, Run { other: true }, "conflict")?
                     std.sys.write_text(path, std.json.encode(s.plan))?
                 }
-                if i >= 4 {
+                if i >= total - 2 {
                     s.damage = true
                     act(mut s, Run {}, "conflict")?
                     s.damage = false
@@ -43,7 +44,7 @@ priv fn recovery() needs { Host } fails { std.sys.IoError, std.Malformed, std.Ov
             }
             act(mut s, Run {}, "complete")?
             act(mut s, Run { owner: "another", other: true }, "complete")?
-            verify_changes(s, 6)
+            verify_changes(s, total)
             std.sys.Stdio.eprintln("$name $fault: recovered across alternating workspaces")
         }
     }
