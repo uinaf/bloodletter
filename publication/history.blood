@@ -60,8 +60,12 @@ priv fn skipped_writer(attempt: Attempt, page: Jobs) -> bool {
     skipped
 }
 
+priv fn valid_run(run: str) -> bool {
+    in_alphabet(run, "0123456789") && !run.starts_with("0")
+}
+
 priv fn history(p: Plan, run: str, attempt: str, source: Source) -> bool needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
-    if !valid(p) || !in_alphabet(run, "0123456789") || run.starts_with("0") { return false }
+    if !valid(p) || !valid_run(run) { return false }
     if !in_alphabet(attempt, "23456789") || attempt.len() != 1 { return false }
     for n in 1u64..9 {
         if "$n" == attempt { break }

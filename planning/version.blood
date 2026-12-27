@@ -1,5 +1,19 @@
 namespace wax
 
+priv fn stable_version(version: str) -> Vec<u64> {
+    let numbers: Vec<u64> = []
+    for part in version.split(".") {
+        if !in_alphabet(part, "0123456789") || (part.len() > 1 && part.starts_with("0")) { return [] }
+        let n = std.num.parse_u64(part) catch {
+            std.Malformed { .. } => return [],
+            std.Overflow { .. } => return [],
+        }
+        if n > 9007199254740991 { return [] }
+        numbers.push(n)
+    }
+    numbers
+}
+
 @derive(std.Json)
 priv struct Commit { priv hash: str, priv message: str }
 
@@ -145,32 +159,20 @@ priv fn select_bump(commits: Vec<Commit>, preset: Preset, policy: Policy) -> Bum
     result
 }
 
-priv fn version_plan(args: Vec<str>) -> Outcome needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let notes = args[0] == "plan-notes"
-    if args.len() != (if notes { 6u64 } else { 4u64 }) || !args[3].starts_with("v") { return .Usage }
-    let preset: Preset = if args[1] == "angular" { .Angular }
-        else if args[1] == "conventionalcommits" { .Conventional } else { return .Usage }
-    let policy: Policy = if args[2] == "semver" { .Semver }
-        else if args[2] == "cli" { .Cli } else if args[2] == "app" { .App } else { return .Usage }
-    let commits = std.json.decode<Vec<Commit>>(std.sys.Stdio.read_all_bytes(16777216)?.to_str()?)?
-    let result = next_version(args[3][1..], commits, preset, policy)
-    if notes && result is .Planned { major, minor, patch } {
-        if !notes_source(args[4], args[5]) { return .Usage }
-        let version = "$major.$minor.$patch"
-        let ctx = NotesContext { tag: args[3].clone(), version: version.clone(), repo: args[4].clone(), date: args[5].clone() }
-        let body = release_notes(commits, preset, ctx)
-        std.sys.Stdio.write_out("{\"state\":\"planned\",\"version\":\"$version\",\"notes\":${std.json.encode(body)}}\n")?
-        return .Rendered
-    }
-    result
+@derive(Copy, std.Eq)
+priv enum VersionDecision {
+    Planned { major: u64, minor: u64, patch: u64 }
+    Skip
+    Invalid
+    Conflict
 }
 
-priv fn next_version(base: str, commits: Vec<Commit>, preset: Preset, policy: Policy) -> Outcome {
+priv fn next_version(base: str, commits: Vec<Commit>, preset: Preset, policy: Policy) -> VersionDecision {
     let v = stable_version(base)
-    if v.len() != 3 { return .Usage }
+    if v.len() != 3 { return .Invalid }
     let seen = Set.new<str>()
     for c in commits {
-        if c.hash.len() != 40 || !in_alphabet(c.hash, "0123456789abcdef") || !seen.insert(c.hash.clone()) { return .Usage }
+        if c.hash.len() != 40 || !in_alphabet(c.hash, "0123456789abcdef") || !seen.insert(c.hash.clone()) { return .Invalid }
         for line in c.message.lines() {
             if line.trim().starts_with("gpg:") { return .Conflict }
             if line.len() > 2 && line.starts_with("-") && line.ends_with("-") &&

@@ -236,7 +236,7 @@ A push after that read can still leave the tag on the verified commit.
 <summary>What if the job stops halfway through?</summary>
 
 Choose **Re-run failed jobs**. Keep the original artifacts. On attempts 2–9,
-Wax can publish only if [every earlier attempt](history.blood) failed and
+Wax can publish only if [every earlier attempt](publication/history.blood) failed and
 skipped the writer. Otherwise it can only confirm a completed release.
 
 If the writer failed during setup, even before a write, a retry only reads.
@@ -254,7 +254,7 @@ replace uploads. Use `resume` only in the local simulator. It can repeat a reque
 <summary><code>sign-macos</code> and <code>verify-macos</code> · Sign a standalone executable</summary>
 
 Before packaging, use a separate Linux job with a pinned [Quill](https://github.com/anchore/quill).
-Give only this step the [signing credentials](signing.blood).
+Give only this step the [signing credentials](distribution/signing.blood).
 
 ```sh
 wax sign-macos BINARY IDENTIFIER /absolute/path/to/quill

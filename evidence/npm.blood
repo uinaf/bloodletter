@@ -9,20 +9,6 @@ priv struct Npm {
     priv hash: str
 }
 
-priv fn stable_version(version: str) -> Vec<u64> {
-    let numbers: Vec<u64> = []
-    for part in version.split(".") {
-        if !in_alphabet(part, "0123456789") || (part.len() > 1 && part.starts_with("0")) { return [] }
-        let n = std.num.parse_u64(part) catch {
-            std.Malformed { .. } => return [],
-            std.Overflow { .. } => return [],
-        }
-        if n > 9007199254740991 { return [] }
-        numbers.push(n)
-    }
-    numbers
-}
-
 priv fn npm_valid(p: Npm) -> bool {
     let hex = "0123456789abcdef"
     let parts = p.repo.split("/")
