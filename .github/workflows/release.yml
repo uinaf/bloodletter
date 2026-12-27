@@ -8,12 +8,13 @@ permissions: {}
 concurrency:
   group: release-main
   cancel-in-progress: false
+  queue: max
 
 jobs:
   plan:
     permissions:
       contents: read
-    uses: uinaf/.github/.github/workflows/plan-cli.yml@ab32cf16b89d7394f203691bda2b349b0064aced # v4.10.1
+    uses: uinaf/.github/.github/workflows/plan-cli.yml@5f4268347199c4c553f02de23af21d7cebd6355d # v4.14.1
 
   build:
     needs: plan
@@ -106,16 +107,17 @@ jobs:
       actions: read
       attestations: read
       contents: write
-    uses: uinaf/.github/.github/workflows/publish-cli.yml@ab32cf16b89d7394f203691bda2b349b0064aced # v4.10.1
+    uses: uinaf/.github/.github/workflows/publish-cli.yml@5f4268347199c4c553f02de23af21d7cebd6355d # v4.14.1
     with:
       artifact-id: ${{ needs.collect.outputs.payload }}
 
   inspect:
     needs: [plan, publish]
+    if: needs.publish.outputs.state == 'complete'
     permissions:
       contents: read
       attestations: read
-    uses: uinaf/.github/.github/workflows/inspect-release.yml@ab32cf16b89d7394f203691bda2b349b0064aced # v4.10.1
+    uses: uinaf/.github/.github/workflows/inspect-release.yml@5f4268347199c4c553f02de23af21d7cebd6355d # v4.14.1
     with:
       tag: v${{ needs.plan.outputs.version }}
       checksums: SHA256SUMS

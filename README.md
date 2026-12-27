@@ -240,7 +240,7 @@ the same version stop the update.
 ## Build and test
 
 From a [source checkout](#install), run `mise run verify`. The tests use a local
-Unix socket, `/usr/bin/curl` 8.3 or newer and `/usr/bin/shasum`. They need no
+Unix socket, `zip`, `/usr/bin/curl` 8.3 or newer and `/usr/bin/shasum`. They need no
 GitHub credentials.
 
 For a read-only check against GitHub, sign in with `gh auth login` and run `mise run live`. It downloads
