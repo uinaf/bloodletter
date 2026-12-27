@@ -1,0 +1,210 @@
+namespace lab
+
+priv fn planner_response(exe: str, args: Vec<str>, base: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open("requests", .Append)?
+    defer std.sys.Fs.close(move fd)?
+    if exe == "date" || exe.ends_with("/date") {
+        std.sys.Fs.write_all(fd, "date\n")?
+        assert args == ["-u", "+%Y-%m-%d"]
+        std.sys.Stdio.write_out("2025-01-02\n")?
+        return 0
+    }
+    if exe == "shasum" || exe.ends_with("/shasum") {
+        std.sys.Fs.write_all(fd, "shasum\n")?
+        assert args == ["-a", "256", "notes.md"]
+        let cmd = std.sys.command("/usr/bin/shasum")
+        cmd.args = ["-a", "256", "notes.md"]
+        cmd.timeout_ns = 30000000000
+        cmd.stdout = .Inherit
+        cmd.stderr = .Inherit
+        let status = std.sys.Process.run_status(cmd)?.status
+        if status is .Code { code } { return code }
+        return 1
+    }
+    assert exe == "gh" || exe.ends_with("/gh")
+    if args == ["release", "verify", "v1.2.3", "-R", "example/tool"] {
+        std.sys.Fs.write_all(fd, "verify\n")?
+        return 0
+    }
+    if args.len() != 6 || args.slice(0, 5) != ["api", "--hostname", "github.com", "--method", "GET"] {
+        std.sys.Fs.write_all(fd, "unexpected\n")?
+        return 2
+    }
+    if args[5] == "repos/example/tool/releases/latest" {
+        std.sys.Fs.write_all(fd, "latest\n")?
+        std.sys.Stdio.write_out(r#"{"tag_name":"v1.2.3","immutable":true,"draft":false,"prerelease":false}"#)?
+    } else if args[5] == "repos/example/tool/commits/tags/v1.2.3" {
+        std.sys.Fs.write_all(fd, "base\n")?
+        std.sys.Stdio.write_out("{\"sha\":\"$base\"}")?
+    } else {
+        std.sys.Fs.write_all(fd, "unexpected\n")?
+        return 2
+    }
+    0
+}
+
+priv fn git_env(dir: str) -> Vec<str> {
+    ["HOME=$dir", "PATH=$dir/bin:/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+        "GIT_AUTHOR_NAME=test", "GIT_COMMITTER_NAME=test", "GIT_AUTHOR_EMAIL=test@example.org",
+        "GIT_COMMITTER_EMAIL=test@example.org", "GIT_AUTHOR_DATE=2025-01-01T00:00:00Z",
+        "GIT_COMMITTER_DATE=2025-01-01T00:00:00Z", "LC_ALL=C", "TZ=UTC"]
+}
+
+priv fn git(dir: str, move args: Vec<str>) -> str needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/git")
+    cmd.cwd = dir.clone()
+    cmd.env = .Some(git_env(dir))
+    cmd.args = move args
+    cmd.timeout_ns = 30000000000
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status != (.Code { code: 0 }) {
+        std.sys.Stdio.eprintln(out.stderr)
+        fail std.sys.io(.Invalid, cmd.args[0])
+    }
+    out.stdout.trim()
+}
+
+priv struct History {
+    priv dir: str
+    priv tree: str
+    priv base: str
+}
+
+priv fn history(dir: str) -> History needs { Host } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$dir/bin")?
+    for tool in ["gh", "date", "shasum"] { std.sys.Fs.symlink(std.sys.Process.self_path()?, "$dir/bin/$tool")? }
+    let _ = git(dir, ["init", "-q", "-b", "main"])?
+    let tree = git(dir, ["write-tree"])?
+    let base = git(dir, ["commit-tree", tree.clone(), "-m", "fix: previous release"])?
+    let _ = git(dir, ["tag", "-a", "v1.2.3", "-m", "release", base.clone()])?
+    History { dir: dir.clone(), tree, base }
+}
+
+priv fn commit(h: History, subject: str, parent: str, second: str = "") -> str needs { Host } fails { std.sys.IoError } {
+    let args: Vec<str> = ["commit-tree", h.tree.clone(), "-m", subject.clone(), "-p", parent.clone()]
+    if !second.is_empty() { args.push("-p"); args.push(second.clone()) }
+    git(h.dir, move args)?
+}
+
+priv fn row(subject: str, sha: str) -> str {
+    "* $subject ([${sha[0..7]}](https://github.com/example/tool/commit/$sha))\n"
+}
+
+priv fn header(version: str) -> str {
+    "## [$version](https://github.com/example/tool/compare/v1.2.3...v$version) (2025-01-02)\n"
+}
+
+priv enum Expect {
+    Skip
+    Planned { version: str, notes: str }
+    Reconcile { reason: str }
+}
+
+priv fn planner_command(h: History, head: str, binary: str, trace: bool = false) -> std.sys.Command needs { Host } fails { std.sys.IoError } {
+    let dir = h.dir
+    if std.sys.Fs.exists("$dir/notes.md")? { std.sys.Fs.remove("$dir/notes.md")? }
+    std.sys.write_text("$dir/output", "existing=1\n")?
+    std.sys.write_text("$dir/requests", "")?
+    let cmd = std.sys.command(binary)
+    cmd.args = ["plan", "cli", "."]
+    cmd.cwd = dir.clone()
+    cmd.timeout_ns = if trace { 120000000000 } else { 30000000000 }
+    let env = git_env(dir)
+    if trace {
+        std.sys.write_text("$dir/git.trace", "")?
+        env.push("GIT_TRACE=$dir/git.trace")
+    }
+    for item in ["PLANNER_BASE=${h.base}", "GITHUB_REPOSITORY=example/tool", "GITHUB_SHA=$head",
+        "GITHUB_RUN_ATTEMPT=1", "GITHUB_EVENT_NAME=push", "GITHUB_REF=refs/heads/main", "GITHUB_OUTPUT=$dir/output"] {
+        env.push(item.clone())
+    }
+    cmd.env = .Some(move env)
+    cmd
+}
+
+priv fn exact(field: str, expected: str, actual: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if actual == expected { return }
+    let at: u64 = 0
+    while at < expected.len() && at < actual.len() && expected.byte(at) == actual.byte(at) { at += 1 }
+    let left = if at == expected.len() { "EOF" } else { "${expected.byte(at)}" }
+    let right = if at == actual.len() { "EOF" } else { "${actual.byte(at)}" }
+    std.sys.Stdio.eprintln("$field byte $at: expected $left, got $right")
+    fail std.sys.io(.Invalid, field)
+}
+
+priv fn check_plan(dir: str, head: str, want: Expect, out: std.sys.Output) needs { Host } fails { std.sys.IoError, std.Malformed } {
+    let output = std.sys.Fs.read_text("$dir/output")?
+    let requests = std.sys.Fs.read_text("$dir/requests")?
+    if want is .Skip {
+        assert out.status == .Code { code: 0 } && out.stdout == "{\"state\":\"skip\"}\n"
+        exact("requests", "latest\nbase\n", requests)?
+        exact("output", "existing=1\n", output)?
+        assert !std.sys.Fs.exists("$dir/notes.md")?
+        return
+    }
+    if want is .Reconcile { reason } {
+        assert out.status == .Code { code: 1 } && out.stdout == "{\"state\":\"reconcile\"}\n"
+        assert out.stderr.contains(reason)
+        exact("requests", "latest\n", requests)?
+        exact("output", "existing=1\n", output)?
+        assert !std.sys.Fs.exists("$dir/notes.md")?
+        return
+    }
+    let .Planned { version, notes } = want else { fail std.Malformed { at: 0 } }
+    let expected = "{\"state\":\"planned\",\"version\":\"$version\"}\n"
+    if out.stdout != expected {
+        std.sys.Stdio.eprintln("planner $head expected $version, got ${out.stdout}${out.stderr}")
+        fail std.sys.io(.Invalid, "planner version")
+    }
+    assert out.status == .Code { code: 0 }
+    exact("requests", "latest\nbase\nverify\ndate\nshasum\n", requests)?
+    exact("notes.md", notes, std.sys.Fs.read_text("$dir/notes.md")?)?
+    let hash = digest(std.bytes.of_str(notes))
+    exact("output", "existing=1\nprevious=v1.2.3\nversion=$version\nnotes_digest=$hash\n", output)?
+}
+
+priv fn trial(h: History, head: str, want: Expect) needs { Host } fails { std.sys.IoError, std.Malformed } {
+    let cmd = planner_command(h, head, std.sys.Fs.resolve("../../wax")?)?
+    let out = std.sys.Process.run_status(cmd)?
+    std.sys.Stdio.eprintln("planner $head exit=${exit_code(out.status)}")
+    check_plan(h.dir, head, want, out)?
+    if want is .Planned { version, notes } {
+        std.sys.Stdio.eprintln("planner $version ${digest(std.bytes.of_str(notes))}")
+    }
+}
+
+priv fn planner_trials() needs { Host } fails { std.sys.IoError, std.Malformed } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let h = history(temp.path())?
+    let main = commit(h, "fix: main repair", h.base)?
+    let side = commit(h, "feat: side feature", h.base)?
+    let merge = commit(h, "fix: merge repair", main, side)?
+    let _ = git(h.dir, ["update-ref", "refs/remotes/origin/main", merge.clone()])?
+    let fixes = "\n### Bug Fixes\n\n${row("main repair", main)}"
+    let merged = "${header("1.3.0")}\n### Features\n\n${row("side feature", side)}$fixes${row("merge repair", merge)}"
+    for packed in [false, true] {
+        if packed {
+            let _ = git(h.dir, ["repack", "-ad"])?
+            let _ = git(h.dir, ["pack-refs", "--all"])?
+            let counts = git(h.dir, ["count-objects", "-v"])?.lines()
+            assert counts.contains("count: 0") && counts.contains("packs: 1")
+            let refs = std.sys.Fs.read_text("${h.dir}/.git/packed-refs")?
+            for name in ["refs/tags/v1.2.3", "refs/remotes/origin/main"] {
+                assert refs.contains(" $name\n") && !std.sys.Fs.exists("${h.dir}/.git/$name")?
+            }
+        }
+        std.sys.Stdio.eprintln("packed=$packed")
+        let reachable = git(h.dir, ["rev-list", "${h.base}..$merge"])?.lines()
+        assert reachable.len() == 3 && reachable.contains(main) && reachable.contains(side) && reachable.contains(merge)
+        assert git(h.dir, ["rev-list", "${h.base}..$main"])? == main
+        trial(h, h.base, .Skip)?
+        trial(h, main, .Planned { version: "1.2.4", notes: "${header("1.2.4")}$fixes" })?
+        trial(h, merge, .Planned { version: "1.3.0", notes: merged.clone() })?
+    }
+    let _ = git(h.dir, ["tag", "v2.0.0", merge.clone()])?
+    trial(h, merge, .Reconcile { reason: "Reconcile v2.0.0" })?
+    let _ = git(h.dir, ["tag", "-d", "v2.0.0"])?
+    std.sys.write_text("${h.dir}/.git/shallow", "$merge\n")?
+    trial(h, merge, .Reconcile { reason: "Fetch full history" })?
+}

@@ -235,76 +235,86 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
 
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     provide { std.sys.Host } {
-        let args = std.os.args()
-        let exe = (std.os.argv0_bytes() ?? std.bytes.Bytes.new()).to_str()?
-        if std.sys.Env.var("REGISTRY_CASE") is .Some(scenario) {
-            return registry_response(exe, args, scenario)?
+        run_lab() catch {
+            std.sys.IoError { kind, path } => {
+                let reason = match kind {
+                    .Other { code } => "OS error $code",
+                    .NotFound => "not found",
+                    .Denied => "denied",
+                    .Exists => "exists",
+                    .NotDir => "not a directory",
+                    .IsDir => "is a directory",
+                    .Invalid => "invalid",
+                    .NotEmpty => "not empty",
+                    .TimedOut => "timeout",
+                    .BrokenPipe => "broken pipe",
+                    .UnexpectedEof => "unexpected EOF",
+                    .WouldBlock => "would block",
+                }
+                std.sys.Stdio.eprintln("lab: $path: $reason")
+                fail std.sys.IoError { kind, path }
+            },
+            _ => ?
         }
-        if exe == "curl" || exe.ends_with("/curl") { return transport(false, move args)? }
-        if exe == "gh" || exe.ends_with("/gh") { return transport(true, move args)? }
-        let groups: Vec<str> = ["registry", "publish", "attempts", "recovery", "orders", "delivery", "boundary"]
-        if args.len() > 1 || (!args.is_empty() && !groups.contains(args[0])) {
-            std.sys.Stdio.eprintln("Expected one of: ${std.text.join(groups, ", ")}")
-            return 2
-        }
-        if args.is_empty() || args[0] == "registry" { registry_trials()? }
-        if args.is_empty() || args[0] == "publish" { publish()? }
-        if args.is_empty() || args[0] == "attempts" { attempts()? }
-        if args.is_empty() || args[0] == "recovery" { recovery()? }
-        if args.is_empty() || args[0] == "orders" { orders()? }
-        if args.is_empty() || args[0] == "delivery" {
-            delivery() catch {
-                std.sys.IoError { kind, path } => {
-                    let reason = match kind {
-                        .Other { code } => "OS error $code",
-                        .NotFound => "not found",
-                        .Denied => "denied",
-                        .Exists => "exists",
-                        .NotDir => "not a directory",
-                        .IsDir => "is a directory",
-                        .Invalid => "invalid",
-                        .NotEmpty => "not empty",
-                        .TimedOut => "timeout",
-                        .BrokenPipe => "broken pipe",
-                        .UnexpectedEof => "unexpected EOF",
-                        .WouldBlock => "would block",
-                    }
-                    std.sys.Stdio.eprintln("delivery: $path: $reason")
-                    fail std.sys.IoError { kind, path }
-                },
-                _ => ?
-            }
-        }
-        if !args.is_empty() && args[0] != "boundary" { return 0 }
-        for n in [98u64, 99u64, 100u64, 201u64, 998u64, 999u64, 1000u64] {
-            let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
-            defer std.r#test.TempDir.close(move temp)?
-            let s = setup(temp.path(), "tiny")?
-            s.existing = n
-            let allowed = n < 999
-            act(mut s, Run { mode: "deliver", owner: "123", attempt: "1" }, if allowed { "complete" } else { "reconcile" })?
-            assert s.tag_requests == (if allowed { 1 } else { 0 })
-            verify_changes(s, if allowed { 3 } else { 0 })
-            if n == 99 {
-                s.duplicate = true
-                act(mut s, Run { mode: "deliver", owner: "123", attempt: "1" }, "conflict")?
-                s.fault = "repeat matching id"
-                act(mut s, Run { mode: "deliver", owner: "123", attempt: "1" }, "reconcile")?
-                assert s.tag_requests == 1
-                verify_changes(s, 3)
-            }
-            std.sys.Stdio.eprintln("$n releases passed")
-        }
-        for fault in ["overlap", "page error"] {
-            let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
-            defer std.r#test.TempDir.close(move temp)?
-            let s = setup(temp.path(), "tiny")?
-            s.existing = 101
-            s.fault = fault.clone()
-            act(mut s, Run { mode: "deliver", owner: "123", attempt: "1" },
-                if fault == "overlap" { "reconcile" } else { "unresolved" })?
-            assert s.tag_requests == 0 && s.requests.is_empty()
-        }
-        0
     }
+}
+
+priv fn run_lab() -> u8 needs { Host, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let args = std.os.args()
+    let exe = (std.os.argv0_bytes() ?? std.bytes.Bytes.new()).to_str()?
+    if std.sys.Env.var("PLANNER_BASE") is .Some(base) {
+        for tool in ["gh", "date", "shasum"] {
+            if exe == tool || exe.ends_with("/$tool") { return planner_response(exe, args, base)? }
+        }
+    }
+    if std.sys.Env.var("REGISTRY_CASE") is .Some(scenario) {
+        return registry_response(exe, args, scenario)?
+    }
+    if exe == "curl" || exe.ends_with("/curl") { return transport(false, move args)? }
+    if exe == "gh" || exe.ends_with("/gh") { return transport(true, move args)? }
+    if args == ["measure"] { return measure_planner()? }
+    let groups: Vec<str> = ["planner", "registry", "publish", "attempts", "recovery", "orders", "delivery", "boundary"]
+    if args.len() > 1 || (!args.is_empty() && !groups.contains(args[0])) {
+        std.sys.Stdio.eprintln("Expected one of: ${std.text.join(groups, ", ")}")
+        return 2
+    }
+    std.sys.Stdio.eprintln("Wax ${digest(std.sys.Fs.read("../../wax")?)}")
+    if args.is_empty() || args[0] == "planner" { planner_trials()? }
+    if args.is_empty() || args[0] == "registry" { registry_trials()? }
+    if args.is_empty() || args[0] == "publish" { publish()? }
+    if args.is_empty() || args[0] == "attempts" { attempts()? }
+    if args.is_empty() || args[0] == "recovery" { recovery()? }
+    if args.is_empty() || args[0] == "orders" { orders()? }
+    if args.is_empty() || args[0] == "delivery" { delivery()? }
+    if !args.is_empty() && args[0] != "boundary" { return 0 }
+    for n in [98u64, 99u64, 100u64, 201u64, 998u64, 999u64, 1000u64] {
+        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let s = setup(temp.path(), "tiny")?
+        s.existing = n
+        let allowed = n < 999
+        act(mut s, Run { mode: "deliver", owner: "123", attempt: "1" }, if allowed { "complete" } else { "reconcile" })?
+        assert s.tag_requests == (if allowed { 1 } else { 0 })
+        verify_changes(s, if allowed { 3 } else { 0 })
+        if n == 99 {
+            s.duplicate = true
+            act(mut s, Run { mode: "deliver", owner: "123", attempt: "1" }, "conflict")?
+            s.fault = "repeat matching id"
+            act(mut s, Run { mode: "deliver", owner: "123", attempt: "1" }, "reconcile")?
+            assert s.tag_requests == 1
+            verify_changes(s, 3)
+        }
+        std.sys.Stdio.eprintln("$n releases passed")
+    }
+    for fault in ["overlap", "page error"] {
+        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let s = setup(temp.path(), "tiny")?
+        s.existing = 101
+        s.fault = fault.clone()
+        act(mut s, Run { mode: "deliver", owner: "123", attempt: "1" },
+            if fault == "overlap" { "reconcile" } else { "unresolved" })?
+        assert s.tag_requests == 0 && s.requests.is_empty()
+    }
+    0
 }
