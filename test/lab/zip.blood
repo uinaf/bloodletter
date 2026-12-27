@@ -14,7 +14,28 @@ priv struct ZipTrace {
     priv reconstructed: bool = false
     priv archive_error: str = ""
     priv child_exit: str = ""
+    priv child_state: str = ""
+    priv diagnostics: Vec<str> = []
     priv order: Vec<str> = []
+}
+
+priv fn known_state(state: str) -> str {
+    for label in ["planned", "skip", "complete", "superseded", "eligible", "reserved", "inspect",
+        "wait", "reconcile", "conflict", "unresolved", "usage"] {
+        if state == label { return label.clone() }
+    }
+    "unknown"
+}
+
+priv fn diagnostics(stderr: str) -> Vec<str> {
+    let labels: Vec<str> = []
+    for label in ["output failed", "GITHUB_OUTPUT write failed", "malformed text", "invalid JSON data",
+        "not found", "denied", "timeout", "broken pipe", "unexpected EOF", "Empty reply", "reset by peer",
+        "503", "curl:", "Never move the tag", "Re-run failed jobs", "wax --help"] {
+        if stderr.contains(label) { labels.push(label.clone()) }
+    }
+    if labels.is_empty() && !stderr.is_empty() { labels.push("unrecognized stderr") }
+    labels
 }
 
 priv fn trial_dir(name: str, trial: ZipTrace, prefix: str = "bl-") -> std.r#test.TempDir needs { Host } fails { std.sys.IoError } {
@@ -79,6 +100,10 @@ priv fn route(method: str, path: str) -> str {
 }
 
 test "ZIP trace records only known operations and synthetic asset labels" {
+    assert known_state("conflict") == "conflict"
+    assert known_state("private") == "unknown"
+    assert diagnostics("private/path: not found\nprivate URL") == ["not found"]
+    assert diagnostics("private") == ["unrecognized stderr"]
     assert route("POST", "/releases/7/assets?name=sample.zip") == "POST sample.zip"
     assert route("POST", "/releases/7/assets?name=private") == "POST unknown upload"
     assert route("GET", "/repos/private/releases?token=private") == "GET releases"

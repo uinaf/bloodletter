@@ -217,6 +217,8 @@ priv struct ResultState { priv state: str }
 priv fn act(mut s: Lab, run: Run, want: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     s.trace.operation = "listen"
     s.trace.child_exit = ""
+    s.trace.child_state = ""
+    s.trace.diagnostics = []
     if !s.trace.group.is_empty() { s.trace.order.push("${run.mode} attempt=${run.attempt} expected=$want") }
     socket_trial(mut s, run, want) catch {
         std.sys.IoError { kind, path } => {
@@ -255,13 +257,17 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
     s.trace.operation = "close child"
     let out = std.sys.IoChild.close(move child)?
     s.trace.child_exit = exit_code(out.status)
+    if !s.trace.group.is_empty() { s.trace.diagnostics = diagnostics(out.stderr) }
     s.trace.operation = "verify ${run.mode} exit=${exit_code(out.status)} expected=$want"
     if want == "killed" {
         check(s, out.status == .Signal { number: 9 }, "expected SIGKILL")
         return
     }
     if out.stdout.is_empty() && s.trace.group.is_empty() { std.sys.Stdio.eprintln(out.stderr) }
+    s.trace.operation = if out.stdout.is_empty() { "empty child stdout" } else { "decode ${run.mode} state" }
     let got = std.json.decode<ResultState>(out.stdout)?.state
+    s.trace.child_state = known_state(got)
+    s.trace.operation = "verify ${run.mode} state"
     if got != want && s.trace.group.is_empty() { std.sys.Stdio.eprintln("${run.mode} ${s.fault} ${s.boundary}: $got expected $want ${out.stderr}") }
     check(s, got == want, "unexpected child state, expected $want")
     if run.mode == "publish" {

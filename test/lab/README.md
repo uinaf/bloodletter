@@ -64,6 +64,8 @@ ZIP metadata can vary between runs. The lab generates a new archive each time.
 Use `group` (`publication` runs under `publish`),
 `scenario` and `boundary` to locate the trial. `order` lists child attempts
 and socket operations without headers, bodies or raw URLs.
+`child_state` records recognized Wax states. `diagnostics` lists known
+stderr messages without copying arbitrary child output.
 
 Use one disposable edit at a time. Require a nonzero exit with the indicated
 evidence, then undo the edit and repeat the same command:
