@@ -17,7 +17,7 @@ test "GHCR checks all requested tags on the same digest across pages" {
     assert image_state("[[]]", hash, tags)? == .Wait
 }
 
-priv layer Registry: std.sys.Process needs { std.sys.Process } {
+priv layer Registry(fault: str): std.sys.Process needs { std.sys.Process } {
     let delays: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     fn run_status(cmd: std.sys.Command) -> std.sys.Output {
         let count = delays.load(.Relaxed)
@@ -29,6 +29,9 @@ priv layer Registry: std.sys.Process needs { std.sys.Process } {
             assert cmd.program == "gh"
             assert cmd.args == ["api", "--hostname", "github.com", "--method", "GET", "--paginate", "--slurp",
                 "orgs/example/packages/container/tool/versions?per_page=100"]
+            if !fault.is_empty() && (count == 0 || fault == "502") {
+                return std.sys.Output { status: .Code { code: 1 }, stdout: "partial", stderr: "gh: error (HTTP $fault)\n" }
+            }
             let item = image_record("sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "\"1.2.3\"")
             if count == 0 { "[[]]" } else { "[[$item]]" }
         }
@@ -45,11 +48,22 @@ test "GHCR rejects invalid input before reading and bounds visibility retries" {
         }
         assert inspect_ghcr("example/tool", "latest", ["1.2.3"])? == .Usage
         assert inspect_ghcr("example/tool", hash, [""])? == .Usage
-        provide { Registry } {
-            assert inspect_ghcr("example/tool", hash, ["1.2.3"])? == .Complete
+        for fault in ["", "503"] {
+            provide { Registry(fault) } {
+                assert inspect_ghcr("example/tool", hash, ["1.2.3"])? == .Complete
+            }
         }
-        provide { Registry } {
+        provide { Registry("") } {
             assert inspect_ghcr("example/tool", hash, ["other"])? == .Reconcile
+        }
+        for fault in ["403", "502"] {
+            provide { Registry(fault) } {
+                let failed = try { let _ = inspect_ghcr("example/tool", hash, ["1.2.3"])?; false } catch {
+                    std.sys.Nonzero { output } => output.stderr.contains("(HTTP $fault)"),
+                    _ => ?,
+                }
+                assert failed
+            }
         }
     }
 }

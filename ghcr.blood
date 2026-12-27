@@ -37,7 +37,15 @@ priv fn inspect_ghcr(image: str, digest: str, tags: Vec<str>) -> Outcome needs {
     let path = "orgs/${parts[0]}/packages/container/${parts[1]}/versions?per_page=100"
     for delay in ["0", "2", "4", "8", "16"] {
         if delay != "0" { let _ = command("sleep", [delay.clone()], 20)? }
-        let text = command("gh", ["api", "--hostname", "github.com", "--method", "GET", "--paginate", "--slurp", path.clone()], 60)?
+        let text = command("gh", ["api", "--hostname", "github.com", "--method", "GET", "--paginate", "--slurp", path.clone()], 60) catch {
+            std.sys.Nonzero { output } => {
+                let message = output.stderr.trim()
+                if delay != "16" && (message.ends_with("(HTTP 502)") || message.ends_with("(HTTP 503)") ||
+                    message.ends_with("(HTTP 504)")) { continue }
+                fail std.sys.Nonzero { output }
+            },
+            _ => ?,
+        }
         let state = image_state(text, digest, tags)?
         if state != .Wait { return state }
     }
