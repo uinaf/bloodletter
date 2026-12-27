@@ -46,7 +46,7 @@ dir = "test/live"
 run = ["blood check", "blood lint"]
 
 [tasks.first]
-description = "Check the fixed npm canary release record"
+description = "Check the fixed CLI canary release record"
 dir = "test/first"
 run = ["blood check", "blood lint", "blood test --release", "blood build --release -o .blood/first"]
 
