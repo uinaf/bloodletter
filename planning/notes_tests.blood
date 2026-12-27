@@ -1,5 +1,15 @@
 namespace wax
 
+test "indent migration examples to distinguish them from trailers" {
+    for preset in [Preset.Angular, Preset.Conventional] {
+        let message = "fix: restore\n\nBREAKING CHANGE: config key renamed\n"
+        let example = "Example: see the migration guide\nmore migration steps"
+        assert breaking_text("$message$example", preset, "fix", "restore") == ["config key renamed"]
+        assert breaking_text("$message  $example", preset, "fix", "restore") ==
+            ["config key renamed\n    Example: see the migration guide\n  more migration steps"]
+    }
+}
+
 test "leave code and existing Markdown links intact beside ordinary references" {
     let text = "see https://example.org/a#1 and `#2` and [#3](https://test.com/#4) then #5"
     assert link_issues(text, "repo") == "see https://example.org/a#1 and `#2` and [#3](https://test.com/#4) then [#5](repo/issues/5)"

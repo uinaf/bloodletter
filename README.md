@@ -158,6 +158,11 @@ On `planned`, use `previous` and `version` from the step outputs and save
 On `reconcile`, inspect the original run and tags. A full rerun of a tagged
 commit cannot recreate the original artifacts.
 
+Put `BREAKING CHANGE:` before any Git metadata. A line like `- see docs -`
+starts a metadata block in the shared parser. Indent examples such as
+`  Example: rename oldKey to newKey` inside a breaking note. An unindented
+`Example:` starts a trailer and ends the note.
+
 </details>
 
 <details>

@@ -183,17 +183,22 @@ priv enum VersionDecision {
     Conflict
 }
 
+priv fn ambiguous_message(message: str) -> bool {
+    for line in message.lines() {
+        if line.trim().starts_with("gpg:") { return true }
+        if line.len() > 2 && line.starts_with("-") && line.ends_with("-") &&
+            in_alphabet(line[1..line.len() - 1], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") { return true }
+    }
+    false
+}
+
 priv fn next_version(base: str, commits: Vec<Commit>, preset: Preset, policy: Policy) -> VersionDecision {
     let v = stable_version(base)
     if v.len() != 3 { return .Invalid }
     let seen = Set.new<str>()
     for c in commits {
         if c.hash.len() != 40 || !in_alphabet(c.hash, "0123456789abcdef") || !seen.insert(c.hash.clone()) { return .Invalid }
-        for line in c.message.lines() {
-            if line.trim().starts_with("gpg:") { return .Conflict }
-            if line.len() > 2 && line.starts_with("-") && line.ends_with("-") &&
-                in_alphabet(line[1..line.len() - 1], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") { return .Conflict }
-        }
+        if ambiguous_message(c.message) { return .Conflict }
     }
     let bump = select_bump(commits, preset, policy)
     if bump == .None { return .Skip }

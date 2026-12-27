@@ -4,6 +4,9 @@ test "Git log filtering preserves release skips and ignores signature and metada
     assert git_message("gpg: signed\nfix: restore\n\ngpg: details") == "fix: restore"
     assert git_message("fix: restore\n\n-tag-\nBREAKING CHANGE: metadata") == "fix: restore"
     assert excluded(git_message("fix: restore\n\n-tag-\n[release skip]"))
+    let message = "fix: restore\n\n- see docs -\nBREAKING CHANGE: remove old API"
+    assert !ambiguous_message(message)
+    assert git_message(message) == "fix: restore"
 }
 
 priv layer PlanningHistory(move fault: str): std.sys.Process needs { std.sys.Process } {
