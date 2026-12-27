@@ -27,11 +27,17 @@ priv fn known_state(state: str) -> str {
     "unknown"
 }
 
-priv fn diagnostics(stderr: str) -> Vec<str> {
+priv fn diagnostics(stderr: str, draft: u64 = 0) -> Vec<str> {
     let labels: Vec<str> = []
+    if stderr.contains("Draft creation response ID: $draft\n") {
+        labels.push("Draft creation response ID: $draft")
+    } else if stderr.contains("Draft creation response ID:") {
+        labels.push("unexpected draft ID")
+    }
     for label in ["output failed", "GITHUB_OUTPUT write failed", "malformed text", "invalid JSON data",
         "not found", "denied", "timeout", "broken pipe", "unexpected EOF", "Empty reply", "reset by peer",
-        "503", "curl:", "Never move the tag", "Re-run failed jobs", "wax --help"] {
+        "503", "curl:", "Never move the tag", "Restore missing inputs from the original artifacts",
+        "Re-run failed jobs", "wax --help"] {
         if stderr.contains(label) { labels.push(label.clone()) }
     }
     if labels.is_empty() && !stderr.is_empty() { labels.push("unrecognized stderr") }
@@ -104,6 +110,8 @@ test "ZIP trace records only known operations and synthetic asset labels" {
     assert known_state("private") == "unknown"
     assert diagnostics("private/path: not found\nprivate URL") == ["not found"]
     assert diagnostics("private") == ["unrecognized stderr"]
+    assert diagnostics("Draft creation response ID: 7\n", 7) == ["Draft creation response ID: 7"]
+    assert diagnostics("Draft creation response ID: private\n", 7) == ["unexpected draft ID"]
     assert route("POST", "/releases/7/assets?name=sample.zip") == "POST sample.zip"
     assert route("POST", "/releases/7/assets?name=private") == "POST unknown upload"
     assert route("GET", "/repos/private/releases?token=private") == "GET releases"

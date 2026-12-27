@@ -257,7 +257,8 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
     s.trace.operation = "close child"
     let out = std.sys.IoChild.close(move child)?
     s.trace.child_exit = exit_code(out.status)
-    if !s.trace.group.is_empty() { s.trace.diagnostics = diagnostics(out.stderr) }
+    let id = if s.fault == "changed draft" { 7 } else { s.release.id }
+    if !s.trace.group.is_empty() { s.trace.diagnostics = diagnostics(out.stderr, id) }
     s.trace.operation = "verify ${run.mode} exit=${exit_code(out.status)} expected=$want"
     if want == "killed" {
         check(s, out.status == .Signal { number: 9 }, "expected SIGKILL")
@@ -281,7 +282,6 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
         }
         if got == "conflict" { check(s, out.stderr.contains("Never move the tag"), "missing tag warning") }
         let created = before == 0 && !s.changes.is_empty() && !(s.fault == "loss" && s.boundary == 1)
-        let id = if s.fault == "changed draft" { 7 } else { s.release.id }
         if created { check(s, out.stderr.contains("Draft creation response ID: $id\n"), "missing draft ID $id") }
         else { check(s, !out.stderr.contains("Draft creation response ID:"), "unexpected draft ID") }
     }
