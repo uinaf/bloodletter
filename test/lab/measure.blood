@@ -1,0 +1,250 @@
+namespace lab
+
+priv bundle Meter = { Host, std.sys.Clock }
+
+priv fn median(values: Vec<i64>) -> i64 {
+    (values[14] + values[15]) / 2
+}
+
+priv fn lower_bound(deltas: Vec<i64>) -> i64 {
+    let seed: u64 = 31
+    let estimates: Vec<i64> = []
+    for _ in 0..4000 {
+        let sample: Vec<i64> = []
+        for _ in 0..30 {
+            seed = (seed * 48271) % 2147483647
+            sample.push(deltas[seed % 30])
+        }
+        sample.sort()
+        estimates.push(median(sample))
+    }
+    estimates.sort()
+    estimates[99]
+}
+
+priv struct Work {
+    priv history: History
+    priv head: str
+    priv want: Expect
+    priv name: str
+}
+
+priv fn workload(dir: str, count: u64, planned: bool, name: str) -> Work needs { Host } fails { std.sys.IoError } {
+    let h = history(dir)?
+    let head = h.base.clone()
+    for i in 1..count {
+        head = commit(h, "docs: example $i", head)?
+    }
+    head = commit(h, if planned { "feat: final feature" } else { "docs: final example" }, head)?
+    let _ = git(dir, ["update-ref", "refs/remotes/origin/main", head.clone()])?
+    let want = if planned {
+        Expect.Planned { version: "1.3.0", notes: "${header("1.3.0")}\n### Features\n\n${row("final feature", head)}" }
+    } else { Expect.Skip }
+    std.sys.Stdio.write_out("fixture $name $head ${digest(std.bytes.of_str("${h.base}:$head"))}\n")?
+    Work { history: h, head, want, name: name.clone() }
+}
+
+@derive(Copy)
+priv struct Sample {
+    priv wall: i64
+    priv cpu: i64
+    priv rss: i64
+    priv calls: u64
+}
+
+priv fn exit_code(status: std.sys.Exit) -> str {
+    match status { .Code { code } => "$code", .Signal { number } => "signal-$number", .Unknown => "unknown" }
+}
+
+priv fn launches(dir: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let calls: u64 = 0
+    for line in std.sys.Fs.read_text("$dir/git.trace")?.lines() {
+        if line.contains("built-in: git ") { calls += 1 }
+    }
+    let gh: u64 = 0
+    let date: u64 = 0
+    let sums: u64 = 0
+    for tool in std.sys.Fs.read_text("$dir/requests")?.lines() {
+        if tool == "date" { date += 1 }
+        else if tool == "shasum" { sums += 1 }
+        else { gh += 1 }
+    }
+    std.sys.Stdio.write_out("git=$calls gh=$gh date=$date shasum=$sums ")?
+    calls
+}
+
+priv struct Reading { priv out: std.sys.Output, priv wall: i64, priv calls: u64 }
+
+priv fn timed(cmd: std.sys.Command, label: str) -> Reading needs { Meter } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Stdio.write_out("$label ")?
+    let start = std.sys.Clock.now()
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.write_out("exit=unavailable wall_ns=${std.sys.Clock.now() - start} ")?
+            let _ = launches(cmd.cwd) catch {
+                _ => { std.sys.Stdio.write_out("counts=unavailable ")?; 0u64 },
+            }
+            std.sys.Stdio.write_out("cpu_cs=unavailable rss_bytes=unavailable\n")?
+            fail std.sys.IoError { kind, path }
+        },
+    }
+    let wall = (std.sys.Clock.now() - start).to_i64()
+    std.sys.Stdio.write_out("exit=${exit_code(out.status)} wall_ns=$wall ")?
+    let calls = launches(cmd.cwd)?
+    if !out.stderr.is_empty() { std.sys.Stdio.eprintln(out.stderr) }
+    Reading { out, wall, calls }
+}
+
+priv fn client_startup(w: Work) needs { Meter } fails { std.sys.IoError, std.Malformed } {
+    let times: Vec<i64> = []
+    for i in 0..31 {
+        let cmd = planner_command(w.history, w.head, "${w.history.dir}/bin/gh", true)?
+        cmd.args = ["release", "verify", "v1.2.3", "-R", "example/tool"]
+        let reading = timed(cmd, "client $i")?
+        std.sys.Stdio.write_out("\n")?
+        assert reading.out.status == .Code { code: 0 }
+        exact("client", "verify\n", std.sys.Fs.read_text("${w.history.dir}/requests")?)?
+        if i > 0 { times.push(reading.wall) }
+    }
+    distribution("client wall_ns", move times)?
+}
+
+priv fn sample(w: Work, binary: str, label: str) -> Sample needs { Meter } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let dir = w.history.dir
+    let cmd = planner_command(w.history, w.head, "/usr/bin/time", true)?
+    cmd.args = ["-l", "-o", "usage", binary.clone(), "plan", "cli", "."]
+    std.sys.write_text("$dir/usage", "")?
+    let reading = timed(cmd, label)?
+    let usage = std.sys.Fs.read_text("$dir/usage")?.lines()
+    if usage.len() < 2 || !usage[1].contains("maximum resident set size") {
+        std.sys.Stdio.write_out("cpu_cs=unavailable rss_bytes=unavailable\n")?
+        fail std.sys.io(.Invalid, "$dir/usage")
+    }
+    let cpu = std.num.parse_i64(usage[0].split("real")[1].split("user")[0].trim().replace(".", ""))?
+        + std.num.parse_i64(usage[0].split("user")[1].split("sys")[0].trim().replace(".", ""))?
+    let rss = std.num.parse_i64(usage[1].trim().split(" ")[0])?
+    std.sys.Stdio.write_out("cpu_cs=$cpu rss_bytes=$rss\n")?
+    check_plan(dir, w.head, w.want, reading.out)?
+    Sample { wall: reading.wall, cpu, rss, calls: reading.calls }
+}
+
+priv fn distribution(label: str, move values: Vec<i64>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    values.sort()
+    std.sys.Stdio.write_out("$label ${values[7]} ${median(values)} ${values[22]}\n")?
+}
+
+priv fn summarize(label: str, samples: Vec<Sample>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let wall: Vec<i64> = []
+    let cpu: Vec<i64> = []
+    let rss: Vec<i64> = []
+    for s in samples {
+        wall.push(s.wall)
+        cpu.push(s.cpu)
+        rss.push(s.rss)
+    }
+    distribution("$label wall_ns", move wall)?
+    distribution("$label cpu_cs", move cpu)?
+    distribution("$label rss_bytes", move rss)?
+}
+
+@derive(Copy)
+priv struct Batch { priv delta: i64, priv lower: i64, priv extra: bool }
+
+priv fn count_changed(calls: u64) -> bool { calls != 6 }
+
+priv fn noisy(delta: i64) -> bool { delta >= 10000000 || delta <= -10000000 }
+
+priv fn slowdown(lower: i64, noise: i64) -> bool { lower > 10000000 && lower > noise }
+
+priv fn batch(w: Work, label: str, base: str, other: str) -> Batch needs { Meter } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let a: Vec<Sample> = []
+    let b: Vec<Sample> = []
+    let deltas: Vec<i64> = []
+    let extra = false
+    for i in 0..30 {
+        if i % 2 == 0 { a.push(sample(w, base, "$label $i A")?) }
+        b.push(sample(w, other, "$label $i B")?)
+        if i % 2 == 1 { a.push(sample(w, base, "$label $i A")?) }
+        assert !count_changed(a[i].calls)
+        if count_changed(b[i].calls) { extra = true }
+        deltas.push(b[i].wall - a[i].wall)
+    }
+    summarize("$label A", a)?
+    summarize("$label B", b)?
+    deltas.sort()
+    let delta = median(deltas)
+    let lower = lower_bound(deltas)
+    std.sys.Stdio.write_out("$label delta_ns=$delta lower_ns=$lower extra_git=$extra\n")?
+    Batch { delta, lower, extra }
+}
+
+priv fn measure_planner() -> u8 needs { Meter } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let base = std.sys.Env.var("WAX_BASELINE") ?? ""
+    let other = std.sys.Env.var("WAX_CANDIDATE") ?? ""
+    if !base.starts_with("/") || !other.starts_with("/") {
+        std.sys.Stdio.eprintln("Set WAX_BASELINE and WAX_CANDIDATE to absolute executable paths")
+        return 2
+    }
+    if std.sys.Fs.resolve(base)? == std.sys.Fs.resolve(other)? {
+        std.sys.Stdio.eprintln("WAX_BASELINE and WAX_CANDIDATE must resolve to different files")
+        return 2
+    }
+    std.sys.Stdio.write_out("baseline ${digest(std.sys.Fs.read(base)?)}\n")?
+    std.sys.Stdio.write_out("candidate ${digest(std.sys.Fs.read(other)?)}\n")?
+    let failed = false
+    let only = std.sys.Env.var("WAX_WORKLOAD") ?? ""
+    let measured = false
+    for count in [10u64, 100, 1000] {
+        for planned in [false, true] {
+            let name = if planned { "planned-$count" } else { "skip-$count" }
+            if !only.is_empty() && only != name { continue }
+            measured = true
+            let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+            defer std.r#test.TempDir.close(move temp)?
+            let w = workload(temp.path(), count, planned, name)?
+            let first = sample(w, base, "first A")?
+            let second = sample(w, other, "first B")?
+            assert !count_changed(first.calls)
+            if count_changed(second.calls) { failed = true }
+            client_startup(w)?
+            let noise: i64 = 0
+            for label in ["noise1", "noise2"] {
+                let control = batch(w, label, base, base)?
+                assert !control.extra
+                noise = std.num.max(noise, std.num.max(control.delta, -control.delta))
+            }
+            if noisy(noise) {
+                std.sys.Stdio.write_out("noisy: comparison withheld\n")?
+                failed = true
+                continue
+            }
+            let result = batch(w, "candidate", base, other)?
+            if slowdown(result.lower, noise) {
+                std.sys.Stdio.write_out("slowdown ${w.name}\n")?
+                failed = true
+            }
+            if result.extra { failed = true }
+        }
+    }
+    if !measured {
+        std.sys.Stdio.eprintln("Expected WAX_WORKLOAD=skip-N or planned-N for N = 10, 100 or 1000")
+        return 2
+    }
+    if failed { 1 } else { 0 }
+}
+
+test "noise at 10 ms withholds comparison and slowdown must strictly exceed both thresholds" {
+    assert !noisy(9999999) && !noisy(-9999999)
+    assert noisy(10000000) && noisy(-10000000)
+    assert !slowdown(10000000, 0) && !slowdown(11000000, 11000000)
+    assert slowdown(10000001, 9999999)
+    assert !count_changed(6) && count_changed(5) && count_changed(7)
+}
+
+test "paired bootstrap preserves a constant shift and ignores a single spike" {
+    let values = Vec.filled<i64>(30, 11000000)
+    assert lower_bound(values) == 11000000
+    values = Vec.filled<i64>(30, 0)
+    values[0] = 1000000000
+    assert lower_bound(values) == 0
+}

@@ -352,5 +352,9 @@ From a [source checkout](#install), run `mise run verify`. The tests use a local
 Unix socket, `zip`, `/usr/bin/curl` 8.3 or newer and `/usr/bin/shasum`. They need no
 GitHub credentials.
 
+Run `mise run planner` to check [generated histories](test/lab/planner.blood)
+with local Git, a fixed date and simulated GitHub reads. See the
+[lab guide](test/lab/README.md) for timings and negative controls.
+
 For a read-only check against GitHub, sign in with `gh auth login` and run `mise run live`. It downloads
 [historical releases](test/live/live.blood) into `test/inputs/` without running them.
