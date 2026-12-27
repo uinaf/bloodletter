@@ -1,0 +1,71 @@
+namespace wax
+
+priv layer PlanningHistory(move fault: str): std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output {
+        let base = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let head = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        let text = if cmd.args.contains("repos/org/tool/releases/latest") {
+            let immutable = fault != "mutable"
+            "{\"tag_name\":\"v1.0.0\",\"immutable\":$immutable,\"draft\":false,\"prerelease\":false}"
+        } else if cmd.args.contains("repos/org/tool/commits/tags/v1.0.0") {
+            let sha = if fault == "mismatch" { head.clone() } else { base.clone() }
+            "{\"sha\":\"$sha\"}"
+        } else if cmd.args.contains("--is-shallow-repository") {
+            if fault == "shallow" { "true" } else { "false" }
+        } else if cmd.args.contains("--list") {
+            if fault == "reserved" { "v1.0.0\nv1.0.1" } else { "v1.0.0" }
+        } else if cmd.args.contains("--is-ancestor") { "" }
+        else if cmd.args[0] == "rev-parse" { base.clone() }
+        else if cmd.args[0] == "merge-base" {
+            if fault == "tagged" { head.clone() } else if fault == "diverged" { "other" } else { base.clone() }
+        } else if cmd.args.contains("--points-at") { "v0.9.0" }
+        else {
+            assert cmd.args[0] == "log" && cmd.args.contains("$base..$head")
+            if fault == "truncated" { "$head\0fix: partial" } else { "$head\0fix: change\n\0" }
+        }
+        std.sys.Output { status: .Code { code: 0 }, stdout: move text, stderr: "" }
+    }
+    ..
+}
+
+test "planning requires a complete range rooted at the immutable release" {
+    let c = Candidate { repo: "org/tool", sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", attempt: "1", cli: true }
+    for fault in ["mutable", "shallow", "mismatch", "diverged", "reserved", "truncated", "normal", "tagged"] {
+        provide { std.sys.Process.Test, PlanningHistory(fault.clone()) } {
+            let decision = release_history(c, "project")?
+            if fault == "normal" {
+                let .Ready { tag, commits } = decision else { assert false; return }
+                assert tag == "v1.0.0" && commits.len() == 1 && commits[0].message == "fix: change"
+            } else if fault == "tagged" {
+                assert decision is .Skip
+                c.attempt = "2"
+                assert release_history(c, "project")? is .Blocked { .. }
+            } else { assert decision is .Blocked { .. } }
+        }
+    }
+}
+
+test "only newer stable tags and malformed numeric tags block the predecessor" {
+    let base = stable_version("1.10.0")
+    for tag in ["v1.9.9", "v1.10.0", "v2.0.0-alpha", "version", "v4", "2.0.0"] {
+        assert !blocks_release(tag, base)
+    }
+    for tag in ["v1.10.1", "v1.11.0", "v2.0.0", "v01.1.0", "v9007199254740992.0.0"] {
+        assert blocks_release(tag, base)
+    }
+}
+
+test "planning exceptions belong to the repository and distribution channel" {
+    let c = Candidate { repo: "uinaf/slopwake", sha: "", attempt: "1", cli: true }
+    assert release_policy(c) is .App
+    c.cli = false
+    assert release_policy(c) is .Semver
+    for repo in ["uinaf/design", "uinaf/agent-plugin-stuff", "uinaf/workspace-kit"] {
+        c.repo = repo.clone()
+        c.cli = false
+        assert release_preset(c) is .Angular
+        c.cli = true
+        assert release_preset(c) is .Conventional
+        assert release_policy(c) is .Cli
+    }
+}

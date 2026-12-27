@@ -145,6 +145,22 @@ pinning by digest. This command doesn't run the image or check the deployment.
 ## Publish from GitHub Actions
 
 <details>
+<summary><code>plan</code> · Select a release from a full checkout</summary>
+
+Run `wax plan cli project` or `wax plan npm project` in a dedicated step on
+a push to `main`. Check out the caller at `project` with full history and tags.
+Give `gh` read access to the repository. Wax reads the Actions repository,
+SHA, event, ref and attempt. It checks the latest immutable release, its tag,
+and ancestry against `origin/main`.
+
+On `planned`, use `previous` and `version` from the step outputs and save
+`notes.md` from the working directory. On `skip`, leave downstream jobs idle.
+On `reconcile`, inspect the original run and tags. A full rerun of a tagged
+commit cannot recreate the original artifacts.
+
+</details>
+
+<details>
 <summary><code>plan-version</code> · Preview a version offline</summary>
 
 ```sh
@@ -162,7 +178,7 @@ bumps plus patches on refactors.
 
 Use this preview for comparisons only. It trusts the supplied history and tag.
 It returns `conflict` for GPG log output and metadata blocks such as `-tag-`.
-The shared workflow still checks Git history and selects the release.
+Use `plan` to check Git history before selecting a release.
 
 To compare Markdown, use `wax plan-notes conventionalcommits semver v1.2.3 org/project 2026-12-27`
 with the same input. The result includes `notes` when a version is planned.
