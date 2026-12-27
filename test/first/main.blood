@@ -95,7 +95,7 @@ priv fn original() -> bool needs { std.sys.Process } fails { std.sys.IoError, st
         dist.field("integrity")?.as_str()? != "sha512-RFliS0kDiQyl9gkXgQCrejE/GfT/BWJnn7L4NqshUUaLLWUeZ55lKq8KHu/Ph2/uj0BiPCHzn7xL3nuKbPH9Yg==" { return false }
     let _ = command("curl", ["-qfsS", tarball.clone(), "-o", "public.tgz"])?
     for name in ["public.tgz", "original/uinaf-wax-canary-npm-0.1.0.tgz"] {
-        if command("sha512sum", [name.clone()])? != "${hash()}  $name" { return false }
+        if command("shasum", ["-a", "512", name.clone()])? != "${hash()}  $name" { return false }
     }
     true
 }
@@ -106,9 +106,13 @@ priv fn check(phase: Phase, id: u64) -> bool needs { std.sys.Process, std.sys.En
     let project = std.json.decode<Repository>(get("")?)?
     if project.id != 1514157223 || project.full_name != repo() || project.owner.id != 261665463 || project.visibility != "public" ||
         project.default_branch != "main" || project.fork || !signed(head)? || !signed(source())? { return false }
-    if command("git", ["-C", "project", "rev-parse", "--is-shallow-repository"])?.trim() != "false" ||
+    if command("git", ["-C", "project", "rev-parse", "--is-shallow-repository"])? != "false" ||
+        command("git", ["-C", "project", "rev-parse", "HEAD"])? != head ||
         command("git", ["-C", "project", "rev-list", "--parents", "-1", head.clone()])? != "$head ${source()}" ||
-        command("git", ["-C", "project", "tag", "--list"])? != "" || !original()? { return false }
+        !original()? { return false }
+    let local = command("git", ["-C", "project", "tag", "--list"])?
+    if !local.is_empty() && (phase != .Publish || local != "v0.1.0" ||
+        command("git", ["-C", "project", "rev-parse", "refs/tags/v0.1.0"])? != source()) { return false }
     let tags = std.json.decode<Vec<Vec<Tag>>>(get("tags?per_page=100", true)?)?
     let releases = std.json.decode<Vec<Vec<Release>>>(get("releases?per_page=100", true)?)?
     if !inventory(phase, tags, releases, id) { return false }

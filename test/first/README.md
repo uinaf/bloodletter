@@ -6,6 +6,8 @@ Before merging the [canary workflow](https://github.com/uinaf/wax-canary-npm), c
 
 The only eligible push has the original source as its sole parent. Use attempt one of `release.yml` on `main`. Compile the pinned fixture outside the caller checkout. For each step, archive the intent before applying it. Both commands verify the inventory and tarball.
 
+Run all commands from the same workspace. Put the full checkout of the push at `./project` and the [tested tarball](https://github.com/uinaf/wax-canary-npm/actions/runs/52157843854) at `./original/uinaf-wax-canary-npm-0.1.0.tgz`. Keep each response and intent in the workspace root. `first inspect` needs only the tarball and public registry access.
+
 | Step | Required evidence | Operation |
 | --- | --- | --- |
 | `draft` | Empty inventories on both reads | Create the actual release draft for the published source |
