@@ -1,13 +1,11 @@
 namespace first
 
-priv fn source() -> str { "0ad01c9ebff0be4a8b317e99e851f520308d7ea3" }
-priv fn repo() -> str { "uinaf/wax-canary-npm" }
-priv fn hash() -> str {
-    "4459624b4903890ca5f609178100ab7a313f19f4ff0562679fb2f836ab2151468b2d651e679e652aaf0a1eefcf876fee8f40623c21f39fbc4bde7b8a6cf1fd62"
-}
+priv fn source() -> str { "4e19c10e20c2214aae813597e8bc7fdf719bd50c" }
+priv fn parent() -> str { "bd43c76e0e13dc69531223261ea6812041d0d61c" }
+priv fn repo() -> str { "uinaf/wax-canary" }
 
 priv fn notes() -> str {
-    "First public install of [@uinaf/wax-canary-npm@0.1.0](https://www.npmjs.com/package/@uinaf/wax-canary-npm/v/0.1.0).\n\nThe owner approved the [tested tarball](https://github.com/${repo()}/actions/runs/52157843854) through npm staged publishing. This version has no OIDC provenance.\n\nSHA-512: `${hash()}`"
+    "Run `wax-canary --version` to check the installation.\n\n- [Linux x64 installation trial](https://github.com/${repo()}/actions/runs/52162609023)\n- [macOS arm64 signing and notarization](https://github.com/${repo()}/actions/runs/52162642881)\n\nVerify the downloaded archive against `SHA256SUMS` before extracting it."
 }
 
 @derive(Copy, std.Json)
@@ -20,6 +18,8 @@ priv struct Ref { priv sha: str }
 priv struct Tag { priv name: str, priv commit: Ref }
 @derive(std.Json)
 priv struct Author { priv login: str }
+@derive(std.Json, std.Eq)
+priv struct Asset { priv id: u64, priv name: str, priv digest: str, priv state: str }
 @derive(std.Json)
 priv struct Release {
     priv id: u64
@@ -30,22 +30,60 @@ priv struct Release {
     priv draft: bool
     priv prerelease: bool
     priv author: Author
-    priv assets: Vec<Identity>
+    priv assets: Vec<Asset>
 }
 
 @derive(Copy, std.Eq)
-priv enum Phase { Draft, Tag, Publish }
+priv enum Phase { Draft, Tag, Linux, Mac, Sums, Publish }
+
+priv fn tagged(phase: Phase) -> bool { phase != .Draft && phase != .Tag }
+
+priv fn count(phase: Phase) -> u64 {
+    match phase {
+        .Draft => 0,
+        .Tag => 0,
+        .Linux => 0,
+        .Mac => 1,
+        .Sums => 2,
+        .Publish => 3,
+    }
+}
+
+priv fn name(i: u64) -> str {
+    if i == 0 { "wax-canary-0.1.0-linux-x64.tar.gz" }
+    else if i == 1 { "wax-canary-0.1.0-macos-arm64.tar.gz" }
+    else { "SHA256SUMS" }
+}
+
+priv fn hash(i: u64) -> str {
+    if i == 0 { "38519e6abd63688cef91df0dfe1122e42d7f015baca64ab37cdd07c3c8fa1694" }
+    else if i == 1 { "f9a16dbf767a7257f52f8a44c18ca915b681eec8f1d655832bf27191b56908bb" }
+    else { "3b390eaeab440e685975451a433e5516b46076aac077dd4c63f8d3b5b7453d13" }
+}
+
+priv fn matches(assets: Vec<Asset>, expected: u64) -> bool {
+    if assets.len() != expected { return false }
+    let ids = Set.new<u64>()
+    for i in 0u64..expected {
+        let found = for asset in assets {
+            if asset.name == name(i) && asset.state == "uploaded" && asset.id > 0 &&
+                asset.digest == "sha256:${hash(i)}" && ids.insert(asset.id) { break true }
+        } else { false }
+        if !found { return false }
+    }
+    true
+}
 
 priv fn inventory(phase: Phase, tags: Vec<Vec<Tag>>, releases: Vec<Vec<Release>>, id: u64) -> bool {
     if tags.len() != 1 || releases.len() != 1 { return false }
-    if phase == .Publish {
+    if tagged(phase) {
         if tags[0].len() != 1 || tags[0][0].name != "v0.1.0" || tags[0][0].commit.sha != source() { return false }
     } else if !tags[0].is_empty() { return false }
     if phase == .Draft { return id == 0 && releases[0].is_empty() }
     if id == 0 || releases[0].len() != 1 { return false }
     let r = releases[0][0]
     r.id == id && r.tag_name == "v0.1.0" && r.target_commitish == source() && r.name == "v0.1.0" &&
-        r.draft && !r.prerelease && r.body == notes() && r.author.login == "github-actions[bot]" && r.assets.is_empty()
+        r.draft && !r.prerelease && r.body == notes() && r.author.login == "github-actions[bot]" && matches(r.assets, count(phase))
 }
 
 priv fn command(program: str, move args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
@@ -74,7 +112,7 @@ priv fn digits(text: str) -> bool {
 }
 
 priv fn context() -> bool needs { std.sys.Env } {
-    env("GITHUB_ACTIONS") == "true" && env("GITHUB_REPOSITORY") == repo() && env("GITHUB_REPOSITORY_ID") == "1514157223" &&
+    env("GITHUB_ACTIONS") == "true" && env("GITHUB_REPOSITORY") == repo() && env("GITHUB_REPOSITORY_ID") == "1514157219" &&
         env("GITHUB_EVENT_NAME") == "push" && env("GITHUB_REF") == "refs/heads/main" && env("GITHUB_RUN_ATTEMPT") == "1" &&
         digits(env("GITHUB_RUN_ID")) && env("GITHUB_WORKFLOW_REF") == "${repo()}/.github/workflows/release.yml@refs/heads/main" &&
         env("GITHUB_WORKFLOW_SHA") == env("GITHUB_SHA") && env("GITHUB_SHA").len() == 40
@@ -85,40 +123,47 @@ priv fn signed(sha: str) -> bool needs { std.sys.Process } fails { std.sys.IoErr
     commit.field("sha")?.as_str()? == sha && commit.field("commit")?.field("verification")?.field("verified")?.as_bool()?
 }
 
-priv fn original() -> bool needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
-    let registry = "https://registry.npmjs.org/@uinaf"
-    let tarball = "$registry/wax-canary-npm/-/wax-canary-npm-0.1.0.tgz"
-    let pkg = std.json.Cursor.new(command("curl", ["-qfsS", "$registry%2fwax-canary-npm"])?)
-    if pkg.field("name")?.as_str()? != "@${repo()}" || pkg.field("dist-tags")?.field("latest")?.as_str()? != "0.1.0" { return false }
-    let dist = pkg.field("versions")?.field("0.1.0")?.field("dist")?
-    if dist.field("tarball")?.as_str()? != tarball ||
-        dist.field("integrity")?.as_str()? != "sha512-RFliS0kDiQyl9gkXgQCrejE/GfT/BWJnn7L4NqshUUaLLWUeZ55lKq8KHu/Ph2/uj0BiPCHzn7xL3nuKbPH9Yg==" { return false }
-    let _ = command("curl", ["-qfsS", tarball.clone(), "-o", "public.tgz"])?
-    for name in ["public.tgz", "original/uinaf-wax-canary-npm-0.1.0.tgz"] {
-        if command("shasum", ["-a", "512", name.clone()])? != "${hash()}  $name" { return false }
+priv fn original() -> bool needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    for i in 0u64..3 {
+        let file = "original/${name(i)}"
+        if command("shasum", ["-a", "256", file.clone()])? != "${hash(i)}  $file" { return false }
     }
     true
 }
 
-priv fn check(phase: Phase, id: u64) -> bool needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+priv fn check(phase: Phase, id: u64) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     let head = env("GITHUB_SHA")
     if !context() { return false }
     let project = std.json.decode<Repository>(get("")?)?
-    if project.id != 1514157223 || project.full_name != repo() || project.owner.id != 261665463 || project.visibility != "public" ||
-        project.default_branch != "main" || project.fork || !signed(head)? || !signed(source())? { return false }
+    if project.id != 1514157219 || project.full_name != repo() || project.owner.id != 261665463 || project.visibility != "public" ||
+        project.default_branch != "main" || project.fork || !signed(head)? || !signed(parent())? || !signed(source())? { return false }
     if command("git", ["-C", "project", "rev-parse", "--is-shallow-repository"])? != "false" ||
         command("git", ["-C", "project", "rev-parse", "HEAD"])? != head ||
-        command("git", ["-C", "project", "rev-list", "--parents", "-1", head.clone()])? != "$head ${source()}" ||
+        command("git", ["-C", "project", "rev-list", "--parents", "-1", head.clone()])? != "$head ${parent()}" ||
+        command("git", ["-C", "project", "rev-parse", "HEAD^^"])? != source() ||
         !original()? { return false }
     let local = command("git", ["-C", "project", "tag", "--list"])?
-    if !local.is_empty() && (phase != .Publish || local != "v0.1.0" ||
+    if !local.is_empty() && (!tagged(phase) || local != "v0.1.0" ||
         command("git", ["-C", "project", "rev-parse", "refs/tags/v0.1.0"])? != source()) { return false }
     let tags = std.json.decode<Vec<Vec<Tag>>>(get("tags?per_page=100", true)?)?
     let releases = std.json.decode<Vec<Vec<Release>>>(get("releases?per_page=100", true)?)?
     if !inventory(phase, tags, releases, id) { return false }
     if id != 0 {
         let draft = std.json.decode<Release>(get("releases/$id")?)?
-        if !inventory(phase, tags, [[draft]], id) { return false }
+        if draft.assets != releases[0][0].assets || !inventory(phase, tags, [[draft]], id) { return false }
+        let files = ["linux.json", "mac.json", "sums.json"]
+        for i in 0u64..count(phase) {
+            let saved = std.json.decode<Asset>(std.sys.Fs.read_text(files[i])?)?
+            if saved.name != name(i) || !releases[0][0].assets.contains(saved) { return false }
+        }
+        if phase == .Publish {
+            for asset in releases[0][0].assets {
+                let _ = command("curl", ["-qfsSL", "--proto", "=https", "--max-redirs", "3", "--variable", "%GH_TOKEN",
+                    "--expand-header", r#"Authorization: Bearer {{GH_TOKEN}}"#, "-H", "Accept: application/octet-stream",
+                    "-o", "download", "https://api.github.com/repos/${repo()}/releases/assets/${asset.id}"])?
+                if command("shasum", ["-a", "256", "download"])? != "${asset.digest[7..]}  download" { return false }
+            }
+        }
     }
     let branch = std.json.Cursor.new(get("branches/main")?)
     branch.field("protected")?.as_bool()? && branch.field("commit")?.field("sha")?.as_str()? == head
@@ -127,31 +172,41 @@ priv fn check(phase: Phase, id: u64) -> bool needs { std.sys.Process, std.sys.En
 @derive(std.Json)
 priv struct Draft { priv tag_name: str, priv target_commitish: str, priv name: str, priv body: str, priv draft: bool }
 @derive(std.Json)
-priv struct Intent { priv run: str, priv attempt: str, priv head: str, priv source: str, priv package_sha512: str, priv draft: u64, priv path: str, priv body: str }
+priv struct Intent { priv run: str, priv attempt: str, priv head: str, priv source: str, priv checksums_sha256: str, priv draft: u64, priv path: str, priv body: str }
 
 priv fn intent(phase: Phase, id: u64) -> str needs { std.sys.Env } {
     let path = match phase {
         .Draft => "releases",
         .Tag => "git/refs",
         .Publish => "releases/$id",
+        _ => "releases/$id/assets?name=${name(count(phase))}",
     }
     let body = match phase {
         .Draft => std.json.encode(Draft { tag_name: "v0.1.0", target_commitish: source(), name: "v0.1.0", body: notes(), draft: true }),
         .Tag => "{\"ref\":\"refs/tags/v0.1.0\",\"sha\":\"${source()}\"}",
         .Publish => "{\"draft\":false}",
+        _ => "@original/${name(count(phase))}",
     }
-    std.json.encode(Intent { run: env("GITHUB_RUN_ID"), attempt: "1", head: env("GITHUB_SHA"), source: source(), package_sha512: hash(), draft: id, path, body })
+    std.json.encode(Intent { run: env("GITHUB_RUN_ID"), attempt: "1", head: env("GITHUB_SHA"), source: source(), checksums_sha256: hash(2), draft: id, path, body })
 }
 
 priv fn run() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     let args = std.os.args()
     if args == ["inspect"] {
         if !original()? { return 1 }
-        std.sys.Stdio.write_out("Original npm archive matches the public registry: ${hash()}\n")?
+        std.sys.Stdio.write_out("Both tested archives match SHA256SUMS: ${hash(2)}\n")?
         return 0
     }
     if args.len() != 2 || !context() { return 2 }
-    let phase: Phase = if args[1] == "draft" { .Draft } else if args[1] == "tag" { .Tag } else if args[1] == "publish" { .Publish } else { return 2 }
+    let phase: Phase = match args[1] {
+        "draft" => .Draft,
+        "tag" => .Tag,
+        "linux" => .Linux,
+        "mac" => .Mac,
+        "sums" => .Sums,
+        "publish" => .Publish,
+        _ => return 2,
+    }
     let id = if phase == .Draft { 0u64 } else { std.json.decode<Identity>(std.sys.Fs.read_text("draft.json")?)?.id }
     if !check(phase, id)? { return 1 }
     let expected = intent(phase, id)
@@ -164,14 +219,21 @@ priv fn run() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.St
     if args[0] != "apply" || std.sys.Fs.read_text(file)? != expected { return 1 }
     let record = std.json.decode<Intent>(expected)?
     let method = if phase == .Publish { "PATCH" } else { "POST" }
+    let upload = tagged(phase) && phase != .Publish
+    let host = if upload { "uploads.github.com" } else { "api.github.com" }
+    let content = if upload { "application/octet-stream" } else { "application/json" }
     let output = "${args[1]}.json"
     if std.sys.Fs.exists(output)? { return 1 }
     let status = command("curl", ["-q", "-sS", "--variable", "%GH_TOKEN", "--expand-header", r#"Authorization: Bearer {{GH_TOKEN}}"#,
-        "-X", method.clone(), "-H", "Content-Type: application/json", "--data-binary", record.body.clone(), "-o", output.clone(), "-w", "%{http_code}",
-        "https://api.github.com/repos/${repo()}/${record.path}"])?
+        "-X", method.clone(), "-H", "Content-Type: $content", "--data-binary", record.body.clone(), "-o", output.clone(), "-w", "%{http_code}",
+        "https://$host/repos/${repo()}/${record.path}"])?
     std.sys.Stdio.eprintln("$method ${record.path}: $status")
     if status != (if phase == .Publish { "200" } else { "201" }) { return 1 }
-    if phase != .Tag {
+    if upload {
+        let asset = std.json.decode<Asset>(std.sys.Fs.read_text(output)?)?
+        if asset.id == 0 || asset.name != name(count(phase)) || asset.digest != "sha256:${hash(count(phase))}" || asset.state != "uploaded" { return 1 }
+        std.sys.Stdio.eprintln("Asset ID: ${asset.id}")
+    } else if phase != .Tag {
         let confirmed = std.json.decode<Identity>(std.sys.Fs.read_text(output)?)?.id
         std.sys.Stdio.eprintln("Release ID: $confirmed")
         if confirmed == 0 || (phase == .Publish && confirmed != id) { return 1 }

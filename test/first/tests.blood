@@ -9,7 +9,8 @@ test "a known draft is required before the first tag and before publishing" {
     let tag = Tag { name: "v0.1.0", commit: Ref { sha: source() } }
     assert inventory(.Draft, [[]], [[]], 0)
     assert inventory(.Tag, [[]], [[r.clone()]], 123)
-    assert inventory(.Publish, [[tag.clone()]], [[r.clone()]], 123)
+    assert inventory(.Linux, [[tag.clone()]], [[r.clone()]], 123)
+    assert !inventory(.Publish, [[tag.clone()]], [[r.clone()]], 123)
     assert !inventory(.Draft, [[]], [[r.clone()]], 0)
     assert !inventory(.Draft, [[tag.clone()]], [[]], 0)
     assert !inventory(.Draft, [[]], [[], [r.clone()]], 0)
@@ -22,7 +23,31 @@ test "a known draft is required before the first tag and before publishing" {
     assert !inventory(.Publish, [[tag.clone()], []], [[r.clone()]], 123)
     assert !inventory(.Publish, [[tag.clone()]], [[]], 123)
     tag.commit.sha = "main"
-    assert !inventory(.Publish, [[tag]], [[r]], 123)
+    assert !inventory(.Linux, [[tag]], [[r]], 123)
+}
+
+priv fn asset(i: u64) -> Asset {
+    Asset { id: i + 1, name: name(i), digest: "sha256:${hash(i)}", state: "uploaded" }
+}
+
+test "require every earlier upload exactly once and reject replaced bytes" {
+    let r = fixture()
+    let tags: Vec<Vec<Tag>> = [[Tag { name: "v0.1.0", commit: Ref { sha: source() } }]]
+    for phase in [Phase.Linux, Phase.Mac, Phase.Sums, Phase.Publish] {
+        assert inventory(phase, tags, [[r.clone()]], 123)
+        r.assets.push(asset(count(phase)))
+        assert !inventory(phase, tags, [[r.clone()]], 123)
+    }
+    let bad = asset(0)
+    bad.id = 2
+    assert !matches([bad.clone(), asset(1), asset(2)], 3)
+    bad.id = 1
+    bad.state = "starter"
+    assert !matches([bad.clone()], 1)
+    bad.state = "uploaded"
+    bad.digest = "sha256:${hash(1)}"
+    assert !matches([bad], 1)
+    assert matches([asset(2), asset(1), asset(0)], 3)
 }
 
 test "reject changed notes, foreign drafts, prereleases, assets and the wrong target" {
@@ -39,7 +64,7 @@ test "reject changed notes, foreign drafts, prereleases, assets and the wrong ta
     r.draft = false
     assert !inventory(.Tag, [[]], [[r]], 123)
     r = fixture()
-    r.assets.push(Identity { id: 5 })
+    r.assets.push(asset(0))
     assert !inventory(.Tag, [[]], [[r]], 123)
     r = fixture()
     r.target_commitish = "main"
@@ -50,7 +75,7 @@ test "only the signed main push workflow can request a first attempt" {
     provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("GITHUB_ACTIONS", "true")
         std.sys.Env.Test.set("GITHUB_REPOSITORY", repo())
-        std.sys.Env.Test.set("GITHUB_REPOSITORY_ID", "1514157223")
+        std.sys.Env.Test.set("GITHUB_REPOSITORY_ID", "1514157219")
         std.sys.Env.Test.set("GITHUB_EVENT_NAME", "push")
         std.sys.Env.Test.set("GITHUB_REF", "refs/heads/main")
         std.sys.Env.Test.set("GITHUB_RUN_ID", "102")
@@ -64,9 +89,9 @@ test "only the signed main push workflow can request a first attempt" {
         std.sys.Env.Test.set("GITHUB_RUN_ATTEMPT", "2")
         assert !context()
         std.sys.Env.Test.set("GITHUB_RUN_ATTEMPT", "1")
-        std.sys.Env.Test.set("GITHUB_REPOSITORY_ID", "1514157219")
-        assert !context()
         std.sys.Env.Test.set("GITHUB_REPOSITORY_ID", "1514157223")
+        assert !context()
+        std.sys.Env.Test.set("GITHUB_REPOSITORY_ID", "1514157219")
         std.sys.Env.Test.set("GITHUB_WORKFLOW_REF", "${repo()}/.github/workflows/verify.yml@refs/heads/main")
         assert !context()
     }
