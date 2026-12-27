@@ -2,25 +2,33 @@ namespace lab
 
 priv struct Request { priv method: str, priv path: str, priv auth: bool, priv body: Vec<u8> }
 
-priv fn receive(fd: std.os.Fd) -> Request needs { std.sys.Net } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+priv fn receive(fd: std.os.Fd, mut trace: ZipTrace) -> Request needs { std.sys.Net } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let buf = std.bytes.Bytes.new()
     let end = 0u64
     loop {
-        assert std.sys.Net.recv(fd, mut buf)? > 0
+        if std.sys.Net.recv(fd, mut buf)? == 0 { fail std.sys.io(.UnexpectedEof, "request headers") }
         end = std.bytes.find(buf, 0, buf.len(), "\r\n\r\n")
         if end < buf.len() { break }
-        assert buf.len() < 65536
+        if buf.len() >= 65536 { fail std.sys.io(.Invalid, "oversized headers") }
     }
     let header = std.text.from_utf8_slice(buf.view_of()[0..end])?
+    if header.is_empty() { fail std.sys.io(.Invalid, "empty request headers") }
     let fields = header.lines()[0].split(" ")
+    if fields.len() < 2 { fail std.sys.io(.Invalid, "request line") }
+    if !trace.group.is_empty() {
+        trace.operation = route(fields[0], fields[1])
+        trace.order.push(trace.operation.clone())
+    }
     let length = 0u64
     for line in header.lines() {
         if line.starts_with("Content-Length: ") { length = std.num.parse_u64(line[16..].trim())? }
         if line.starts_with("Expect: 100-continue") { std.sys.Net.send(fd, "HTTP/1.1 100 Continue\r\n\r\n")? }
     }
     let start = end + 4
-    while buf.len() < start + length { assert std.sys.Net.recv(fd, mut buf)? > 0 }
-    assert buf.len() == start + length
+    while buf.len() < start + length {
+        if std.sys.Net.recv(fd, mut buf)? == 0 { fail std.sys.io(.UnexpectedEof, "request body") }
+    }
+    if buf.len() != start + length { fail std.sys.io(.Invalid, "request length") }
     let raw = std.bytes.Bytes.into_vec(move buf)
     Request { method: fields[0].clone(), path: fields[1].clone(),
         auth: header.contains("Authorization: Bearer fixture"), body: raw.slice(start, start + length) }
@@ -99,14 +107,14 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
 @derive(std.Json)
 priv struct Draft { priv tag_name: str, priv target_commitish: str, priv body: str, priv draft: bool }
 
-priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { std.sys.Net, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad, std.os.Errno } {
+priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, std.os.Errno } {
     if req.method == "GET" { return get(mut s, fd, req.path)? }
     let base = "/repos/${s.plan.repo}"
     let path = "$base/releases/${s.release.id}"
     if req.method == "POST" && req.path == "$base/git/refs" {
         if s.fault == "advance main" { s.main_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
         s.tag_requests += 1
-        assert std.text.from_utf8(req.body)? == "{\"ref\":\"refs/tags/${s.plan.tag}\",\"sha\":\"${s.plan.sha}\"}"
+        check(s, std.text.from_utf8(req.body)? == "{\"ref\":\"refs/tags/${s.plan.tag}\",\"sha\":\"${s.plan.sha}\"}", "invalid tag request")
         if !s.tag.is_empty() {
             s.rejected += 1
             return reply(fd, 422, "{}")?
@@ -120,9 +128,9 @@ priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { std.sy
     if s.fault == "rejection" { return reply(fd, 422, "{}")? }
     if s.fault == "before draft" { return }
     if s.changes.is_empty() && req.method == "POST" && req.path == "$base/releases" {
-        assert s.tag == s.plan.sha
+        check(s, s.tag == s.plan.sha, "wrong tag target")
         let draft = std.json.decode<Draft>(std.text.from_utf8(req.body)?)?
-        assert draft.draft && draft.tag_name == s.plan.tag && draft.target_commitish == s.plan.sha
+        check(s, draft.draft && draft.tag_name == s.plan.tag && draft.target_commitish == s.plan.sha, "invalid draft")
         s.release.body = draft.body.clone()
         s.release.target_commitish = s.plan.sha.clone()
         s.release.draft = true
@@ -137,7 +145,9 @@ priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { std.sy
             }
         }
         let .Some(expected) = s.bytes.get_view(key) else { fail std.Malformed { at: 0 } }
-        assert expected == req.body
+        if expected != req.body {
+            check(s, false, "upload differs from fixture: ${req.body.len()} bytes ${digest(req.body)}")
+        }
         let id = 101 + s.release.assets.len()
         s.release.assets.push(Asset { name: key.clone(), id, digest: digest(req.body), state: "uploaded" })
         s.reads = Set.new()
@@ -149,14 +159,14 @@ priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { std.sy
         }
         let expected = if req.auth { "{\"name\":\"${s.plan.tag}\",\"body\":\"Release notes\\n\",\"draft\":false}" }
             else { r#"{"draft":false}"# }
-        assert std.text.from_utf8(req.body)? == expected
-        assert s.release.assets.len() == s.bytes.len() && !s.damage && s.tag == s.plan.sha
-        for a in s.release.assets { assert s.reads.contains(a.id) }
+        check(s, std.text.from_utf8(req.body)? == expected, "wrong publication payload")
+        check(s, s.release.assets.len() == s.bytes.len() && !s.damage && s.tag == s.plan.sha, "incomplete or damaged release")
+        for a in s.release.assets { check(s, s.reads.contains(a.id), "asset was not read before publication") }
         s.release.draft = false
         if req.auth { s.release.body = "Release notes\n" }
         s.release.immutable = true
         s.changes.push("publish")
-    } else { fail std.sys.io(.Invalid, "${req.method} ${req.path}") }
+    } else { fail std.sys.io(.Invalid, route(req.method, req.path)) }
     if s.boundary == 0 || s.changes.len() == s.boundary {
         if s.fault == "kill" {
             std.sys.Process.kill(pid.to_u64(), std.sys.SIGKILL)?

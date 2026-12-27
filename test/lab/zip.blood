@@ -1,0 +1,86 @@
+namespace lab
+
+@derive(std.Json)
+priv struct ZipTrace {
+    priv phase: str = "setup"
+    priv group: str = ""
+    priv scenario: str = ""
+    priv boundary: u64 = 0
+    priv operation: str = "read release fixture"
+    priv cause: str = ""
+    priv platform: str = ""
+    priv archive: Vec<u8> = []
+    priv checksum: str = ""
+    priv reconstructed: bool = false
+    priv archive_error: str = ""
+    priv child_exit: str = ""
+    priv order: Vec<str> = []
+}
+
+priv fn trial_dir(name: str, trial: ZipTrace, prefix: str = "bl-") -> std.r#test.TempDir needs { Host } fails { std.sys.IoError } {
+    std.r#test.TempDir.new_in("/tmp", prefix) catch {
+        std.sys.IoError { kind, path } => {
+            if name == "zip" {
+                let trace = trial.clone()
+                trace.operation = "create workspace"
+                report_zip(trace, "", "$kind")
+            }
+            fail std.sys.IoError { kind, path }
+        },
+    }
+}
+
+priv fn report_zip(trace: ZipTrace, dir: str, cause: str) needs { Host } {
+    if trace.group.is_empty() { return }
+    let report = trace.clone()
+    report.cause = cause.clone()
+    let cmd = std.sys.command("/usr/bin/uname")
+    cmd.args = ["-sm"]
+    cmd.timeout_ns = 2000000000
+    report.platform = try { std.sys.Process.run(cmd)?.stdout.trim() } catch {
+        std.sys.IoError { kind, .. } => "uname failed: $kind",
+        std.sys.Nonzero { output } => "uname exit=${exit_code(output.status)}",
+    }
+    if report.archive.is_empty() && !dir.is_empty() {
+        report.archive = std.sys.Fs.read("$dir/sample.zip") catch {
+            std.sys.IoError { kind, .. } => { report.archive_error = "$kind"; [] },
+        }
+    }
+    if !report.archive.is_empty() && report.checksum.is_empty() {
+        let hash = digest(report.archive)
+        report.reconstructed = true
+        report.checksum = "${hash[7..]}  sample.zip\n"
+    }
+    std.sys.Stdio.eprintln("ZIP replay: ${std.json.encode(report)}")
+}
+
+priv fn check(s: Lab, ok: bool, reason: str) needs { Host } {
+    if ok { return }
+    report_zip(s.trace, s.dir, reason)
+    if s.trace.group.is_empty() { std.sys.Stdio.eprintln(reason) }
+    assert ok
+}
+
+priv fn route(method: str, path: str) -> str {
+    let verb = if method == "GET" || method == "POST" || method == "PATCH" { method.clone() } else { "unknown" }
+    let endpoint = if path.ends_with("/git/refs") { "refs" }
+        else if path.contains("/git/ref/tags/") { "tag" }
+        else if path.ends_with("/git/ref/heads/main") { "main" }
+        else if path.contains("/actions/runs/") { "history" }
+        else if path.contains("/releases/assets/101") { "asset-1" }
+        else if path.contains("/releases/assets/102") { "asset-2" }
+        else if path.ends_with("/assets?name=sample.zip") { "sample.zip" }
+        else if path.ends_with("/assets?name=SHA256SUMS") { "SHA256SUMS" }
+        else if path.contains("/assets?") { "unknown upload" }
+        else if path.ends_with("/releases") || path.contains("/releases?") { "releases" }
+        else if path.contains("/releases/") { "release" }
+        else { "unknown" }
+    "$verb $endpoint"
+}
+
+test "ZIP trace records only known operations and synthetic asset labels" {
+    assert route("POST", "/releases/7/assets?name=sample.zip") == "POST sample.zip"
+    assert route("POST", "/releases/7/assets?name=private") == "POST unknown upload"
+    assert route("GET", "/repos/private/releases?token=private") == "GET releases"
+    assert route("private", "/private") == "unknown unknown"
+}

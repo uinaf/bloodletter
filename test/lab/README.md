@@ -49,3 +49,45 @@ undo the edit, rebuild and repeat the same check. Require a clean pass.
    From `test/lab`, with `WAX_FIXTURES` unset, run
    `mise exec -- blood run --release -- delivery`. Expect the
    [single tag request assertion](delivery.blood) to fail.
+
+## ZIP failure capture
+
+Keep stderr and the exit status from `mise exec -- blood run --release -- publish`
+in this directory. Substitute `delivery` or `recovery` for those groups. Use the
+compiled local Wax with `WAX_FIXTURES` unset. On failure, save the JSON after
+`ZIP replay: ` and the adjacent error. `archive` contains the synthetic
+`sample.zip` bytes in order. Restore those bytes and write `checksum` verbatim
+as `SHA256SUMS`. Verify with `shasum -a 256 -c SHA256SUMS`. Empty fields mean
+the archive was unavailable. `reconstructed` marks a checksum computed
+from recovered bytes after a failed read. The scenarios have no random seed.
+ZIP metadata can vary between runs. The lab generates a new archive each time.
+Use `group` (`publication` runs under `publish`),
+`scenario` and `boundary` to locate the trial. `order` lists child attempts
+and socket operations without headers, bodies or raw URLs.
+
+Use one disposable edit at a time. Require a nonzero exit with the indicated
+evidence, then undo the edit and repeat the same command:
+
+- In [fixture_lab](lab.blood), write `sample` under a missing directory.
+  Run `publish`. Expect setup, `write sample`, not found and no requests.
+- Change only the initial `sample.zip` read to a missing path. Run `publish`.
+  Expect setup, `read sample.zip`, not found and recoverable bytes and checksum.
+- In [run_child](lab.blood), read a missing output file only for the ZIP
+  success case. Run `publish`. Expect publication, `read output`, not found
+  and the successful request sequence through `PATCH release`.
+- Apply control 3 above with the extra condition `p.assets.len() == 2`
+  inside the simulator branch. Run `delivery`. Expect ZIP normal, boundary 0,
+  two `POST refs` entries and `expected one tag request, got 2`. Keep the
+  independent checks for four release writes and their exact order.
+
+For a normal-path comparison use identical scratch instrumentation on both
+lab revisions. Select only `zip` / `normal` in [delivery](delivery.blood).
+Prepare fresh workspaces before each sample. Set the sample mtime in UTC
+and use `zip -X` so every archive has the same digest. Record `zip` and `curl`
+versions. Time only the first `act` call, including the child, local socket
+and child wait. Keep the remaining attempts and assertions outside that interval.
+Record the ZIP digest, exit, child launches, request counts and wall time.
+Report CPU and peak RSS for the whole lab process, including setup and retries.
+Require one tag request and four release
+writes. Use the planner's first-run, alternating pairs, noise and slowdown
+rules above. Keep timing out of routine verification.
