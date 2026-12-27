@@ -30,9 +30,11 @@ priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, 
             assert options.len() == 10 && (options[1] == "PATCH" || options[1] == "POST")
             assert options[2] == "-H" && options[4] == "--data-binary"
             assert options.slice(6, 10) == ["-o", "response", "-w", "%{http_code}"]
-        } else if options.len() > 1 {
-            assert options == ["--fail", "-H", "Accept: application/octet-stream", "-o", "download", "--location", "--max-redirs", "3"]
-        } else { assert options == ["--fail"] }
+        } else {
+            assert options.slice(0, 4) == ["--retry", "2", "--retry-max-time", "5"]
+            let read = options.slice(4, options.len())
+            assert read == ["--fail"] || read == ["--fail", "-H", "Accept: application/octet-stream", "-o", "download", "--location", "--max-redirs", "3"]
+        }
     }
     let repo = std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
     assert (repo == "uinaf/recall" || repo == "uinaf/.github") && path.starts_with("/repos/$repo/")
@@ -63,7 +65,21 @@ priv fn publish() needs { Host } fails { std.sys.IoError, std.Malformed, std.Ove
         archive_trials(name)?
     }
     workflow_trials()?
-    std.sys.Stdio.eprintln("Publisher: 7 invalid contexts, 14 archive and 5 workflow socket trials passed")
+    for fault in ["tag read", "list read", "detail read", "asset read", "read outage"] {
+        let temp = std.r#test.TempDir.new_in("/tmp", "wax-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let s = setup(temp.path(), "zip")?
+        s.fault = fault.clone()
+        let outage = fault == "read outage"
+        act(mut s, Run { mode: "publish", owner: "123", attempt: "1" }, if outage { "unresolved" } else { "complete" })?
+        assert s.tag_requests == 1
+        if outage { assert s.boundary == 3 && s.requests.is_empty() }
+        else {
+            assert s.fault.is_empty()
+            verify_changes(s, s.plan.assets.len() + 2)
+        }
+    }
+    std.sys.Stdio.eprintln("Publisher: 7 invalid contexts, 14 archive, 5 workflow and 5 read recovery trials passed")
 }
 
 priv fn archive_trials(name: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {

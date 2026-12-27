@@ -215,7 +215,7 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
     let code: u8 = if got == "complete" || got == "superseded" { 0 } else { 1 }
     assert out.status == .Code { code }
     if got == "unresolved" {
-        if s.read_error || s.fault == "page error" { assert out.stderr.contains("503") }
+        if s.read_error || s.fault == "page error" || s.fault == "read outage" { assert out.stderr.contains("503") }
         else if run.other && !std.sys.Fs.exists("${s.dir}/other/verified.json")? { assert out.stderr.contains("verified.json: not found") }
         else { assert out.stderr.contains("Empty reply") || out.stderr.contains("reset by peer") }
     }
