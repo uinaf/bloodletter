@@ -1,0 +1,76 @@
+namespace wax
+
+priv layer FormulaLatest(move tag: str): std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output {
+        if cmd.program == "sleep" {
+            assert tag == "v0.9.0"
+            return std.sys.Output { status: .Code { code: 0 }, stdout: "", stderr: "" }
+        }
+        assert cmd.program == "gh" && cmd.args.contains("repos/uinaf/recall/releases/latest")
+        let release = Predecessor { tag_name: tag.clone(), draft: false, prerelease: false, immutable: true }
+        std.sys.Output { status: .Code { code: 0 }, stdout: std.json.encode(release), stderr: "" }
+    }
+    ..
+}
+
+test "a stale latest release cannot authorize a formula update" {
+    for tag in ["v0.9.0", "v0.10.0", "v0.11.0", "invalid"] {
+        provide { std.sys.Process.Test, FormulaLatest(tag.clone()) } {
+            let expected: Outcome = match tag {
+                "v0.9.0" => .Reconcile,
+                "v0.10.0" => .Complete,
+                "v0.11.0" => .Superseded,
+                _ => .Conflict,
+            }
+            assert formula_latest(tap_plan())? == expected
+        }
+    }
+}
+
+test "formula stage refuses an altered proposal or changed template before touching the index" {
+    provide { std.sys.Host } {
+        let work = std.r#test.TempDir.new()?
+        defer work.close()?
+        let dir = work.join("tap")?
+        let output = work.join("output")?
+        std.sys.Fs.make_dir_all("$dir/Formula")?
+        std.sys.write_text(output, "")?
+        let file = "Formula/recall.rb"
+        std.sys.write_text("$dir/$file", recall_formula())?
+        let _ = git(dir, ["init", "-q"])?
+        let _ = git(dir, ["add", file.clone()])?
+        let _ = git(dir, ["-c", "user.email=test@example.org", "-c", "user.name=Fixture", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"])?
+        let blob = git(dir, ["rev-parse", "HEAD:$file"])?.trim()
+        let p = tap_plan()
+        let .Update { formula } = tap(p, recall_formula()) else { assert false; return }
+        let proposal = std.enc.base64_str(formula, .Standard)
+        for audit in [FormulaAudit { proposal: "wrong", original: blob.clone() }, FormulaAudit { proposal: proposal.clone(), original: "wrong" }] {
+            assert formula_stage(p, "recall.rb", audit, output, dir)? == .Conflict
+            assert git(dir, ["status", "--porcelain"])?.is_empty()
+            assert std.sys.Fs.read_text(output)?.is_empty()
+        }
+        let accepted = FormulaAudit { proposal, original: blob }
+        assert formula_stage(p, "recall.rb", accepted, output, dir)? == .Complete
+        assert git(dir, ["show", ":$file"])? == formula
+        assert std.sys.Fs.read_text(output)?.starts_with("state=changed\n")
+    }
+}
+
+test "formula readback binds the signed commit to one staged blob and parent" {
+    let file = r#"{"filename":"Formula/recall.rb","status":"modified","sha":"blob"}"#
+    let text = r#"{"sha":"oid","commit":{"verification":{"verified":true,"reason":"valid"}},"parents":[{"sha":"base"}],"files":[FILE]}"#.replace("FILE", file)
+    let expected = TapCommit { path: "Formula/recall.rb", oid: "oid", base: "base", blob: "blob" }
+    assert formula_commit(text, expected)?
+    for bad in [text.replace("true", "false"), text.replace("valid", "unknown"), text.replace("modified", "added"),
+        text.replace("recall", "git-ship"), text.replace("base", "other"), text.replace("oid", "other"),
+        text.replace("blob", "other"), text.replace(file, "$file,$file"), text.replace(file, "")] {
+        assert !formula_commit(bad, expected)?
+    }
+}
+
+test "formula platforms match the two published CLI layouts" {
+    let p = tap_plan()
+    assert formula_assets(p) == ["recall-0.10.0-macos-arm64.tar.gz", "recall-0.10.0-linux-arm64.tar.gz", "recall-0.10.0-linux-x64.tar.gz"]
+    p.repo = "uinaf/git-ship"
+    assert formula_assets(p) == ["git-ship-0.10.0-macos-arm64.tar.gz", "git-ship-0.10.0-linux-arm64.tar.gz", "git-ship-0.10.0-linux-x86_64.tar.gz"]
+}

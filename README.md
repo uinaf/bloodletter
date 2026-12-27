@@ -334,6 +334,16 @@ If the release is newer, test `proposal/Formula/tool.rb` before pushing it to
 the tap. A matching or newer formula produces no file. Different hashes for
 the same version stop the update.
 
+For Recall and git-ship, the main release workflow runs `wax formula prepare`
+against a clean `homebrew-tap` checkout. It audits and installs the proposed
+formula on macOS. `wax formula stage` verifies the release again and stages
+only the audited bytes. An unrelated tap update can proceed. A changed
+formula stops the push unless it already matches or is newer.
+
+After the signed push, `wax formula readback` checks the parent, path and
+blob. If the reply is lost, re-run failed jobs. Wax checks the signed history
+for an existing update before the workflow installs from the tap.
+
 </details>
 
 ## Build and test
