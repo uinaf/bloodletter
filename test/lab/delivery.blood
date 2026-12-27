@@ -1,11 +1,11 @@
 namespace lab
 
-priv fn verify_changes(s: Lab, count: u64) {
+priv fn verify_changes(s: Lab, count: u64) needs { Host } {
     let expected: Vec<str> = ["create"]
     for a in s.plan.assets { expected.push("upload:${a.name}") }
     expected.push("publish")
-    assert s.changes == expected.slice(0, count)
-    assert s.requests.len() == count
+    check(s, s.changes == expected.slice(0, count), "unexpected mutation order or count")
+    check(s, s.requests.len() == count, "expected $count write requests, got ${s.requests.len()}")
 }
 
 priv fn visibility(mut s: Lab, stale: bool) {
@@ -23,10 +23,11 @@ priv fn delivery() needs { Host } fails { std.sys.IoError, std.Malformed, std.Ov
         for fault in ["normal", "kill", "loss", "stale"] {
             for boundary in 0u64..(total + 1) {
                 if (boundary == 0) != (fault == "normal") { continue }
-                let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+                let trial = ZipTrace { group: "delivery", scenario: fault.clone(), boundary }
+                let temp = trial_dir(name, trial)?
                 defer std.r#test.TempDir.close(move temp)?
-                let s = setup(temp.path(), name)?
-                assert s.plan.assets.len() + 2 == total
+                let s = setup(temp.path(), name, trial)?
+                check(s, s.plan.assets.len() + 2 == total, "unexpected fixture asset count")
                 s.boundary = boundary
                 s.fault = fault.clone()
                 let want = if fault == "normal" { "complete" } else if fault == "kill" { "killed" }
@@ -40,7 +41,7 @@ priv fn delivery() needs { Host } fails { std.sys.IoError, std.Malformed, std.Ov
                 visibility(mut s, false)
                 act(mut s, deliver("3", true), if count == total { "complete" } else { "reconcile" })?
                 verify_changes(s, count)
-                assert s.tag_requests == 1
+                check(s, s.tag_requests == 1, "expected one tag request, got ${s.tag_requests}")
             }
             std.sys.Stdio.eprintln("$name $fault: no repeated writes")
         }

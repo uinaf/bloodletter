@@ -75,16 +75,17 @@ priv fn publish() needs { Host } fails { std.sys.IoError, std.Malformed, std.Ove
     }
     workflow_trials()?
     for fault in ["tag read", "list read", "detail read", "asset read", "read outage"] {
-        let temp = std.r#test.TempDir.new_in("/tmp", "wax-")?
+        let trial = ZipTrace { group: "publication", scenario: fault.clone() }
+        let temp = trial_dir("zip", trial, "wax-")?
         defer std.r#test.TempDir.close(move temp)?
-        let s = setup(temp.path(), "zip")?
+        let s = setup(temp.path(), "zip", trial)?
         s.fault = fault.clone()
         let outage = fault == "read outage"
         act(mut s, Run { mode: "publish", owner: "123", attempt: "1" }, if outage { "unresolved" } else { "complete" })?
-        assert s.tag_requests == 1
-        if outage { assert s.boundary == 3 && s.requests.is_empty() }
+        check(s, s.tag_requests == 1, "expected one tag request, got ${s.tag_requests}")
+        if outage { check(s, s.boundary == 3 && s.requests.is_empty(), "expected three failed reads and no release writes") }
         else {
-            assert s.fault.is_empty()
+            check(s, s.fault.is_empty(), "read fault never fired")
             verify_changes(s, s.plan.assets.len() + 2)
         }
     }
@@ -93,9 +94,11 @@ priv fn publish() needs { Host } fails { std.sys.IoError, std.Malformed, std.Ove
 
 priv fn archive_trials(name: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     for scenario in ["success", "stale", "advance main", "changed draft", "lost upload", "corrupt download", "lost publication"] {
-        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        let boundary = if scenario == "lost upload" { 2u64 } else if scenario == "lost publication" && name == "zip" { 4 } else { 0 }
+        let trial = ZipTrace { group: "publication", scenario: scenario.clone(), boundary }
+        let temp = trial_dir(name, trial)?
         defer std.r#test.TempDir.close(move temp)?
-        let s = setup(temp.path(), name)?
+        let s = setup(temp.path(), name, trial)?
         let total = s.plan.assets.len() + 2
         if scenario == "stale" { s.main_sha = "0000000000000000000000000000000000000000" }
         if scenario == "changed draft" || scenario == "advance main" { s.fault = scenario.clone() }
@@ -107,7 +110,7 @@ priv fn archive_trials(name: str) needs { Host } fails { std.sys.IoError, std.Ma
         let want = if s.boundary > 0 { "unresolved" } else if scenario == "success" || scenario == "advance main" { "complete" }
             else if scenario == "stale" { "superseded" } else { "conflict" }
         act(mut s, Run { mode: "publish", owner: "123", attempt: "1" }, want)?
-        if scenario == "advance main" { assert s.main_sha != s.tag && s.tag == s.plan.sha }
+        if scenario == "advance main" { check(s, s.main_sha != s.tag && s.tag == s.plan.sha, "tag did not preserve planned SHA") }
         let writes: u64 = if scenario == "stale" { 0 } else if scenario == "changed draft" { 1 }
             else if s.damage { total - 1 } else if scenario == "lost upload" { 2 } else { total }
         verify_changes(s, writes)
@@ -117,7 +120,7 @@ priv fn archive_trials(name: str) needs { Host } fails { std.sys.IoError, std.Ma
             act(mut s, Run { mode: "publish", owner: "123", attempt: "10" }, "conflict")?
         }
         verify_changes(s, writes)
-        assert s.tag_requests == (if scenario == "stale" { 0 } else { 1 })
+        check(s, s.tag_requests == (if scenario == "stale" { 0 } else { 1 }), "unexpected tag request count: ${s.tag_requests}")
     }
 }
 

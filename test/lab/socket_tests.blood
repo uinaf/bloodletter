@@ -9,12 +9,30 @@ test "socket preserves binary payloads and acknowledges Expect before upload" {
         let payload: Vec<u8> = [0, 255, 128, 17]
         std.sys.Net.send(client, payload)?
         std.sys.Net.shutdown_write(client)?
-        let req = receive(server)?
+        let trace = ZipTrace {}
+        let req = receive(server, mut trace)?
         assert req.method == "POST" && req.path == "/assets?name=x"
         assert req.body == payload
         std.sys.Net.shutdown_write(server)?
         let ack = std.bytes.Bytes.new()
         while std.sys.Net.recv(client, mut ack)? > 0 {}
         assert ack.to_str()? == "HTTP/1.1 100 Continue\r\n\r\n"
+    }
+}
+
+test "truncated ZIP upload retains the route without the private URL" {
+    provide { std.sys.Host } {
+        let (client, server) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move client)
+        defer std.sys.Net.close_quiet(move server)
+        std.sys.Net.send(client, "POST /private/assets?name=sample.zip HTTP/1.1\r\nContent-Length: 4\r\n\r\nPK")?
+        std.sys.Net.shutdown_write(client)?
+        let trace = ZipTrace { group: "delivery" }
+        let truncated = try { let _ = receive(server, mut trace)?; false } catch {
+            std.sys.IoError { kind: .UnexpectedEof, .. } => true,
+            _ => ?
+        }
+        assert truncated
+        assert trace.order == ["POST sample.zip"]
     }
 }
