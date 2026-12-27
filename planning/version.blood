@@ -50,11 +50,26 @@ priv fn excluded(message: str) -> bool {
     false
 }
 
+priv fn whitespace_end(raw: str, start: u64) -> u64 {
+    let end = start
+    for c in raw[start..].chars() {
+        if !js_space(c) { break }
+        end += 1
+        while !raw.is_char_boundary(end) { end += 1 }
+    }
+    end
+}
+
 priv fn breaking_footer(raw: str, preset: Preset) -> Option<str> {
-    let line = if raw.starts_with("* ") || raw.starts_with("*\t") { raw[1..].trim() } else { raw.clone() }
+    let line = raw.clone()
+    if raw.starts_with("*") {
+        let start = whitespace_end(raw, 1)
+        if start == 1 { return .None }
+        line = raw[start..].clone()
+    }
     let lower = std.text.ascii_lower_str(line)
     if lower.starts_with("breaking change:") || (preset is .Conventional && lower.starts_with("breaking-change:")) {
-        return .Some(line[16..].trim())
+        return .Some(line[whitespace_end(line, 16)..].trim())
     }
     .None
 }
@@ -78,8 +93,9 @@ priv fn header_prefix(header: str, preset: Preset) -> str {
     let end = header.find(": ") catch { std.NotFound { .. } => return "" }
     if header[0..end].contains("(") {
         for i in end + 2..header.len() {
-            if header.byte(i) == 58 && header[i..].starts_with(": ") &&
-                (header[0..i].ends_with(")") || (preset is .Conventional && header[0..i].ends_with(")!"))) { end = i }
+            if header.byte(i) != 58 || !header[i..].starts_with(": ") { continue }
+            if preset is .Conventional && header[0..i].ends_with(")!") { end = i }
+            else if header[0..i].ends_with(")") && (preset is .Angular || !header[0..end].ends_with(")!")) { end = i }
         }
     }
     let prefix = header[0..end].clone()
@@ -167,17 +183,33 @@ priv enum VersionDecision {
     Conflict
 }
 
+priv fn ambiguous_message(message: str) -> bool {
+    for line in message.lines() {
+        if line.trim().starts_with("gpg:") { return true }
+        if line.len() > 2 && line.starts_with("-") && line.ends_with("-") &&
+            in_alphabet(line[1..line.len() - 1], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") { return true }
+    }
+    false
+}
+
+priv fn preview_commits(input: Vec<Commit>) -> Vec<Commit> {
+    let commits: Vec<Commit> = []
+    for c in input {
+        let message = if ambiguous_message(c.message) { c.message.clone() } else { git_message(c.message) }
+        commits.push(Commit { hash: c.hash.clone(), message })
+    }
+    commits
+}
+
 priv fn next_version(base: str, commits: Vec<Commit>, preset: Preset, policy: Policy) -> VersionDecision {
     let v = stable_version(base)
     if v.len() != 3 { return .Invalid }
     let seen = Set.new<str>()
     for c in commits {
         if c.hash.len() != 40 || !in_alphabet(c.hash, "0123456789abcdef") || !seen.insert(c.hash.clone()) { return .Invalid }
-        for line in c.message.lines() {
-            if line.trim().starts_with("gpg:") { return .Conflict }
-            if line.len() > 2 && line.starts_with("-") && line.ends_with("-") &&
-                in_alphabet(line[1..line.len() - 1], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") { return .Conflict }
-        }
+    }
+    for c in commits {
+        if ambiguous_message(c.message) { return .Conflict }
     }
     let bump = select_bump(commits, preset, policy)
     if bump == .None { return .Skip }

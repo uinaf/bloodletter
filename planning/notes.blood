@@ -49,7 +49,7 @@ priv fn issue_link(path: str, id: str, url: str) -> str {
     "[$path#$id](https://github.com/$path/issues/$id)"
 }
 
-priv fn link_issues(text: str, url: str) -> str {
+priv fn link_plain(text: str, url: str) -> str {
     let parts = text.split("#")
     let out = parts[0].clone()
     for i in 1..parts.len() {
@@ -70,6 +70,71 @@ priv fn link_issues(text: str, url: str) -> str {
         out.push("$link${part[n..]}")
     }
     mentions(out)
+}
+
+priv fn bracket_end(text: str, start: u64, open: u8, close: u8) -> u64 {
+    let depth = 1u64
+    for i in start + 1..text.len() {
+        if text.byte(i) == 10 { break }
+        if text.byte(i) == open {
+            if depth == 2 { break }
+            depth += 1
+        }
+        if text.byte(i) == close {
+            depth -= 1
+            if depth == 0 { return i + 1 }
+        }
+    }
+    start
+}
+
+priv fn protected_end(text: str, start: u64) -> u64 {
+    if text.byte(start) == 91 {
+        let end = bracket_end(text, start, 91, 93)
+        if end == start || end == text.len() { return start }
+        if text.byte(end) != 40 && text.byte(end) != 91 { return start }
+        let next = if text.byte(end) == 40 { bracket_end(text, end, 40, 41) } else { bracket_end(text, end, 91, 93) }
+        if next != end { return next }
+    }
+    if text.byte(start) == 96 && (start == 0 || text.byte(start - 1) != 96) {
+        let i = start + 1
+        while i < text.len() && text.byte(i) == 96 { i += 1 }
+        let size = i - start
+        if size > 16 { return start }
+        while i < text.len() && text.byte(i) != 10 {
+            if text.byte(i) != 96 { i += 1; continue }
+            let mark = i
+            while i < text.len() && text.byte(i) == 96 { i += 1 }
+            if i - mark == size { return i }
+        }
+    }
+    if text.byte(start) == 104 && (text[start..].starts_with("https://") || text[start..].starts_with("http://")) {
+        let i = start
+        for c in text[start..].chars() {
+            if js_space(c) { break }
+            i += 1
+            while !text.is_char_boundary(i) { i += 1 }
+        }
+        return i
+    }
+    start
+}
+
+priv fn link_issues(text: str, url: str) -> str {
+    if !text.contains("#") && !text.contains("@") { return text.clone() }
+    let out = ""
+    let start = 0u64
+    let i = 0u64
+    while i < text.len() {
+        let end = protected_end(text, i)
+        if end == i { i += 1; continue }
+        out.push(link_plain(text[start..i], url))
+        out.push(text[i..end])
+        i = end
+        start = end
+    }
+    out.push(link_plain(text[start..], url))
+    out
 }
 
 priv fn issue_footer(message: str, url: str, parsed: bool, inline: str) -> str {
@@ -122,6 +187,18 @@ priv fn section(kind: str, breaking: bool, preset: Preset) -> str {
     kind.clone()
 }
 
+priv fn trailer(line: str) -> bool {
+    let end = 0u64
+    for c in line.chars() {
+        if !word(c) && c != '-' { break }
+        end += 1
+    }
+    if end == 0 || end == line.len() { return false }
+    if line.byte(end) == 58 { return whitespace_end(line, end + 1) > end + 1 }
+    let next = whitespace_end(line, end)
+    next > end && next + 1 < line.len() && line.byte(next) == 35
+}
+
 priv fn breaking_text(message: str, preset: Preset, prefix: str, subject: str) -> Vec<str> {
     let lines = message.lines()
     let notes: Vec<str> = []
@@ -132,12 +209,15 @@ priv fn breaking_text(message: str, preset: Preset, prefix: str, subject: str) -
             if active { notes.push(text.trim()) }
             text = first.clone()
             active = true
+        } else if active && trailer(lines[i]) {
+            notes.push(text.trim())
+            active = false
         } else if active {
             text.push(if lines[i].is_empty() { "\n" } else { "\n  ${lines[i]}" })
         }
     }
     if active { notes.push(text.trim()) }
-    else if prefix.ends_with("!") { notes.push(subject.clone()) }
+    else if notes.is_empty() && prefix.ends_with("!") { notes.push(subject.clone()) }
     notes
 }
 

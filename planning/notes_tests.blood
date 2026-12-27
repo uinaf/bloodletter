@@ -1,5 +1,28 @@
 namespace wax
 
+test "indent migration examples to distinguish them from trailers" {
+    for preset in [Preset.Angular, Preset.Conventional] {
+        let message = "fix: restore\n\nBREAKING CHANGE: config key renamed\n"
+        let example = "Example: see the migration guide\nmore migration steps"
+        assert breaking_text("$message$example", preset, "fix", "restore") == ["config key renamed"]
+        assert breaking_text("$message  $example", preset, "fix", "restore") ==
+            ["config key renamed\n    Example: see the migration guide\n  more migration steps"]
+    }
+}
+
+test "leave code and existing Markdown links intact beside ordinary references" {
+    let text = "see https://example.org/a#1 and `#2` and [#3](https://test.com/#4) then #5"
+    assert link_issues(text, "repo") == "see https://example.org/a#1 and `#2` and [#3](https://test.com/#4) then [#5](repo/issues/5)"
+}
+
+test "breaking notes stop before attribution and issue trailers" {
+    let c = change_record("fix: change\n\nBREAKING CHANGE: removed\n\nCo-authored-by: X <x@example.org>\nCloses #4")
+    for preset in [Preset.Conventional, Preset.Angular] {
+        let notes = release_notes([c.clone()], preset, notes_example())
+        assert !notes.contains("example.org") && notes.contains("closes [#4]") && notes.contains("* removed\n")
+    }
+}
+
 test "keep one issue link per action and repository in first-seen order" {
     let url = "https://github.com/org/project"
     let message = "fix: flag\n\nRefs #9\nRefs #7\nRefs #9\nSee other/repo#9\nCloses #9\nCloses #9"

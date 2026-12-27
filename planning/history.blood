@@ -1,0 +1,125 @@
+namespace wax
+
+@derive(std.Json)
+priv struct Predecessor {
+    priv tag_name: str
+    priv immutable: bool
+    priv draft: bool
+    priv prerelease: bool
+}
+
+priv struct Candidate {
+    priv repo: str
+    priv sha: str
+    priv attempt: str
+    priv cli: bool
+}
+
+priv enum HistoryDecision {
+    Skip
+    Blocked { reason: str }
+    Ready { tag: str, commits: Vec<Commit> }
+}
+
+priv fn release_policy(c: Candidate) -> Policy {
+    if !c.cli { return .Semver }
+    if c.repo == "uinaf/slopwake" { .App } else { .Cli }
+}
+
+priv fn release_preset(c: Candidate) -> Preset {
+    if !c.cli && (c.repo == "uinaf/design" || c.repo == "uinaf/workspace-kit" || c.repo == "uinaf/agent-plugin-stuff") {
+        return .Angular
+    }
+    .Conventional
+}
+
+priv fn numeric_tag(tag: str) -> bool {
+    if !tag.starts_with("v") { return false }
+    let parts = tag[1..].clone().split(".")
+    if parts.len() != 3 { return false }
+    for part in parts { if !in_alphabet(part, "0123456789") { return false } }
+    true
+}
+
+priv fn blocks_release(tag: str, base: Vec<u64>) -> bool {
+    if !numeric_tag(tag) { return false }
+    let parts = stable_version(tag[1..])
+    if parts.len() != 3 { return true }
+    for i in 0..3 {
+        if parts[i] != base[i] { return parts[i] > base[i] }
+    }
+    false
+}
+
+priv fn git(dir: str, move args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("git")
+    cmd.cwd = dir.clone()
+    cmd.args = move args
+    cmd.timeout_ns = 30000000000
+    std.sys.Process.run(cmd)?.stdout
+}
+
+priv fn git_message(raw: str) -> str {
+    let lines: Vec<str> = []
+    for line in raw.trim().lines() {
+        if line[whitespace_end(line, 0)..].starts_with("gpg:") { continue }
+        if !lines.is_empty() && line.starts_with("-") && line.ends_with("-") {
+            let metadata = for c in line.chars() { if word(c) { break true } } else { false }
+            if metadata { break }
+        }
+        lines.push(line.clone())
+    }
+    let message = std.text.join(lines, "\n").trim()
+    if excluded(raw) && !excluded(message) { return "$message\n\n[skip release]" }
+    message
+}
+
+priv fn release_history(c: Candidate, dir: str) -> HistoryDecision needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let latest = std.json.decode<Predecessor>(get("repos/${c.repo}/releases/latest")?)?
+    let tag = latest.tag_name.clone()
+    if !latest.immutable || latest.draft || latest.prerelease || !numeric_tag(tag) {
+        return .Blocked { reason: "Expected an immutable stable release." }
+    }
+    let version = stable_version(tag[1..])
+    if version.len() != 3 { return .Blocked { reason: "Invalid stable release version." } }
+    if git(dir, ["rev-parse", "--is-shallow-repository"])?.trim() != "false" {
+        return .Blocked { reason: "Fetch full history and all tags before planning." }
+    }
+    for other in git(dir, ["tag", "--list"])?.lines() {
+        if blocks_release(other, version) {
+            return .Blocked { reason: "Reconcile $other with its original run before planning." }
+        }
+    }
+    let _ = git(dir, ["merge-base", "--is-ancestor", c.sha.clone(), "refs/remotes/origin/main"]) catch {
+        std.sys.Nonzero { output } => {
+            if output.status == (.Code { code: 1 }) { return .Blocked { reason: "Candidate is outside origin/main." } }
+            fail std.sys.Nonzero { output }
+        },
+        _ => ?,
+    }
+    let base = git(dir, ["rev-parse", "refs/tags/$tag^{commit}"])?.trim()
+    let remote = std.json.decode<ObjectRef>(get("repos/${c.repo}/commits/tags/$tag")?)?
+    if base != remote.sha { return .Blocked { reason: "Local $tag differs from GitHub." } }
+    let common = git(dir, ["merge-base", base.clone(), c.sha.clone()])?.trim()
+    if common == c.sha {
+        if c.attempt != "1" {
+            for existing in git(dir, ["tag", "--points-at", c.sha.clone()])?.lines() {
+                if numeric_tag(existing) {
+                    return .Blocked { reason: "Already tagged. Inspect the original artifacts instead of replanning." }
+                }
+            }
+        }
+        return .Skip
+    }
+    if common != base { return .Blocked { reason: "Release and candidate histories diverged." } }
+    let log = git(dir, ["log", "-z", "--format=%H%x00%B", "$base..${c.sha}"])?
+    let fields = log.split("\0")
+    if fields.len() < 3 || fields[0] != c.sha || fields.len() % 2 != 1 || !fields[fields.len() - 1].is_empty() {
+        return .Blocked { reason: "Incomplete Git history." }
+    }
+    let commits: Vec<Commit> = []
+    for i in 0..fields.len() / 2 {
+        commits.push(Commit { hash: fields[i * 2].clone(), message: git_message(fields[i * 2 + 1]) })
+    }
+    .Ready { tag, commits }
+}

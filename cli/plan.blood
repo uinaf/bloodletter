@@ -1,0 +1,44 @@
+namespace wax
+
+priv fn plan_release(kind: str, dir: str) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let c = Candidate {
+        repo: std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
+        sha: std.sys.Env.var("GITHUB_SHA") ?? ""
+        attempt: std.sys.Env.var("GITHUB_RUN_ATTEMPT") ?? ""
+        cli: kind == "cli"
+    }
+    let names = c.repo.split("/")
+    if (!c.cli && kind != "npm") || (std.sys.Env.var("GITHUB_REF") ?? "") != "refs/heads/main" ||
+        (std.sys.Env.var("GITHUB_EVENT_NAME") ?? "") != "push" || !valid_run(c.attempt) ||
+        c.sha.len() != 40 || !in_alphabet(c.sha, "0123456789abcdef") ||
+        (!(c.cli && c.repo == "uinaf/.github") && (names.len() != 2 || !leaf(names[0]) || names[0].contains(".") || !leaf(names[1]))) {
+        return .Usage
+    }
+    match release_history(c, dir)? {
+        .Skip => .Skip,
+        .Blocked { reason } => { std.sys.Stdio.eprintln(reason); .Reconcile },
+        .Ready { tag, commits } => {
+            let preset = release_preset(c)
+            match next_version(tag[1..], commits, preset, release_policy(c)) {
+                .Skip => .Skip,
+                .Invalid => .Conflict,
+                .Conflict => .Conflict,
+                .Planned { major, minor, patch } => {
+                    let .Some(output) = std.sys.Env.var("GITHUB_OUTPUT") else { return .Usage }
+                    let _ = command("gh", ["release", "verify", tag.clone(), "-R", c.repo.clone()], 30)?
+                    let date = command("date", ["-u", "+%Y-%m-%d"])?
+                    if !notes_source(c.repo, date) { return .Conflict }
+                    let version = "$major.$minor.$patch"
+                    let ctx = NotesContext { tag: tag.clone(), version: version.clone(), repo: c.repo.clone(), date }
+                    std.sys.write_text("notes.md", release_notes(commits, preset, ctx))?
+                    let hash = digest("notes.md")?
+                    if !sha256_digest(hash) { return .Conflict }
+                    let fd = std.sys.Fs.open(output, .Append)?
+                    defer std.sys.Fs.close(move fd)?
+                    std.sys.Fs.write_all(fd, "previous=$tag\nversion=$version\nnotes_digest=$hash\n")?
+                    .Planned { major: major, minor: minor, patch: patch }
+                },
+            }
+        },
+    }
+}

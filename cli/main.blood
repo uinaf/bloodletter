@@ -38,6 +38,7 @@ priv fn close(move fd: std.os.Fd) needs { std.sys.Fs, std.sys.Stdio } {
 }
 
 priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+    if args.len() == 3 && args[0] == "plan" { return plan_release(args[1], args[2])? }
     if !args.is_empty() && (args[0] == "plan-version" || args[0] == "plan-notes") { return version_plan(args)? }
     if args.len() == 1 && args[0] == "inspect-npm" { return inspect_npm()? }
     if args.len() >= 4 && args[0] == "inspect-ghcr" {
@@ -122,6 +123,9 @@ priv fn publication_result(progress: Progress) -> Outcome {
 priv fn help() -> str {
     r#"Usage: wax COMMAND [ARGUMENTS]
 
+Plan a main push in GitHub Actions:
+  plan cli|npm CHECKOUT         Write notes.md and step outputs when due
+
 Preview a release from a JSON array of {hash, message} on stdin, newest first:
   plan-version PRESET POLICY TAG
   plan-notes PRESET POLICY TAG OWNER/REPO YYYY-MM-DD
@@ -155,8 +159,8 @@ priv fn diagnostic(args: Vec<str>, state: Outcome) -> str {
         }
         if state == .Conflict { return "Compare the release with verified.json and notes.md. Never move the tag or replace an upload." }
     }
-    if (args[0] == "plan-version" || args[0] == "plan-notes") && state == .Conflict {
-        return "Check for GPG output, metadata fields or version overflow. Compare with the shared planner."
+    if (args[0] == "plan" || args[0] == "plan-version" || args[0] == "plan-notes") && state == .Conflict {
+        return "Check for GPG output, metadata fields or version overflow."
     }
     if args[0] == "inspect" && state == .Conflict { return "Compare the tag, signed subjects and files with verified.json. For workflow releases, check the exact notes.md bytes." }
     ""

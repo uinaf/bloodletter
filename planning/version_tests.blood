@@ -1,5 +1,19 @@
 namespace wax
 
+test "a later subject delimiter cannot hide a breaking header" {
+    let header = "fix(api)!: replace foo(): use bar"
+    assert change(header, .Conventional, .Semver) == .Major
+    assert header_prefix(header, .Conventional) == "fix(api)!"
+    assert change(header, .Angular, .Semver) == .Patch
+}
+
+test "breaking bullets accept JavaScript whitespace" {
+    for preset in [Preset.Angular, Preset.Conventional] {
+        assert change("fix: endpoint\n\n* BREAKING CHANGE: remove endpoint", preset, .Semver) == .Major
+        assert change("fix: endpoint\n\n*BREAKING CHANGE: remove endpoint", preset, .Semver) == .Patch
+    }
+}
+
 priv fn change_record(message: str) -> Commit {
     Commit { hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", message: message.clone() }
 }
@@ -75,6 +89,10 @@ test "reject ambiguous history and versions outside the planner range" {
     assert next_version("1.0.9007199254740991", fix, .Angular, .Semver) == .Conflict
     assert next_version("1.0.0", [change_record("fix: a"), change_record("fix: b")], .Angular, .Semver) == .Invalid
     for unsupported in ["gpg: signature\nfeat: change", "docs: change\n-tag-\nFix"] {
-        assert next_version("1.0.0", [change_record(unsupported)], .Angular, .Semver) == .Conflict
+        let commits = preview_commits([change_record(unsupported)])
+        assert next_version("1.0.0", commits, .Angular, .Semver) == .Conflict
+        assert next_version("bad", commits, .Angular, .Semver) == .Invalid
+        let bad = Commit { hash: "bad", message: unsupported.clone() }
+        assert next_version("1.2.3", preview_commits([bad]), .Conventional, .Cli) == .Invalid
     }
 }
