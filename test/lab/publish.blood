@@ -52,6 +52,15 @@ priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, 
 }
 
 priv fn publish() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    for flag in ["--help", "-h", "help"] {
+        let cmd = std.sys.command(std.sys.Fs.resolve("../../wax")?)
+        cmd.args = [flag.clone()]
+        cmd.env = .Some([])
+        cmd.timeout_ns = 5000000000
+        let out = std.sys.Process.run_status(cmd)?
+        assert out.status == .Code { code: 0 } && out.stderr.is_empty()
+        assert out.stdout.starts_with("Usage: wax ") && out.stdout.contains("plan-notes") && out.stdout.contains("inspect-npm")
+    }
     for invalid in ["GITHUB_REPOSITORY=other/repo", "GITHUB_SHA=0000000000000000000000000000000000000000",
         "GITHUB_REF=refs/heads/other", "GITHUB_EVENT_NAME=pull_request", "GITHUB_WORKFLOW_REF=other",
         "GITHUB_ACTIONS=", "GH_TOKEN="] {
