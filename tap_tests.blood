@@ -1,4 +1,4 @@
-namespace bloodletter
+namespace wax
 
 test "tap binds the universal app cask to one ZIP and never downgrades" {
     let p = example()

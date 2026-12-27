@@ -1,4 +1,4 @@
-namespace bloodletter
+namespace wax
 
 @derive(Copy, std.Eq)
 priv enum Outcome {

@@ -7,6 +7,7 @@
 *.o
 *.obj
 /bloodletter
+/wax
 /input/
 /verified.json
 /notes.md

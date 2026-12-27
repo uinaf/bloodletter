@@ -1,6 +1,6 @@
 Package {
-    name: "bloodletter"
-    entry: "bloodletter.main"
+    name: "wax"
+    entry: "wax.main"
     toolchain: "0.0.23"
     caps: [.Fs, .Process, .Stdio, .Env]
 }

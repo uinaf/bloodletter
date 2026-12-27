@@ -14,8 +14,8 @@ test "only canonical release versions and supported Linux targets name archives"
 test "collection binds the sorted archive checksums and their exact file bytes to the release" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("input")?
-        let arm = "bloodletter-1.2.3-linux-arm64.tar.gz"
-        let x64 = "bloodletter-1.2.3-linux-x64.tar.gz"
+        let arm = "wax-1.2.3-linux-arm64.tar.gz"
+        let x64 = "wax-1.2.3-linux-x64.tar.gz"
         std.sys.write_text("input/$x64", "abc\n")?
         std.sys.write_text("input/$arm", "")?
         collect("1.2.3", "org/tool", "commit")?
@@ -28,15 +28,15 @@ test "collection binds the sorted archive checksums and their exact file bytes t
         assert plan.assets[0].name == arm && plan.assets[0].digest == "sha256:$a"
         assert plan.assets[1].name == x64 && plan.assets[1].digest == "sha256:$x"
         assert plan.assets[2].name == "SHA256SUMS"
-        assert plan.assets[2].digest == "sha256:66d2bf5baace8b829b93f4f6d587de8ab16563f73c19e14a0ce9107196241750"
+        assert plan.assets[2].digest == "sha256:01590ffad1399ec3f5e2c585f101377b96bb5013db854cc158bd2fa7e9cd927c"
     }
 }
 
 test "collection rejects a different version before writing either output" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("input")?
-        std.sys.write_text("input/bloodletter-1.2.3-linux-arm64.tar.gz", "")?
-        std.sys.write_text("input/bloodletter-1.2.2-linux-x64.tar.gz", "")?
+        std.sys.write_text("input/wax-1.2.3-linux-arm64.tar.gz", "")?
+        std.sys.write_text("input/wax-1.2.2-linux-x64.tar.gz", "")?
         let rejected = try { collect("1.2.3", "org/tool", "commit")?; false } catch {
             Rejected { .. } => true,
             _ => ?,

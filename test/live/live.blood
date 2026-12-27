@@ -19,7 +19,7 @@ priv fn require(ok: bool, label: str) needs { std.sys.Stdio } fails { Mismatch }
 priv fn trial(dir: str, plan: Plan, label: str, move args: Vec<str>, expected: str, code: u8)
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, Mismatch } {
-    let cmd = std.sys.command(std.sys.Fs.resolve("../../bloodletter")?)
+    let cmd = std.sys.command(std.sys.Fs.resolve("../../wax")?)
     cmd.cwd = "$dir/$label"
     cmd.timeout_ns = if args[0] == "history" { 60000000000 } else { 180000000000 }
     cmd.args = move args

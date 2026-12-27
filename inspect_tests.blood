@@ -1,4 +1,4 @@
-namespace bloodletter
+namespace wax
 
 priv layer LateProof(move message: str): std.sys.Process needs { std.sys.Process } {
     let waits: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)

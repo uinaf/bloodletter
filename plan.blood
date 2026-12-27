@@ -1,4 +1,4 @@
-namespace bloodletter
+namespace wax
 
 @derive(std.Json, std.Eq)
 priv struct Asset {

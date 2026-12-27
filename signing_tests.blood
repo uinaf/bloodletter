@@ -1,4 +1,4 @@
-namespace bloodletter
+namespace wax
 
 priv layer ApplePolicy: std.sys.Process needs { std.sys.Process } {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output {

@@ -1,4 +1,4 @@
-namespace bloodletter
+namespace wax
 
 @derive(std.Eq)
 priv enum Tap {

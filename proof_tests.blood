@@ -1,4 +1,4 @@
-namespace bloodletter
+namespace wax
 
 test "signed subjects require exactly one source and each asset once, with no extra fields" {
     let plan = Plan {
