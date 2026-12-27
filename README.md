@@ -6,11 +6,11 @@ Wax plans, publishes and verifies software releases. It’s a command-line tool
 written in [Blood](https://github.com/anomalyco/blood).
 
 What comes after `v1.2.3` if the only change is a fix?
-[Install Wax](#install), then try this offline:
+[Install Wax](#install), then run this offline from the directory containing `wax`:
 
 ```sh
 echo '[{"hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","message":"fix: restore"}]' |
-  wax plan-version conventionalcommits semver v1.2.3
+  ./wax plan-version conventionalcommits semver v1.2.3
 ```
 
 ```json
