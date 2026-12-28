@@ -7,6 +7,10 @@ test "dotfiles keeps its patch rules and limits ordinary publication to main pus
     let policy = release_policy(Candidate { repo: p.repo.clone(), sha: p.sha.clone(), attempt: "1", cli: true })
     for kind in ["chore", "build", "refactor", "revert", "fix", "perf"] {
         assert change("$kind: update", .Conventional, policy) == .Patch
+        let ctx = notes_example()
+        ctx.repo = p.repo.clone()
+        let commits: Vec<Commit> = [Commit { hash: p.sha.clone(), message: "$kind: update" }]
+        assert release_notes(commits, .Conventional, ctx).contains("* update (")
     }
     for kind in ["docs", "test", "ci"] { assert change("$kind: update", .Conventional, policy) == .None }
     assert change("feat: update", .Conventional, policy) == .Minor
@@ -47,10 +51,16 @@ test "native dispatch binds three archive pins and cannot take over latest" {
         }
         std.sys.write_text("input/SHA256SUMS", sums)?
         assert prepare(p.clone(), "SHA256SUMS", files)? == .Complete
+        std.sys.Fs.remove("verified.json")?
+        assert prepare(p.clone(), "SHA256SUMS", files)? == .Complete
         let plan = std.json.decode<Plan>(std.sys.Fs.read_text("verified.json")?)?
         assert authorized(plan, ctx)
         let release = std.json.decode<NativePublication>(publication(plan, std.sys.Fs.read_text("notes.md")?))?
         assert release.make_latest == "false" && release.name == "Native bootstrap 1.2.3"
+        std.sys.Fs.remove("verified.json")?
+        std.sys.write_text("notes.md", "changed")?
+        assert prepare(p.clone(), "SHA256SUMS", files)? == .Conflict
+        assert std.sys.Fs.read_text("notes.md")? == "changed"
         ctx.event = "push"
         assert !authorized(plan, ctx)
         std.sys.write_text("input/Linux-x86_64.pin", std.sys.Fs.read_text("input/Darwin-arm64.pin")?)?

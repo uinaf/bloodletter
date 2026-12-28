@@ -67,6 +67,10 @@ priv fn native_bootstrap(p: Plan) -> bool {
     p.repo == "altaywtf/dotfiles" && p.tag.starts_with("native/v")
 }
 
+priv fn native_notes(p: Plan) -> str {
+    "Native bootstrap from ${p.sha}. Checkout pins advance separately."
+}
+
 priv fn workflow_repo(p: Plan) -> bool {
     p.repo == "uinaf/.github" || (p.repo == "altaywtf/dotfiles" && p.tag.starts_with("v"))
 }

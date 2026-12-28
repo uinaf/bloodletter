@@ -72,7 +72,7 @@ priv fn published(p: Plan) -> Option<Release> needs { std.sys.Process } fails { 
 priv fn inspect(p: Plan, notes: str = "") -> Outcome needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     if !valid(p) { return .Conflict }
     let .Some(release) = published(p)? else { return .Conflict }
-    if workflow_repo(p) && (notes.trim().is_empty() || release.body != notes) { return .Conflict }
+    if (workflow_repo(p) || native_bootstrap(p)) && (notes.trim().is_empty() || release.body != notes) { return .Conflict }
     evidence(p, release, "received")?
 }
 
@@ -108,8 +108,10 @@ priv fn prepare(move p: Plan, manifest: str, archives: Vec<str>) -> Outcome need
     }
     if !valid(p) || !checksums(p, "input")? { return .Conflict }
     if native_bootstrap(p) {
-        if std.sys.Fs.exists("notes.md")? { return .Conflict }
-        std.sys.write_text("notes.md", "Native bootstrap from ${p.sha}. Checkout pins advance separately.")?
+        let notes = native_notes(p)
+        if std.sys.Fs.exists("notes.md")? {
+            if std.sys.Fs.read_text("notes.md")? != notes { return .Conflict }
+        } else { std.sys.write_text("notes.md", notes)? }
     }
     std.sys.write_text("verified.json", std.json.encode(p))?
     .Complete
@@ -162,6 +164,7 @@ priv fn release_proof(p: Plan) -> str needs { std.sys.Process } fails { std.sys.
 
 priv fn evidence(p: Plan, release: Release, dir: str) -> Outcome needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     if decide(p, "", release) != .Complete { return .Conflict }
+    if native_bootstrap(p) && release.body != native_notes(p) { return .Conflict }
     let repo = "github.com/${p.repo}"
     let proof = release_proof(p)?
     if !signed(proof, p)? { return .Conflict }
