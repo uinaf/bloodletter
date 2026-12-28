@@ -41,6 +41,9 @@ priv fn close(move fd: std.os.Fd) needs { std.sys.Fs, std.sys.Stdio } {
 
 priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
     if args.len() == 3 && args[0] == "plan" { return plan_release(args[1], args[2])? }
+    if args.len() == 3 && args[0] == "plan-track" && leaf(args[1]) { return plan_release("cli", args[2], args[1])? }
+    if args.len() == 2 && args[0] == "check-binding" { return check_binding(args[1])? }
+    if args.len() == 3 && args[0] == "bind-version" { return bind_version(args[1], args[2])? }
     if !args.is_empty() && (args[0] == "plan-version" || args[0] == "plan-notes") { return version_plan(args)? }
     if args.len() == 1 && args[0] == "inspect-npm" { return inspect_npm()? }
     if args.len() == 1 && (args[0] == "reserve-npm" || args[0] == "finalize-npm") {
@@ -146,6 +149,9 @@ priv fn help() -> str {
 
 Plan a main push in GitHub Actions:
   plan cli|npm CHECKOUT         Write notes.md and step outputs when due
+  plan-track TRACK CHECKOUT     Plan from wax.json at the source commit
+  bind-version TRACK VERSION    Bind a manual secondary track to its source
+  check-binding DIGEST          Check binding.json against source and notes
 
 Preview a release from a JSON array of {hash, message} on stdin, newest first:
   plan-version PRESET POLICY TAG

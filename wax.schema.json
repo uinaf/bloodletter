@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Wax release configuration v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "tracks"],
+  "properties": {
+    "version": { "const": 1 },
+    "tracks": {
+      "type": "array", "minItems": 1, "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "if": { "properties": { "latest": { "const": true } } },
+        "then": { "properties": { "prefix": { "const": "v" } } },
+        "else": { "properties": { "prefix": { "not": { "const": "v" } }, "notes": { "pattern": "\\{sha\\}" } } },
+        "required": ["name", "prefix", "preset", "patch", "preOne", "latest", "title", "notes", "manifest", "assets", "package", "destination"],
+        "properties": {
+          "name": { "$ref": "#/$defs/name" },
+          "prefix": { "type": "string", "pattern": "^([A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_.-]*v$" },
+          "preset": { "enum": ["angular", "conventionalcommits"] },
+          "patch": {
+            "description": "Additional commit types that trigger a patch release.",
+            "type": "array", "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[a-z]+$", "not": { "enum": ["feat", "feature"] } }
+          },
+          "preOne": { "type": "boolean", "description": "Treat breaking changes as minor while major is zero." },
+          "latest": { "type": "boolean" },
+          "title": { "type": "string", "pattern": "\\{(tag|version)\\}", "maxLength": 512 },
+          "notes": { "type": "string", "pattern": "^commits$|\\{sha\\}", "maxLength": 512 },
+          "manifest": { "$ref": "#/$defs/optionalName" },
+          "assets": {
+            "type": "array", "uniqueItems": true, "maxItems": 64,
+            "items": { "type": "string", "pattern": "^([A-Za-z0-9_.-]|\\{version\\})+\\.(tar\\.gz|zip|pin)$" }
+          },
+          "package": { "type": "string", "pattern": "^$|^(@[a-z0-9_][a-z0-9_.-]*/)?[a-z0-9_][a-z0-9_.-]*$" },
+          "destination": { "$ref": "#/$defs/optionalName" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "name": { "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$" },
+    "optionalName": { "anyOf": [{ "const": "" }, { "$ref": "#/$defs/name" }] }
+  }
+}

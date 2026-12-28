@@ -19,8 +19,7 @@ priv struct Commit { priv hash: str, priv message: str }
 
 @derive(Copy)
 priv enum Preset { Angular, Conventional }
-@derive(Copy)
-priv enum Policy { Semver, Cli, App, Dotfiles }
+priv enum Policy { Semver, Cli, App, Configured { patch: Vec<str>, pre_one: bool } }
 @derive(Copy, std.Eq)
 priv enum Bump { None, Patch, Minor, Major }
 
@@ -84,7 +83,7 @@ priv fn change(message: str, preset: Preset, policy: Policy) -> Bump {
     if prefix.ends_with("!") { return .Major }
     let kind = prefix.split("(")[0].clone()
     if kind == "feat" || kind == "FEAT" { return .Minor }
-    if policy is .Dotfiles && (kind == "chore" || kind == "build" || kind == "refactor" || kind == "revert") { return .Patch }
+    if policy is .Configured { patch, .. } && patch.contains(kind) { return .Patch }
     if kind == "fix" || kind == "FIX" || kind == "perf" ||
         (policy is .App && kind == "refactor") { return .Patch }
     .None
@@ -216,7 +215,8 @@ priv fn next_version(base: str, commits: Vec<Commit>, preset: Preset, policy: Po
     }
     let bump = select_bump(commits, preset, policy)
     if bump == .None { return .Skip }
-    if policy is .Cli && v[0] == 0 && bump == .Major { bump = .Minor }
+    let minor_break = if policy is .Configured { pre_one, .. } { pre_one } else { policy is .Cli }
+    if minor_break && v[0] == 0 && bump == .Major { bump = .Minor }
     let index: u64 = if bump == .Major { 0 } else if bump == .Minor { 1 } else { 2 }
     if v[index] == 9007199254740991 { return .Conflict }
     v[index] += 1
