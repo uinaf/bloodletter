@@ -190,7 +190,10 @@ priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.
                 std.sys.Fs.symlink(std.sys.Process.self_path()?, "${s.dir}/bin/$tool")?
             }
             std.sys.Fs.symlink("/usr/bin/shasum", "${s.dir}/bin/shasum")?
-            if run.mode.ends_with("-npm") { std.sys.Fs.symlink("/usr/bin/tar", "${s.dir}/bin/tar")? }
+            if run.mode.ends_with("-npm") {
+                // GNU tar launches gzip through PATH.
+                for tool in ["tar", "gzip"] { std.sys.Fs.symlink("/usr/bin/$tool", "${s.dir}/bin/$tool")? }
+            }
             std.sys.write_text("${s.dir}/notes.md", s.notes)?
             std.sys.write_text("${s.dir}/other/notes.md", s.notes)?
         }
