@@ -343,6 +343,16 @@ skipped the writer. Otherwise it can only confirm a completed release.
 If the writer failed during setup, even before a write, a retry only reads.
 If no tag or draft exists, the next eligible push can publish the pending changes.
 
+Wax discards overlapping release pages and starts again at page one. All
+visibility checks share three retries (1, 2 and 4 seconds). The publisher
+reserves up to 2,400 HTTP reads, counting possible curl retries and download
+redirects in advance. It stops scheduling requests when their timeouts would
+reach the five-minute deadline. A rescan never repeats a write.
+
+Look for `phase=publish` in stderr. A response includes the HTTP status and
+GitHub request ID when available. A sending line alone leaves the outcome
+unknown. Missing logs cannot rule out a request. Never replay an uncertain write.
+
 Compare any tag or draft with the run's `verified.json`. Match the draft ID
 to `Draft creation response ID` in the original publisher log. If the response
 was lost or the ID differs, stop and escalate. A completed release

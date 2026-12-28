@@ -305,6 +305,12 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
         let created = before == 0 && !s.changes.is_empty() && !(s.fault == "loss" && s.boundary == 1)
         if created { check(s, out.stderr.contains("Draft creation response ID: $id\n"), "missing draft ID $id") }
         else { check(s, !out.stderr.contains("Draft creation response ID:"), "unexpected draft ID") }
+        if s.fault == "status" {
+            check(s, out.stderr.contains("phase=publish attempt=1 status=${s.status} request_id=A1:B2:CD"), "missing PATCH receipt")
+        }
+        if s.fault == "old first" || s.fault == "post shift" || s.fault == "duplicate id" {
+            check(s, out.stderr.contains("phase=inventory reason=duplicate-id page=2"), "missing overlap diagnostic")
+        }
     }
     let code: u8 = if got == "complete" || got == "superseded" { 0 } else { 1 }
     check(s, out.status == .Code { code }, "expected exit $code")
