@@ -2,5 +2,5 @@ Package {
     name: "wax"
     entry: "wax.main"
     toolchain: "0.0.23"
-    caps: [.Fs, .Process, .Stdio, .Env]
+    caps: [.Fs, .Process, .Stdio, .Env, .Clock]
 }

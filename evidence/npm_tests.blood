@@ -204,7 +204,7 @@ test "npm GitHub writers require the exact skipped step after setup failure" {
 
 test "npm decisions permit only fresh reservations and proven skipped writers" {
     let p = npm_example()
-    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.SystemStdio } {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.SystemStdio, std.sys.Clock.Live } {
         std.sys.Env.Test.set("GITHUB_REF", "refs/heads/main")
         std.sys.Env.Test.set("GITHUB_EVENT_NAME", "push")
         std.sys.Env.Test.set("GITHUB_REPOSITORY", p.repo)

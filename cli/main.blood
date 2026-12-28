@@ -39,7 +39,7 @@ priv fn close(move fd: std.os.Fd) needs { std.sys.Fs, std.sys.Stdio } {
     std.sys.Fs.close(move fd) catch { std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("close failed: $path") }
 }
 
-priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
     if args.len() == 3 && args[0] == "plan" { return plan_release(args[1], args[2])? }
     if !args.is_empty() && (args[0] == "plan-version" || args[0] == "plan-notes") { return version_plan(args)? }
     if args.len() == 1 && args[0] == "inspect-npm" { return inspect_npm()? }
@@ -122,7 +122,8 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.s
     defer close(move fd)
     std.sys.Fs.lock(fd, .Exclusive)?
     let plan = std.json.decode<Plan>(std.sys.Fs.read_text("verified.json")?)?
-    publication_result(step(plan, args[1], mode, .Simulator)?)
+    let budget = publication_budget()
+    publication_result(step(plan, args[1], mode, .Simulator, mut budget)?)
 }
 
 priv fn publication_result(progress: Progress) -> Outcome {
@@ -131,6 +132,7 @@ priv fn publication_result(progress: Progress) -> Outcome {
         .Inspect => .Inspect,
         .Advanced { .. } => .Inspect,
         .Wait => .Wait,
+        .Overlap => .Reconcile,
         .Unresolved => .Unresolved,
         .Reconcile => .Reconcile,
         .Conflict => .Conflict,
@@ -202,7 +204,7 @@ priv fn diagnostic(args: Vec<str>, state: Outcome) -> str {
     ""
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let args = std.os.args()
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
         std.sys.Stdio.write_out(help()) catch { std.sys.IoError { .. } => return 2 }
