@@ -38,6 +38,7 @@ priv fn configured_dispatch(fault: str) needs { Host } fails { std.sys.IoError, 
         if request.starts_with("PATCH ") { patches += 1 }
     }
     assert patches == 1 && downloads == (if fault == "upload lag" { 14 } else { 35 })
+    assert std.sys.Fs.read_text("${s.dir}/waits")? == "1 2 4 "
     assert s.release.immutable && s.release.assets.len() == 7 && s.release.body == s.notes
     attestations(s)?
     let start = s.traffic.len()

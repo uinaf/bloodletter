@@ -13,9 +13,7 @@ description = "Check and build the Linux release helper"
 dir = "packaging"
 env.BLOOD_NO_VERDICT_CACHE = "1"
 run = [
-  "blood check",
-  "blood lint",
-  "blood test --release",
+  "mise run unit:packaging",
   "blood build --release -o ./.blood/release-tool",
 ]
 
@@ -34,10 +32,10 @@ run = "blood run --release -- measure"
 description = "Exercise the compiled CLI on a local socket"
 dir = "test/lab"
 run = [
-  "blood check",
-  "blood lint",
-  "blood test --release",
-  "blood run --release",
+  "mise run unit:lab",
+  "blood build --release -o .blood/lab",
+  ".blood/lab groups > .blood/groups",
+  "xargs -n 1 -P 3 .blood/lab < .blood/groups",
 ]
 
 [tasks.check-live]
@@ -48,15 +46,43 @@ run = ["blood check", "blood lint"]
 [tasks.first]
 description = "Check the fixed CLI canary release record"
 dir = "test/first"
-run = ["blood check", "blood lint", "blood test --release", "blood build --release -o .blood/first"]
+run = ["mise run unit:first", "blood build --release -o .blood/first"]
+
+[tasks."unit:wax"]
+hide = true
+run = ["blood check", "blood lint", "blood test --release"]
+
+[tasks."unit:packaging"]
+hide = true
+dir = "packaging"
+run = ["blood check", "blood lint", "blood test --release"]
+
+[tasks."unit:first"]
+hide = true
+dir = "test/first"
+run = ["blood check", "blood lint", "blood test --release"]
+
+[tasks."unit:lab"]
+hide = true
+dir = "test/lab"
+run = ["blood check", "blood lint", "blood test --release"]
+
+[tasks."verify:fast"]
+description = "Check, lint and unit test every package without building release binaries"
+env.BLOOD_NO_VERDICT_CACHE = "1"
+run = [
+  "mise run unit:wax",
+  "mise run check-live",
+  "mise run unit:packaging",
+  "mise run unit:first",
+  "mise run unit:lab",
+]
 
 [tasks.verify]
 description = "Check Blood and run isolated delivery and recovery trials"
 env.BLOOD_NO_VERDICT_CACHE = "1"
 run = [
-  "blood check",
-  "blood lint",
-  "blood test --release",
+  "mise run unit:wax",
   "mise run build",
   "mise run packaging",
   "mise run check-live",

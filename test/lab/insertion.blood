@@ -116,6 +116,8 @@ priv fn replay(fault: str, status: u64, existing: u64 = 101) needs { Host } fail
     let accepted = !stopped && status == 0 && fault != "before patch" && fault != "concurrent"
     let want = if lost || fault == "missing id" { "unresolved" } else if stopped || status != 0 { "reconcile" } else { "complete" }
     act(mut s, writer("1"), want)?
+    if fault == "duplicate id" { assert std.sys.Fs.read_text("${s.dir}/waits")? == "1 2 4 " }
+    if fault == "old first" || fault == "post shift" { assert std.sys.Fs.read_text("${s.dir}/waits")? == "1 " }
     if native || fault == "success" || status != 0 || fault == "after success" { inventory_counts(s, true, start)? }
     if native { attestations(s)? }
     if fault == "post shift" {
