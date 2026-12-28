@@ -53,7 +53,7 @@ test "native dispatch binds three archive pins and cannot take over latest" {
         assert prepare(p.clone(), "SHA256SUMS", files)? == .Complete
         std.sys.Fs.remove("verified.json")?
         assert prepare(p.clone(), "SHA256SUMS", files)? == .Complete
-        let plan = std.json.decode<Plan>(std.sys.Fs.read_text("verified.json")?)?
+        let plan = decode_plan(std.sys.Fs.read_text("verified.json")?)?
         assert authorized(plan, ctx)
         let release = std.json.decode<NativePublication>(publication(plan, std.sys.Fs.read_text("notes.md")?))?
         assert release.make_latest == "false" && release.name == "Native bootstrap 1.2.3"

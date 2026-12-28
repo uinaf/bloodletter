@@ -58,6 +58,8 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.s
         return .Conflict
     }
     if args.len() == 4 && args[0] == "authorize" { return authorize_operation(args[1], args[2], args[3])? }
+    if (args.len() == 3 && args[0] == "prepare-track") ||
+        (args.len() == 4 && (args[0] == "publish-track" || args[0] == "inspect-track")) { return track_operation(args)? }
     if args.len() == 3 && args[0] == "bind-version" { return bind_version(args[1], args[2])? }
     if !args.is_empty() && (args[0] == "plan-version" || args[0] == "plan-notes") { return version_plan(args)? }
     if args.len() == 1 && args[0] == "inspect-npm" { return inspect_npm()? }
@@ -80,7 +82,7 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.s
     if args.len() == 4 && args[0] == "verify-macos" { return verify_macos(args[1], args[2], args[3])? }
     if args.len() == 2 && args[0] == "formula" { return formula_delivery(args[1])? }
     if args.len() == 2 && args[0] == "tap" {
-        let plan = std.json.decode<Plan>(std.sys.Fs.read_text("verified.json")?)?
+        let plan = decode_plan(std.sys.Fs.read_text("verified.json")?)?
         return propose(plan, args[1])?
     }
     if !args.is_empty() && (args[0] == "verify" || args[0] == "prepare" || args[0] == "prepare-workflow") {
@@ -96,12 +98,12 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.s
         return verify(move source, args[4], archives)?
     }
     if args.len() == 3 && args[0] == "history" {
-        let plan = std.json.decode<Plan>(std.sys.Fs.read_text("verified.json")?)?
+        let plan = decode_plan(std.sys.Fs.read_text("verified.json")?)?
         if history(plan, args[1], args[2], .GitHub)? { return .Eligible }
         return .Reconcile
     }
     if args.len() == 1 && args[0] == "inspect" {
-        let plan = std.json.decode<Plan>(std.sys.Fs.read_text("verified.json")?)?
+        let plan = decode_plan(std.sys.Fs.read_text("verified.json")?)?
         let notes = if workflow_repo(plan) { std.sys.Fs.read_text("notes.md")? } else { "" }
         if native_bootstrap(plan) && std.sys.Fs.exists("received")? {
             let scratch = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "inspect")?
@@ -111,7 +113,7 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.s
         return inspect(plan, notes)?
     }
     if args.len() == 1 && (args[0] == "deliver" || args[0] == "publish") {
-        let plan = std.json.decode<Plan>(std.sys.Fs.read_text("verified.json")?)?
+        let plan = decode_plan(std.sys.Fs.read_text("verified.json")?)?
         let run = std.sys.Env.var("GITHUB_RUN_ID") ?? ""
         let attempt = std.sys.Env.var("GITHUB_RUN_ATTEMPT") ?? ""
         if args[0] == "publish" {
@@ -132,7 +134,7 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.s
     let fd = std.sys.Fs.open("lock", .ReadWriteCreateNoFollow)?
     defer close(move fd)
     std.sys.Fs.lock(fd, .Exclusive)?
-    let plan = std.json.decode<Plan>(std.sys.Fs.read_text("verified.json")?)?
+    let plan = decode_plan(std.sys.Fs.read_text("verified.json")?)?
     let budget = publication_budget()
     publication_result(step(plan, args[1], mode, .Simulator, mut budget)?)
 }
@@ -161,6 +163,9 @@ Plan a main push in GitHub Actions:
   bind-version TRACK VERSION    Bind a manual secondary track to its source
   check-binding DIGEST          Check binding.json against source and notes
   authorize OP POLICY BINDING   Check the owner's grant using pinned digests
+  prepare-track POLICY BINDING  Prepare a configured release
+  publish-track POLICY BINDING PLAN   Run the serialized track writer
+  inspect-track POLICY BINDING PLAN   Verify the immutable release
 
 Preview a release from a JSON array of {hash, message} on stdin, newest first:
   plan-version PRESET POLICY TAG
@@ -206,7 +211,7 @@ priv fn diagnostic(args: Vec<str>, state: Outcome) -> str {
         if state == .Conflict { return "Compare the reserved tag, tested archive and registry metadata. Do not replace the package." }
         if state == .Unresolved { return "Restore access to the original artifact, GitHub and the npm registry. Re-run failed jobs." }
     }
-    if args[0] == "publish" {
+    if args[0] == "publish" || args[0] == "publish-track" {
         if state == .Reconcile || state == .Unresolved {
             return "Restore missing inputs from the original artifacts. If publication started, check the tag and any draft ID before further writes. Use Re-run failed jobs."
         }
@@ -255,7 +260,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
     std.sys.Stdio.write_out("{\"state\":\"${state_name(state)}\"$extra}\n") catch {
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("output failed"); return 2 }
     }
-    if args.len() == 1 && args[0] == "publish" && std.sys.Env.var("GITHUB_OUTPUT") is .Some(path) {
+    if ((args.len() == 1 && args[0] == "publish") || (args.len() == 4 && args[0] == "publish-track")) && std.sys.Env.var("GITHUB_OUTPUT") is .Some(path) {
         std.sys.write_text(path, "state=${state_name(state)}\n") catch {
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("GITHUB_OUTPUT write failed"); return 2 }
         }

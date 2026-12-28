@@ -76,6 +76,7 @@ priv fn writer(attempt: str) -> Run {
 }
 
 priv fn insertion() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    configured_writer()?
     for fault in ["old first", "old second", "post shift", "missing draft", "duplicate id", "missing id", "detail lag", "final lag", "before patch",
         "loss", "after success", "concurrent", "success", "native"] {
         replay(fault, 0)?

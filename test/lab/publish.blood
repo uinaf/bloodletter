@@ -1,10 +1,22 @@
 namespace lab
 
-priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     assert (std.sys.Env.var("GH_TOKEN") ?? "") == "fixture"
     let repo = std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
     let path = ""
     if gh {
+        if repo == "coast/atlas" {
+            let sha = std.sys.Env.var("GITHUB_SHA") ?? ""
+            if args == ["api", "--hostname", "github.com", "--method", "GET", "-H", "Accept: application/vnd.github.raw+json",
+                "repos/$repo/contents/wax.json?ref=$sha"] {
+                std.sys.Stdio.write_out(std.sys.Fs.read("remote.json")?)?
+                return 0
+            }
+            if args == ["api", "--hostname", "github.com", "--method", "GET", "repos/$repo"] {
+                std.sys.Stdio.write_out(r#"{"full_name":"coast/atlas","id":789}"#)?
+                return 0
+            }
+        }
         if args[0] == "attestation" {
             let sha = std.sys.Env.var("GITHUB_SHA") ?? ""
             if (std.sys.Env.var("ZIP_FIXTURE") ?? "") == "1" { assert args[2] == "input/sample.zip" }
@@ -43,7 +55,7 @@ priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, 
             assert read == ["--fail"] || read == ["--fail", "-H", "Accept: application/octet-stream", "-o", "download", "--location", "--max-redirs", "3"]
         }
     }
-    assert (repo == "uinaf/recall" || repo == "uinaf/.github" || repo == "altaywtf/dotfiles") && path.starts_with("/repos/$repo/")
+    assert (repo == "uinaf/recall" || repo == "uinaf/.github" || repo == "altaywtf/dotfiles" || repo == "coast/atlas") && path.starts_with("/repos/$repo/")
     args.push("--unix-socket")
     args.push("github.sock")
     args.push("http://localhost$path")

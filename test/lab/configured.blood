@@ -1,0 +1,41 @@
+namespace lab
+
+priv fn configured_writer() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let s = setup(temp.path(), ".github")?
+    s.plan.repo = "coast/atlas"
+    s.plan.tag = "v1.2.3"
+    s.release.tag_name = s.plan.tag.clone()
+    s.workflow = "atlas.yml"
+    let config = r#"{"version":1,"tracks":[{"name":"main","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"Atlas {version}","notes":"commits","manifest":"","assets":[],"package":"","destination":""}]}"#
+    let policy = r#"{"version":1,"grants":[{"repo":"coast/atlas","repositoryId":789,"track":"main","event":"push","workflow":"atlas.yml","signer":"","operation":"empty","package":"","destination":"","target":"","targetId":0,"path":""}]}"#
+    let config_hash = digest(std.bytes.of_str(config))
+    let notes_hash = digest(std.bytes.of_str(s.notes))
+    let binding = "{\"repo\":\"coast/atlas\",\"sha\":\"${s.plan.sha}\",\"track\":\"main\",\"tag\":\"v1.2.3\",\"configuration\":\"$config_hash\",\"notes\":\"$notes_hash\"}"
+    std.sys.write_text("${s.dir}/authority.json", policy)?
+    std.sys.write_text("${s.dir}/remote.json", config)?
+    std.sys.write_text("${s.dir}/binding.json", binding)?
+    let run = Run { mode: "prepare-track", owner: "123", attempt: "1" }
+    act(mut s, run, "complete")?
+    let expected = digest(std.sys.Fs.read("${s.dir}/verified.json")?)
+    assert std.sys.Fs.read_text("${s.dir}/output")? == "plan_digest=$expected\n"
+    run.mode = "publish-track"
+    std.sys.write_text("${s.dir}/remote.json", "$config\n")?
+    act(mut s, run, "conflict")?
+    std.sys.write_text("${s.dir}/remote.json", config)?
+    std.sys.write_text("${s.dir}/authority.json", policy.replace("789", "790"))?
+    act(mut s, run, "conflict")?
+    std.sys.write_text("${s.dir}/authority.json", policy)?
+    assert s.traffic.is_empty()
+    s.existing = 101
+    s.fault = "old first"
+    act(mut s, run, "complete")?
+    assert s.injected && s.tag_requests == 1 && s.changes == ["create", "publish"]
+    let start = s.traffic.len()
+    s.fault = ""
+    seed(mut s, 1, "writer failed")
+    run.attempt = "2"
+    act(mut s, run, "complete")?
+    inspection(s, start, "failed")
+}

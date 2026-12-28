@@ -7,11 +7,37 @@ priv struct Asset {
 }
 
 @derive(std.Json)
+priv struct ArtifactPlan {
+    priv repo: str
+    priv tag: str
+    priv sha: str
+    priv assets: Vec<Asset>
+}
+
+priv struct Rules {
+    priv track: Track
+    priv grant: Grant
+    priv binding: str
+    priv policy: str
+}
+
+// Only the trusted workflow may attach rules. Artifact decoding always
+// produces a plan without authority, including for legacy inspection.
 priv struct Plan {
     priv repo: str
     priv tag: str
     priv sha: str
     priv assets: Vec<Asset>
+    priv rules: Option<Rules> = .None
+}
+
+priv fn decode_plan(raw: str) -> Plan fails { std.json.Bad } {
+    let a = std.json.decode<ArtifactPlan>(raw)?
+    Plan { repo: a.repo, tag: a.tag, sha: a.sha, assets: a.assets }
+}
+
+priv fn encode_plan(p: Plan) -> str {
+    std.json.encode(ArtifactPlan { repo: p.repo.clone(), tag: p.tag.clone(), sha: p.sha.clone(), assets: p.assets.clone() })
 }
 
 @derive(std.Json, std.Eq)
@@ -64,6 +90,7 @@ priv fn leaf(s: str) -> bool {
 }
 
 priv fn native_bootstrap(p: Plan) -> bool {
+    if p.rules.is_some() { return false }
     p.repo == "altaywtf/dotfiles" && p.tag.starts_with("native/v")
 }
 
@@ -72,21 +99,29 @@ priv fn native_notes(p: Plan) -> str {
 }
 
 priv fn workflow_repo(p: Plan) -> bool {
+    if p.rules is .Some(r) { return r.grant.operation == "empty" }
     p.repo == "uinaf/.github" || (p.repo == "altaywtf/dotfiles" && p.tag.starts_with("v"))
 }
 
 priv fn publisher(p: Plan) -> str {
+    if p.rules is .Some(r) { return r.grant.workflow.clone() }
     if native_bootstrap(p) { return "native.yml" }
     if p.repo == "altaywtf/dotfiles" { return "verify.yml" }
     "release.yml"
 }
 
 priv fn publication_event(p: Plan) -> str {
+    if p.rules is .Some(r) { return r.grant.event.clone() }
     if native_bootstrap(p) { "workflow_dispatch" } else { "push" }
 }
 
 priv fn valid_source(p: Plan) -> bool {
     let hex = "0123456789abcdef"
+    if p.rules is .Some(r) {
+        return p.repo == r.grant.repo && r.track.name == r.grant.track && repository_name(p.repo) &&
+            p.sha.len() == 40 && in_alphabet(p.sha, hex) && p.tag.starts_with(r.track.prefix) &&
+            stable_version(p.tag[r.track.prefix.len()..]).len() == 3
+    }
     let repo = p.repo.split("/")
     if !workflow_repo(p) && (repo.len() != 2 || !leaf(repo[0]) || !leaf(repo[1])) { return false }
     if p.sha.len() != 40 || !in_alphabet(p.sha, hex) { return false }
@@ -107,6 +142,11 @@ priv fn sha256_digest(value: str) -> bool {
 
 priv fn valid(p: Plan) -> bool {
     if !valid_source(p) { return false }
+    if p.rules is .Some(r) {
+        let .Some(names) = resolved_assets(r.track, p.tag[r.track.prefix.len()..]) else { return false }
+        if names.len() != p.assets.len() { return false }
+        for asset in p.assets { if !names.contains(asset.name) { return false } }
+    }
     if workflow_repo(p) { return p.assets.is_empty() }
     let names = Set.new<str>()
     for a in p.assets {
@@ -123,6 +163,7 @@ priv fn valid(p: Plan) -> bool {
 }
 
 priv fn marker(p: Plan, owner: str) -> str {
+    if p.rules is .Some(r) { return "<!-- wax:1:${p.repo}:${p.tag}:${p.sha}:$owner:${r.binding}:${r.policy} -->" }
     "<!-- bloodletter:${p.repo}:${p.tag}:${p.sha}:$owner -->"
 }
 

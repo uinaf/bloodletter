@@ -203,7 +203,7 @@ priv fn formula_delivery(mode: str) -> Outcome needs { std.sys.Env, std.sys.Proc
     let dir = scratch.join(".")?
     let checked = verify(p.clone(), manifest, archives, dir)?
     if checked != .Complete { return checked }
-    let verified = std.json.decode<Plan>(std.sys.Fs.read_text("$dir/verified.json")?)?
+    let verified = decode_plan(std.sys.Fs.read_text("$dir/verified.json")?)?
     if mode == "stage" {
         let fresh = formula_latest(p)?
         if fresh != .Complete { return fresh }
