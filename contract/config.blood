@@ -15,6 +15,8 @@ priv struct Track {
     priv prefix: str
     priv preset: str
     priv patch: Vec<str>
+    priv literalPatch: Option<bool>
+    priv noteTypes: Option<Vec<str>>
     priv preOne: bool
     priv latest: bool
     priv title: str
@@ -49,6 +51,13 @@ priv fn valid_track(t: Track) -> bool {
     let kinds = Set.new<str>()
     for kind in t.patch {
         if !in_alphabet(kind, "abcdefghijklmnopqrstuvwxyz") || kind == "feat" || kind == "feature" || !kinds.insert(kind.clone()) { return false }
+    }
+    if t.noteTypes is .Some(types) {
+        if t.notes != "commits" { return false }
+        let seen = Set.new<str>()
+        for kind in types {
+            if !in_alphabet(kind, "abcdefghijklmnopqrstuvwxyz") || !seen.insert(kind.clone()) { return false }
+        }
     }
     if !presentation(t.title, "{version}") && !presentation(t.title, "{tag}") { return false }
     if t.notes != "commits" && !presentation(t.notes, "{sha}") { return false }
@@ -113,6 +122,15 @@ priv fn release_config(text: str) -> Option<ReleaseConfig> fails { std.json.Bad 
     while tracks.next_elem()? is .Some(item) {
         let keys: Vec<str> = ["name", "prefix", "preset", "patch", "preOne", "latest", "title",
             "notes", "manifest", "assets", "package", "destination"]
+        if item.get_field("literalPatch")? is .Some(value) {
+            let _ = value.as_bool()?
+            keys.push("literalPatch")
+        }
+        if item.get_field("noteTypes")? is .Some(value) {
+            let rows = value
+            while rows.next_elem()? is .Some(row) { let _ = row.as_str()? }
+            keys.push("noteTypes")
+        }
         if item.get_field("pins")? is .Some(pins) {
             keys.push("pins")
             let rows = pins

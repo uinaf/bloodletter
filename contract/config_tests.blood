@@ -1,5 +1,22 @@
 namespace wax
 
+test "a literal patch can trigger a release without adding a notes section" {
+    let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"conventionalcommits","patch":["refactor"],"literalPatch":true,"noteTypes":[],"preOne":false,"latest":true,"title":"{tag}","notes":"commits","manifest":"","assets":[],"package":"","destination":""}]}"#
+    let .Some(track) = selected(config, "stable") else { assert false; return }
+    let policy = Policy.Configured { patch: track.patch.clone(), pre_one: track.preOne, literal: track.literalPatch ?? false }
+    assert change("refactor: simplify", .Conventional, policy) == .Patch
+    assert change("REFACTOR: simplify", .Conventional, policy) == .None
+    let c = Commit { hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", message: "refactor: simplify" }
+    let extras = track.noteTypes.clone() ?? track.patch.clone()
+    assert !configured_notes([c.clone()], .Conventional, notes_example(), "v", extras).contains("simplify")
+    c.message = "refactor!: simplify"
+    assert configured_notes([c], .Conventional, notes_example(), "v", extras).contains("simplify")
+    for bad in [config.replace("true,\"noteTypes\"", "null,\"noteTypes\""), config.replace("\"noteTypes\":[]", "\"noteTypes\":null"),
+        config.replace("\"noteTypes\":[]", "\"noteTypes\":[\"ci\",\"ci\"]")] {
+        assert selected(bad, "stable").is_none()
+    }
+}
+
 test "configured secondary preparation resolves versioned pins and checks the linked archive" {
     provide { std.sys.MemFs } {
         let text = r#"{"version":1,"tracks":[{"name":"portable","prefix":"tools/v","preset":"angular","patch":[],"preOne":false,"latest":false,"title":"Tools {version}","notes":"From {sha}","manifest":"SUMS","assets":["tool-{version}.zip","tool-{version}.pin"],"pins":[{"file":"tool-{version}.pin","archive":"tool-{version}.zip"}],"package":"","destination":""}]}"#
