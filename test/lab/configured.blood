@@ -14,7 +14,7 @@ priv fn configured_dispatch(fault: str) needs { Host } fails { std.sys.IoError, 
     s.workflow = "bootstrap.yml"
     s.existing = 876
     let config = r#"{"version":1,"tracks":[{"name":"bootstrap","prefix":"native/v","preset":"conventionalcommits","patch":[],"preOne":false,"latest":false,"title":"Native bootstrap {version}","notes":"Native bootstrap from {sha}. Checkout pins advance separately.","manifest":"SHA256SUMS","assets":["dotfiles-Darwin-arm64.tar.gz","dotfiles-Linux-aarch64.tar.gz","dotfiles-Linux-x86_64.tar.gz"],"pins":[{"file":"Darwin-arm64.pin","archive":"dotfiles-Darwin-arm64.tar.gz"},{"file":"Linux-aarch64.pin","archive":"dotfiles-Linux-aarch64.tar.gz"},{"file":"Linux-x86_64.pin","archive":"dotfiles-Linux-x86_64.tar.gz"}],"package":"","destination":""}]}"#
-    let policy = r#"{"version":1,"grants":[{"repo":"coast/atlas","repositoryId":789,"track":"bootstrap","event":"workflow_dispatch","workflow":"bootstrap.yml","signer":"coast/atlas/.github/workflows/bootstrap.yml","operation":"publish","package":"","destination":"","target":"","targetId":0,"path":""}]}"#
+    let policy = r#"{"version":1,"grants":[{"repo":"coast/atlas","repositoryId":789,"track":"bootstrap","event":"workflow_dispatch","manualBranch":"release-ready","workflow":"bootstrap.yml","signer":"coast/atlas/.github/workflows/bootstrap.yml","operation":"publish","package":"","destination":"","target":"","targetId":0,"path":""}]}"#
     let config_hash = digest(std.bytes.of_str(config))
     let notes_hash = digest(std.bytes.of_str(s.notes))
     let binding = "{\"repo\":\"coast/atlas\",\"sha\":\"${s.plan.sha}\",\"track\":\"bootstrap\",\"tag\":\"native/v1.2.3\",\"configuration\":\"$config_hash\",\"notes\":\"$notes_hash\"}"
@@ -25,8 +25,11 @@ priv fn configured_dispatch(fault: str) needs { Host } fails { std.sys.IoError, 
     let run = Run { mode: "prepare-track", owner: "123", attempt: "1" }
     act(mut s, run, "complete")?
     run.mode = "publish-track"
+    assert s.traffic.is_empty()
     s.fault = fault.clone()
     act(mut s, run, "complete")?
+    assert s.traffic.contains("GET /repos/coast/atlas/git/ref/heads/release-ready")
+    assert s.traffic.contains("GET /repos/coast/atlas/git/ref/heads/main")
     assert s.injected && s.details == (if fault == "upload lag" { 13 } else { 16 }) && s.tag_requests == 1 && s.requests.len() == 9
     let downloads = 0u64
     let patches = 0u64

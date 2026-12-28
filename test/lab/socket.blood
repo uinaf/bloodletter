@@ -63,7 +63,8 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
         s.fault = ""
         return read_failure(fd, 503)?
     }
-    if path == "$base/git/ref/heads/main" || path == "$base/git/ref/heads/verified" || path == "$base/git/ref/tags/${s.plan.tag}" {
+    let approval = if s.workflow == "bootstrap.yml" { "release-ready" } else { "verified" }
+    if path == "$base/git/ref/heads/main" || path == "$base/git/ref/heads/$approval" || path == "$base/git/ref/tags/${s.plan.tag}" {
         let sha = if path.contains("/heads/") { s.main_sha.clone() } else { s.tag.clone() }
         if path.ends_with("/heads/verified") && s.fault == "verified divergence" {
             sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
