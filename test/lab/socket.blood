@@ -159,6 +159,11 @@ priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { Host }
         if s.workflow != "release.yml" {
             let hash = digest(std.sys.Fs.read("${s.dir}/verified.json")?)
             let marker = "<!-- bloodletter:${s.plan.repo}:${s.plan.tag}:${s.plan.sha}:123:$hash -->"
+            if s.workflow == "atlas.yml" {
+                let binding = digest(std.sys.Fs.read("${s.dir}/binding.json")?)
+                let policy = digest(std.sys.Fs.read("${s.dir}/authority.json")?)
+                marker = "<!-- wax:1:${s.plan.repo}:${s.plan.tag}:${s.plan.sha}:123:$hash:$binding:$policy -->"
+            }
             check(s, draft.body == marker && std.json.encode(draft) == std.text.from_utf8(req.body)?, "wrong draft payload")
             if s.fault == "draft rejected" { s.rejected += 1; return reply(fd, 422, "{}")? }
             if s.fault == "draft dropped" { return }
@@ -193,6 +198,8 @@ priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { Host }
         }
         let expected = if s.workflow == "native.yml" {
             "{\"name\":\"Native bootstrap 1.2.3\",\"body\":\"${s.notes}\",\"draft\":false,\"make_latest\":\"false\"}"
+        } else if s.workflow == "atlas.yml" {
+            "{\"name\":\"Atlas 1.2.3\",\"body\":\"Release notes\\n\",\"draft\":false}"
         } else if req.auth { "{\"name\":\"${s.plan.tag}\",\"body\":\"Release notes\\n\",\"draft\":false}" }
             else { r#"{"draft":false}"# }
         check(s, std.text.from_utf8(req.body)? == expected, "wrong publication payload")

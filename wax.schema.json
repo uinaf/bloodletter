@@ -23,7 +23,7 @@
               "assets": { "contains": { "pattern": "\\.(tar\\.gz|zip)$" } }
             }
           },
-          "else": { "properties": { "manifest": { "const": "" }, "destination": { "const": "" } } }
+          "else": { "properties": { "manifest": { "const": "" }, "destination": { "const": "" }, "pins": false } }
         }],
         "required": ["name", "prefix", "preset", "patch", "preOne", "latest", "title", "notes", "manifest", "assets", "package", "destination"],
         "properties": {
@@ -43,6 +43,16 @@
           "assets": {
             "type": "array", "uniqueItems": true, "maxItems": 64,
             "items": { "type": "string", "pattern": "^([A-Za-z0-9_.-]|\\{version\\})+\\.(tar\\.gz|zip|pin)$" }
+          },
+          "pins": {
+            "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true,
+            "items": {
+              "type": "object", "required": ["file", "archive"], "additionalProperties": false,
+              "properties": {
+                "file": { "type": "string", "pattern": "^([A-Za-z0-9_]|\\{version\\})([A-Za-z0-9_.-]|\\{version\\})*\\.pin$" },
+                "archive": { "type": "string", "pattern": "^([A-Za-z0-9_.-]|\\{version\\})+\\.(tar\\.gz|zip)$" }
+              }
+            }
           },
           "package": { "type": "string", "pattern": "^$|^(@[a-z0-9_][a-z0-9_.-]*/)?[a-z0-9_][a-z0-9_.-]*$" },
           "destination": { "$ref": "#/$defs/optionalName" }

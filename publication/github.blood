@@ -31,6 +31,12 @@ priv struct NativePublication {
 }
 
 priv fn publication(p: Plan, notes: str) -> str {
+    if p.rules is .Some(r) {
+        let version = p.tag[r.track.prefix.len()..]
+        let title = r.track.title.replace("{tag}", p.tag).replace("{version}", version).replace("{sha}", p.sha)
+        if r.track.latest { return std.json.encode(Publication { name: title, body: notes.clone(), draft: false }) }
+        return std.json.encode(NativePublication { name: title, body: notes.clone(), draft: false, make_latest: "false" })
+    }
     if native_bootstrap(p) {
         return std.json.encode(NativePublication {
             name: "Native bootstrap ${p.tag[8..]}", body: notes.clone(), draft: false, make_latest: "false"
@@ -47,14 +53,23 @@ priv fn checksums(p: Plan, dir: str) -> bool needs { std.sys.Fs } fails { std.sy
     let list = ""
     let expected = Set.new<str>()
     for asset in p.assets {
-        if asset.name == "SHA256SUMS" || asset.name == "checksums.txt" {
+        let manifest = if p.rules is .Some(r) { asset.name == r.track.manifest }
+            else { asset.name == "SHA256SUMS" || asset.name == "checksums.txt" }
+        if manifest {
             if !list.is_empty() { return false }
             list = asset.name.clone()
-        } else if native_bootstrap(p) && asset.name.ends_with(".pin") {
+        } else if (native_bootstrap(p) || p.rules.is_some()) && asset.name.ends_with(".pin") {
             let pin = std.sys.Fs.read_text("$dir/${asset.name}")?.trim().split(" ")
-            if pin.len() != 3 || pin[0] != p.tag[8..] || !sha256_digest("sha256:${pin[2]}") { return false }
-            let platform = asset.name.split(".")[0].clone()
-            if !p.assets.contains(Asset { name: "dotfiles-$platform.tar.gz", digest: "sha256:${pin[1]}" }) { return false }
+            let start = if p.rules is .Some(r) { r.track.prefix.len() } else { 8u64 }
+            if pin.len() != 3 || pin[0] != p.tag[start..] || !sha256_digest("sha256:${pin[2]}") { return false }
+            let archive = ""
+            if p.rules is .Some(r) {
+                let .Some(pins) = r.track.pins else { return false }
+                for link in pins {
+                    if link.file.replace("{version}", pin[0]) == asset.name { archive = link.archive.replace("{version}", pin[0]) }
+                }
+            } else { archive = "dotfiles-${asset.name.split(".")[0]}.tar.gz" }
+            if !p.assets.contains(Asset { name: archive, digest: "sha256:${pin[1]}" }) { return false }
         } else {
             if !archive_name(asset.name) { return false }
             expected.insert("${asset.digest[7..]}  ${asset.name}")
@@ -265,11 +280,12 @@ priv fn start(p: Plan, base: str, owner: str, source: Source, mut budget: Public
     let body = "{\"ref\":\"refs/tags/${p.tag}\",\"sha\":\"${p.sha}\"}"
     if source is .GitHub {
         reserve(mut budget, 2, 30)?
-        if native_bootstrap(p) && std.json.decode<TagRef>(get("$base/git/ref/heads/verified")?)?.object.sha != p.sha { return .Conflict }
+        let manual = publication_event(p) == "workflow_dispatch"
+        if manual && std.json.decode<TagRef>(get("$base/git/ref/heads/verified")?)?.object.sha != p.sha { return .Conflict }
         let head = std.json.decode<TagRef>(get("$base/git/ref/heads/main")?)?
         if head.object.sha.len() != 40 || !in_alphabet(head.object.sha, "0123456789abcdef") { return .Conflict }
         if head.object.sha != p.sha {
-            if native_bootstrap(p) { return .Conflict }
+            if manual { return .Conflict }
             return .Superseded
         }
     }
@@ -343,7 +359,7 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source, mut budget: Publicat
     let tag = "$base/git/ref/tags/${p.tag}"
     let seen = Set.new<u64>()
     let found: Option<Release> = .None
-    let pages = if p.repo == "altaywtf/dotfiles" { 50u64 } else { 10u64 }
+    let pages = if p.rules.is_some() || p.repo == "altaywtf/dotfiles" { 50u64 } else { 10u64 }
     for page in 1u64..pages + 1 {
         let suffix = if page == 1 { "" } else { "&page=$page" }
         let releases = std.json.decode<Vec<Release>>(read_release(mut budget, source, "$base/releases?per_page=100$suffix", ["--fail"])?)?

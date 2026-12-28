@@ -24,7 +24,7 @@ test "workflow preparation accepts only the exact repository and an empty plan i
         assert prepare_workflow(bad)? == .Conflict
         assert prepare_workflow(p)? == .Complete
         let saved = std.sys.Fs.read_text("verified.json")?
-        assert saved == std.json.encode(p) && verified_inputs(p)?
+        assert saved == encode_plan(p) && verified_inputs(p)?
         p.tag = "v2.0.0"
         assert prepare_workflow(p)? == .Conflict
         assert std.sys.Fs.read_text("verified.json")? == saved
@@ -46,7 +46,7 @@ test "zip archives require checksums and build provenance before publication" {
         assert prepare(p.clone(), "SHA256SUMS", [name.clone()])? == .Conflict
         std.sys.write_text("input/$name", "abc")?
         assert prepare(move p, "SHA256SUMS", [name.clone()])? == .Complete
-        let plan = std.json.decode<Plan>(std.sys.Fs.read_text("verified.json")?)?
+        let plan = decode_plan(std.sys.Fs.read_text("verified.json")?)?
         provide { ArchiveFixture(true) } {
             let checked = try { let _ = verified_inputs(plan)?; false } catch {
                 std.sys.IoError { kind: .TimedOut, .. } => true,
@@ -74,7 +74,7 @@ test "prepare binds exactly the tested archives and checksum file without replac
         std.sys.Fs.remove("input/other.tar.gz")?
         assert !std.sys.Fs.exists("verified.json")?
         assert prepare(p.clone(), "checksums.txt", [name.clone()])? == .Complete
-        let plan = std.json.decode<Plan>(std.sys.Fs.read_text("verified.json")?)?
+        let plan = decode_plan(std.sys.Fs.read_text("verified.json")?)?
         assert valid(plan) && plan.assets.len() == 2 && plan.assets[0].digest == "sha256:$hash"
         assert plan.assets[1].name == "checksums.txt" && checksums(plan, "input")?
         assert prepare(move p, "checksums.txt", [name.clone()])? == .Conflict

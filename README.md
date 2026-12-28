@@ -105,6 +105,34 @@ name. `empty` permits an asset-free release and requires an empty signer.
 issue a token, stage a file or push a commit. Keep the existing artifact,
 origin and signed readback checks in the job that performs the operation.
 
+### Publish a configured GitHub track
+
+Use a clean directory in each job. Pass the original `binding.json` and
+`notes.md` as artifacts. Provide `authority.json` independently from the
+credential owner. Keep its digest pinned in the trusted workflow.
+
+1. In the preparation job, put the declared archives and manifest in
+   `input/`. For an `empty` grant omit that directory. Run `wax prepare-track
+   "$POLICY" "$BINDING"` and retain `verified.json` and the `plan_digest`
+   output. Existing v1 tracks can still list `.pin` files in `assets` for
+   planning. For publication, map each pin to its archive in `pins`.
+   Each entry names a `file` ending in `.pin` and
+   an `archive` from the asset list. A pin holds the version, archive SHA-256
+   and binary SHA-256 separated by spaces.
+2. Name the serialized job `publish`. For a reusable workflow use `publish`
+   for both the caller job and the inner writer (`publish / publish`).
+   A different job name prevents Wax from proving a skipped writer and
+   restricts reruns to inspection. Restore the original inputs and run
+   `wax publish-track "$POLICY" "$BINDING" "$PLAN"`. Only this job needs
+   write access. Use the repository token. Keep the planning and preparation
+   digests in separate job outputs. Manual publication checks `verified`
+   and `main` before creating the tag.
+3. After `complete`, run `wax inspect-track "$POLICY" "$BINDING" "$PLAN"`
+   with read access. It checks the original plan, notes and signed subjects.
+
+All three jobs check the same grant and source revision. Never substitute
+another policy, binding or plan to recover a draft.
+
 ## Install
 
 <details>

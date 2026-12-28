@@ -87,13 +87,13 @@ priv fn authorize_operation(operation: str, pin: str, expected: str) -> Outcome 
     let .Some(policy) = owner_policy(std.sys.Fs.read_text("authority.json")?, pin)? else { return .Conflict }
     let context = workflow_context()
     let id = std.sys.Env.var("GITHUB_REPOSITORY_ID") ?? ""
-    let .Some(track) = bound_track(expected)? else { return .Conflict }
-    let .Some(grant) = permission(policy, track, context, id, operation) else { return .Conflict }
+    let .Some(bound) = bound_track(expected)? else { return .Conflict }
+    let .Some(grant) = permission(policy, bound.track, context, id, operation) else { return .Conflict }
     if !identity(grant.repo, grant.repositoryId)? { return .Conflict }
     if !grant.target.is_empty() && !identity(grant.target, grant.targetId)? { return .Conflict }
     let .Some(output) = std.sys.Env.var("GITHUB_OUTPUT") else { return .Usage }
     let fd = std.sys.Fs.open(output, .Append)?
     defer std.sys.Fs.close(move fd)?
-    std.sys.Fs.write_all(fd, "target=${grant.target}\ntarget_id=${grant.targetId}\npath=${grant.path}\nsigner=${grant.signer}\npackage=${track.package}\n")?
+    std.sys.Fs.write_all(fd, "target=${grant.target}\ntarget_id=${grant.targetId}\npath=${grant.path}\nsigner=${grant.signer}\npackage=${bound.track.package}\n")?
     .Eligible
 }

@@ -1,5 +1,31 @@
 namespace wax
 
+test "configured secondary preparation resolves versioned pins and checks the linked archive" {
+    provide { std.sys.MemFs } {
+        let text = r#"{"version":1,"tracks":[{"name":"portable","prefix":"tools/v","preset":"angular","patch":[],"preOne":false,"latest":false,"title":"Tools {version}","notes":"From {sha}","manifest":"SUMS","assets":["tool-{version}.zip","tool-{version}.pin"],"pins":[{"file":"tool-{version}.pin","archive":"tool-{version}.zip"}],"package":"","destination":""}]}"#
+        let .Some(t) = selected(text, "portable") else { assert false; return }
+        let .Some(files) = resolved_assets(t, "1.2.3") else { assert false; return }
+        assert files.len() == 3 && files.contains("tool-1.2.3.pin")
+        let p = example()
+        p.tag = "tools/v1.2.3"
+        p.assets = []
+        let grant = Grant { repo: p.repo.clone(), repositoryId: 7, track: "portable", workflow: "build.yml",
+            event: "workflow_dispatch", signer: "${p.repo}/.github/workflows/build.yml", operation: "publish",
+            package: "", destination: "", target: "", targetId: 0, path: "" }
+        p.rules = .Some(Rules { track: t, grant, policy: text_digest("policy"), binding: text_digest("binding") })
+        std.sys.Fs.make_dir_all("input")?
+        std.sys.write_text("input/tool-1.2.3.zip", "archive")?
+        let hash = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("archive")))
+        std.sys.write_text("input/SUMS", "$hash  tool-1.2.3.zip\n")?
+        let archives: Vec<str> = ["tool-1.2.3.zip", "tool-1.2.3.pin"]
+        std.sys.write_text("input/tool-1.2.3.pin", "1.2.3 ${text_digest("other")[7..]} $hash\n")?
+        assert prepare(p.clone(), "SUMS", archives)? == .Conflict
+        std.sys.write_text("input/tool-1.2.3.pin", "1.2.3 $hash $hash\n")?
+        assert prepare(p.clone(), "SUMS", archives)? == .Complete
+        assert std.json.decode<NativePublication>(publication(p, "notes"))?.make_latest == "false"
+    }
+}
+
 test "release tracks reject ambiguous keys, namespaces and assets" {
     let first = r#"{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"{tag}","notes":"commits","manifest":"","assets":[],"package":"","destination":""}"#
     let second = r#"{"name":"portable","prefix":"tools/v","preset":"conventionalcommits","patch":["build"],"preOne":true,"latest":false,"title":"Tools {version}","notes":"From {sha}","manifest":"SUMS","assets":["tool-{version}.zip"],"package":"","destination":"tools"}"#
@@ -24,6 +50,14 @@ test "release tracks reject ambiguous keys, namespaces and assets" {
     let .Some(config) = release_config(text.replace("SUMS", "tool-1.2.3.zip"))? else { assert false; return }
     assert resolved_assets(config.tracks[1], "1.2.3").is_none()
     assert resolved_assets(config.tracks[1], "1.2.4").is_some()
+    let legacy = text.replace("\"tool-{version}.zip\"]", "\"tool-{version}.zip\",\"system.pin\"]")
+    let linked = legacy.replace("\"manifest\":\"SUMS\"", "\"manifest\":\"SUMS\",\"pins\":[{\"file\":\"system.pin\",\"archive\":\"tool-{version}.zip\"}]")
+    for raw in [legacy, linked] {
+        assert selected(raw, "stable").is_some()
+        let .Some(track) = selected(raw, "portable") else { assert false; return }
+        let .Some(files) = resolved_assets(track, "1.2.4") else { assert false; return }
+        assert files.len() == 3 && files.contains("system.pin")
+    }
 }
 
 test "configured patch types use the preset casing and cannot suppress a breaking note" {

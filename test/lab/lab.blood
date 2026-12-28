@@ -164,7 +164,10 @@ priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.
     cmd.timeout_ns = 60000000000
     cmd.cwd = if run.other { "${s.dir}/other" } else { s.dir.clone() }
     cmd.args = [run.mode.clone()]
-    if run.mode == "prepare-workflow" {
+    if run.mode == "publish-track" || run.mode == "prepare-track" {
+        for file in ["authority.json", "binding.json"] { cmd.args.push(digest(std.sys.Fs.read("${cmd.cwd}/$file")?)) }
+        if run.mode == "publish-track" { cmd.args.push(digest(std.sys.Fs.read("${cmd.cwd}/verified.json")?)) }
+    } else if run.mode == "prepare-workflow" {
         cmd.args = [run.mode.clone(), s.plan.repo.clone(), s.plan.tag.clone(), s.plan.sha.clone()]
     } else if run.mode != "deliver" && run.mode != "publish" { cmd.args.push(run.owner.clone()) }
     let env: Vec<str> = ["HOME=${cmd.cwd}"]
@@ -172,7 +175,7 @@ priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.
         env.push("GITHUB_RUN_ATTEMPT=${run.attempt}")
         env.push("GITHUB_RUN_ID=${run.owner}")
     }
-    if run.mode == "publish" {
+    if run.mode == "publish" || run.mode == "publish-track" || run.mode == "prepare-track" {
         if !std.sys.Fs.exists("${s.dir}/bin")? {
             std.sys.Fs.make_dir_all("${s.dir}/bin")?
             for tool in ["curl", "gh"] {
@@ -185,6 +188,7 @@ priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.
         }
         env.push("PATH=${s.dir}/bin")
         env.push("GITHUB_OUTPUT=${cmd.cwd}/output")
+        env.push("GITHUB_REPOSITORY_ID=789")
         if s.bytes.contains("sample.zip") { env.push("ZIP_FIXTURE=1") }
         for item in ["GH_TOKEN=fixture", "GITHUB_REPOSITORY=${s.plan.repo}", "GITHUB_SHA=${s.plan.sha}",
             "GITHUB_ACTIONS=true", "GITHUB_EVENT_NAME=${s.event}", "GITHUB_REF=refs/heads/main",
@@ -291,7 +295,7 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
     s.trace.operation = "verify ${run.mode} state"
     if got != want && s.trace.group.is_empty() { std.sys.Stdio.eprintln("${run.mode} ${s.fault} ${s.boundary}: $got expected $want ${out.stderr}") }
     check(s, got == want, "unexpected child state, expected $want")
-    if run.mode == "publish" {
+    if run.mode == "publish" || run.mode == "publish-track" {
         s.trace.operation = "read output"
         let output = if run.other { "${s.dir}/other/output" } else { "${s.dir}/output" }
         check(s, std.sys.Fs.read_text(output)? == "state=$got\n", "expected state=$got in output")

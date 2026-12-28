@@ -1,0 +1,58 @@
+namespace lab
+
+priv fn configured_writer() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    for fault in ["old first", "nested", "rejected", "loss", "before patch"] { configured_attempt(fault)? }
+}
+
+priv fn configured_attempt(fault: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let s = setup(temp.path(), ".github")?
+    s.plan.repo = "coast/atlas"
+    s.plan.tag = "v1.2.3"
+    s.release.tag_name = s.plan.tag.clone()
+    s.workflow = "atlas.yml"
+    let config = r#"{"version":1,"tracks":[{"name":"main","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"Atlas {version}","notes":"commits","manifest":"","assets":[],"package":"","destination":""}]}"#
+    let policy = r#"{"version":1,"grants":[{"repo":"coast/atlas","repositoryId":789,"track":"main","event":"push","workflow":"atlas.yml","signer":"","operation":"empty","package":"","destination":"","target":"","targetId":0,"path":""}]}"#
+    let config_hash = digest(std.bytes.of_str(config))
+    let notes_hash = digest(std.bytes.of_str(s.notes))
+    let binding = "{\"repo\":\"coast/atlas\",\"sha\":\"${s.plan.sha}\",\"track\":\"main\",\"tag\":\"v1.2.3\",\"configuration\":\"$config_hash\",\"notes\":\"$notes_hash\"}"
+    std.sys.write_text("${s.dir}/authority.json", policy)?
+    std.sys.write_text("${s.dir}/remote.json", config)?
+    std.sys.write_text("${s.dir}/binding.json", binding)?
+    let run = Run { mode: "prepare-track", owner: "123", attempt: "1" }
+    act(mut s, run, "complete")?
+    let expected = digest(std.sys.Fs.read("${s.dir}/verified.json")?)
+    assert std.sys.Fs.read_text("${s.dir}/output")? == "plan_digest=$expected\n"
+    run.mode = "publish-track"
+    std.sys.write_text("${s.dir}/remote.json", "$config\n")?
+    act(mut s, run, "conflict")?
+    std.sys.write_text("${s.dir}/remote.json", config)?
+    std.sys.write_text("${s.dir}/authority.json", policy.replace("789", "790"))?
+    act(mut s, run, "conflict")?
+    std.sys.write_text("${s.dir}/authority.json", policy)?
+    assert s.traffic.is_empty()
+    s.existing = 101
+    if fault == "nested" {
+        seed(mut s, 1, "nested")
+        run.attempt = "2"
+    } else if fault == "rejected" { s.status = 422 }
+    else { s.fault = fault.clone() }
+    if fault == "loss" { s.boundary = 2 }
+    let accepted = fault != "rejected" && fault != "before patch"
+    let lost = fault == "loss" || fault == "before patch"
+    act(mut s, run, if lost { "unresolved" } else if accepted { "complete" } else { "reconcile" })?
+    if fault == "old first" { assert s.injected }
+    assert s.tag_requests == 1 && s.requests.len() == 2 && s.release.immutable == accepted
+    if fault == "nested" {
+        assert s.traffic.slice(0, 2) == prior_attempt(s, true) && s.changes == ["create", "publish"]
+        return
+    }
+    let start = s.traffic.len()
+    s.fault = ""
+    s.status = 0
+    seed(mut s, 1, "writer failed")
+    run.attempt = "2"
+    act(mut s, run, if accepted { "complete" } else { "reconcile" })?
+    inspection(s, start, "failed")
+}
