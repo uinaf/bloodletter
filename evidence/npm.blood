@@ -7,6 +7,8 @@ priv struct Npm {
     priv previous: str
     priv version: str
     priv hash: str
+    priv grant: Option<Grant> = .None
+    priv title: Option<str> = .None
 }
 
 priv fn npm_valid(p: Npm) -> bool {
@@ -73,8 +75,9 @@ priv fn npm_publication(text: str, p: Npm, tarball: str) -> Outcome fails { std.
     .Inspect
 }
 
-priv fn npm_legacy(p: Npm) -> bool {
-    p.repo == "uinaf/react-json-logic"
+priv fn npm_workflow(p: Npm) -> str {
+    if p.grant is .Some(g) { return g.workflow.clone() }
+    if p.repo == "uinaf/react-json-logic" { "ci.yml" } else { "release.yml" }
 }
 
 priv fn npm_statement(text: str, p: Npm) -> bool fails { std.json.Bad } {
@@ -88,7 +91,7 @@ priv fn npm_statement(text: str, p: Npm) -> bool fails { std.json.Bad } {
     let build = statement.field("predicate")?.field("buildDefinition")?
     let source = build.field("resolvedDependencies")?.index(0)?.field("digest")?
     let workflow = build.field("externalParameters")?.field("workflow")?
-    let path = if npm_legacy(p) { ".github/workflows/ci.yml" } else { ".github/workflows/release.yml" }
+    let path = ".github/workflows/${npm_workflow(p)}"
     source.field("gitCommit")?.as_str()? == p.sha && fields(workflow)? == 3 &&
         workflow.field("repository")?.as_str()? == "https://github.com/${p.repo}" &&
         workflow.field("ref")?.as_str()? == "refs/heads/main" &&
@@ -107,9 +110,10 @@ priv fn npm_proof(text: str, p: Npm) -> Outcome needs { std.sys.Process, std.sys
         std.sys.write_text("provenance.json", std.text.from_utf8_slice(bundle.raw()?)?)?
         let cmd = std.sys.command("gh")
         cmd.timeout_ns = 60000000000
+        let signer = if p.grant is .Some(g) { g.signer.clone() } else { "uinaf/.github/.github/workflows/publish-npm.yml" }
         cmd.args = ["attestation", "verify", "payload/package.tgz", "--repo", p.repo.clone(),
             "--bundle", "provenance.json", "--digest-alg", "sha512", "--source-ref", "refs/heads/main",
-            "--source-digest", p.sha.clone(), "--signer-workflow", "uinaf/.github/.github/workflows/publish-npm.yml",
+            "--source-digest", p.sha.clone(), "--signer-workflow", signer,
             "--signer-digest", p.signer.clone(), "--format", "json"]
         if !npm_statement(std.sys.Process.run(cmd)?.stdout.trim(), p)? { return .Conflict }
         return .Complete
@@ -152,7 +156,8 @@ priv fn npm_read(url: str, archive: bool) -> NpmResponse needs { std.sys.Process
 }
 
 priv fn npm_tarball(p: Npm, name: str) -> str {
-    let base = std.text.ascii_lower_str(p.repo.split("/")[1])
+    let parts = name.split("/")
+    let base = parts[parts.len() - 1].clone()
     "https://registry.npmjs.org/$name/-/$base-${p.version}.tgz"
 }
 
@@ -202,11 +207,15 @@ priv fn npm_inputs() -> Npm needs { std.sys.Env } {
 }
 
 priv fn npm_name(p: Npm) -> str {
-    if npm_legacy(p) { "react-json-logic" } else { "@${std.text.ascii_lower_str(p.repo)}" }
+    if p.grant is .Some(g) { return g.package.clone() }
+    if p.repo == "uinaf/react-json-logic" { "react-json-logic" } else { "@${std.text.ascii_lower_str(p.repo)}" }
 }
 
 priv fn inspect_npm(decide: bool = false) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
-    let p = npm_inputs()
+    npm_inspection(npm_inputs(), decide)?
+}
+
+priv fn npm_inspection(p: Npm, decide: bool) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     if (std.sys.Env.var("GITHUB_REF") ?? "") != "refs/heads/main" || !npm_valid(p) { return .Usage }
     let name = npm_name(p)
     if !npm_archive("payload/package.tgz", p.hash)? { return .Conflict }
