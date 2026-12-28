@@ -65,6 +65,46 @@ These commands grant no publication or signing authority. Existing writers
 still require their original plans. Keep previous plans with their pinned Wax
 version for inspection.
 
+### Check an owner grant
+
+Run `wax authorize OPERATION POLICY_DIGEST BINDING_DIGEST` in a trusted
+workflow before exposing credentials. The credential owner supplies
+`authority.json`, its pinned SHA-256 digest and the requested operation.
+Keep all three outside caller control. Use the binding digest from the
+planning job. Pass each hash as `sha256:` followed by lowercase hex.
+
+```json
+{
+  "version": 1,
+  "grants": [{
+    "repo": "example/project",
+    "repositoryId": 42,
+    "track": "stable",
+    "event": "push",
+    "workflow": "build.yml",
+    "signer": "example/project/.github/workflows/build.yml",
+    "operation": "formula",
+    "package": "",
+    "destination": "public",
+    "target": "example/tap",
+    "targetId": 57,
+    "path": "Formula/tool.rb"
+  }]
+}
+```
+
+Each repository ID, track and operation has at most one grant. `formula`
+and `cask` require a matching destination name in the project track.
+Wax checks the caller and target IDs with GitHub. The trusted job must
+use the returned target, path and signer for checkout and verification.
+For `publish`, `sign`, `empty` and `npm`, leave the destination, target
+and path empty and use target ID zero. `npm` requires the exact package
+name. `empty` permits an asset-free release and requires an empty signer.
+
+`eligible` only confirms the grant. It does not verify an attestation,
+issue a token, stage a file or push a commit. Keep the existing artifact,
+origin and signed readback checks in the job that performs the operation.
+
 ## Install
 
 <details>

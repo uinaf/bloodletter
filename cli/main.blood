@@ -39,10 +39,25 @@ priv fn close(move fd: std.os.Fd) needs { std.sys.Fs, std.sys.Stdio } {
     std.sys.Fs.close(move fd) catch { std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("close failed: $path") }
 }
 
+priv fn workflow_context() -> Context needs { std.sys.Env } {
+    Context {
+        actions: std.sys.Env.var("GITHUB_ACTIONS") ?? ""
+        event: std.sys.Env.var("GITHUB_EVENT_NAME") ?? ""
+        repo: std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
+        sha: std.sys.Env.var("GITHUB_SHA") ?? ""
+        branch: std.sys.Env.var("GITHUB_REF") ?? ""
+        workflow: std.sys.Env.var("GITHUB_WORKFLOW_REF") ?? ""
+    }
+}
+
 priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
     if args.len() == 3 && args[0] == "plan" { return plan_release(args[1], args[2])? }
     if args.len() == 3 && args[0] == "plan-track" && leaf(args[1]) { return plan_release("cli", args[2], args[1])? }
-    if args.len() == 2 && args[0] == "check-binding" { return check_binding(args[1])? }
+    if args.len() == 2 && args[0] == "check-binding" {
+        if bound_track(args[1])?.is_some() { return .Complete }
+        return .Conflict
+    }
+    if args.len() == 4 && args[0] == "authorize" { return authorize_operation(args[1], args[2], args[3])? }
     if args.len() == 3 && args[0] == "bind-version" { return bind_version(args[1], args[2])? }
     if !args.is_empty() && (args[0] == "plan-version" || args[0] == "plan-notes") { return version_plan(args)? }
     if args.len() == 1 && args[0] == "inspect-npm" { return inspect_npm()? }
@@ -100,14 +115,7 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.s
         let run = std.sys.Env.var("GITHUB_RUN_ID") ?? ""
         let attempt = std.sys.Env.var("GITHUB_RUN_ATTEMPT") ?? ""
         if args[0] == "publish" {
-            let context = Context {
-                actions: std.sys.Env.var("GITHUB_ACTIONS") ?? ""
-                event: std.sys.Env.var("GITHUB_EVENT_NAME") ?? ""
-                repo: std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
-                sha: std.sys.Env.var("GITHUB_SHA") ?? ""
-                branch: std.sys.Env.var("GITHUB_REF") ?? ""
-                workflow: std.sys.Env.var("GITHUB_WORKFLOW_REF") ?? ""
-            }
+            let context = workflow_context()
             if !authorized(plan, context) || (std.sys.Env.var("GH_TOKEN") ?? "").is_empty() { return .Usage }
             let notes = std.sys.Fs.read_text("notes.md")?
             if notes.trim().is_empty() || (native_bootstrap(plan) && notes != native_notes(plan)) { return .Conflict }
@@ -150,6 +158,7 @@ Plan a main push in GitHub Actions:
   plan-track TRACK CHECKOUT     Plan from wax.json at the source commit
   bind-version TRACK VERSION    Bind a manual secondary track to its source
   check-binding DIGEST          Check binding.json against source and notes
+  authorize OP POLICY BINDING   Check the owner's grant using pinned digests
 
 Preview a release from a JSON array of {hash, message} on stdin, newest first:
   plan-version PRESET POLICY TAG
@@ -249,6 +258,6 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("GITHUB_OUTPUT write failed"); return 2 }
         }
     }
-    if state == .Reserved || (state == .Eligible && args[0] == "decide-npm") { return 0 }
+    if state == .Reserved || (state == .Eligible && (args[0] == "decide-npm" || args[0] == "authorize")) { return 0 }
     if state == .Complete || state == .Superseded || state == .Skip || state is .Planned { .. } { 0 } else { 1 }
 }

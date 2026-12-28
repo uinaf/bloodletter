@@ -35,6 +35,7 @@ priv fn track_trial(repo: str, config: str) needs { Host } fails { std.sys.IoErr
         assert std.sys.Fs.read_text("${h.dir}/output")?.ends_with("binding_digest=$hash\n")
         cmd.args = ["check-binding", hash]
         assert std.sys.Process.run_status(cmd)?.status == .Code { code: 0 }
+        authority_trial(h.dir, repo, cmd)?
         std.sys.write_text(file, "$binding\n")?
         assert std.sys.Process.run_status(cmd)?.stdout == "{\"state\":\"conflict\"}\n"
         std.sys.write_text(file, binding)?

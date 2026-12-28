@@ -1,0 +1,32 @@
+namespace lab
+
+priv fn authority_trial(dir: str, repo: str, check: std.sys.Command) needs { Host } fails { std.sys.IoError, std.Malformed } {
+    let formula = r#"{"repo":"forge/mill","repositoryId":123,"track":"stable","event":"push","workflow":"build.yml","signer":"forge/mill/.github/workflows/build.yml","operation":"formula","package":"","destination":"apps","target":"example/packages","targetId":987,"path":"Formula/mill.rb"}"#
+    let npm = r#"{"repo":"grove/fern","repositoryId":123,"track":"stable","event":"push","workflow":"build.yml","signer":"grove/fern/.github/workflows/build.yml","operation":"npm","package":"@grove/fern","destination":"","target":"","targetId":0,"path":""}"#
+    let grant = if repo == "forge/mill" { formula } else { npm }
+    let operation = if repo == "forge/mill" { "formula" } else { "npm" }
+    let good = "{\"version\":1,\"grants\":[$grant]}"
+    let cmd = check.clone()
+    let policy = "$dir/authority.json"
+    std.sys.write_text(policy, good)?
+    cmd.args = ["authorize", operation.clone(), digest(std.bytes.of_str(good)), check.args[1].clone()]
+    let out = std.sys.Process.run_status(cmd)?
+    assert out.status == .Code { code: 0 } && out.stdout == "{\"state\":\"eligible\"}\n"
+    let success = std.sys.Fs.read_text("$dir/output")?
+    if repo == "forge/mill" { assert success.contains("target=example/packages\ntarget_id=987\npath=Formula/mill.rb\n") }
+    else { assert success.contains("package=@grove/fern\n") }
+    std.sys.write_text(policy, "$good\n")?
+    assert std.sys.Process.run_status(cmd)?.stdout == "{\"state\":\"conflict\"}\n"
+    for invalid in [
+        good.replace("123", "456"), good.replace("push", "workflow_dispatch"), good.replace("build.yml", "untrusted.yml"),
+        good.replace("stable", "other"), good.replace(grant, "$grant,$grant"),
+        good.replace("\"version\":1", "\"version\":1,\"version\":1"),
+        if repo == "forge/mill" { good.replace("987", "988") } else { good.replace("@grove/fern", "@grove/other") },
+        if repo == "forge/mill" { good.replace("apps", "other") } else { good.replace("npm", "empty") }
+    ] {
+        std.sys.write_text(policy, invalid)?
+        cmd.args[2] = digest(std.bytes.of_str(invalid))
+        assert std.sys.Process.run_status(cmd)?.stdout == "{\"state\":\"conflict\"}\n"
+        assert std.sys.Fs.read_text("$dir/output")? == success
+    }
+}
