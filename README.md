@@ -566,6 +566,12 @@ key and rejects the other signer before creating a branch.
 
 ## Build and test
 
+The required `verify` job runs on every PR. A merge that changes only this
+README, `AGENTS.md` or the lab and first-release READMEs gets a Git whitespace
+check. Other PRs run `mise run verify:fast` for package checks, lint and
+unit tests. Pushes to `main` and manual runs use the full suite. Both release
+architectures must pass the compiled recovery lab before packaging.
+
 From a [source checkout](#install), run `mise run verify`. The tests use a local
 Unix socket, `zip`, `/usr/bin/curl` 8.3 or newer and `/usr/bin/shasum`. They need no
 GitHub credentials.

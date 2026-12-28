@@ -1,5 +1,11 @@
 # Publisher recovery
 
+`mise run verify` compiles the lab once and runs up to three independent
+groups at a time. Each trial has its own temporary directory and socket.
+The publisher runs its normal retry logic against a lab `sleep` executable
+that records each delay. The lab checks the requested schedule without
+waiting for wall time. Run `blood run --release` here for a serial replay.
+
 Build with `mise run build`. From this directory run
 `mise exec -- blood run --release -- insertion`. The compiled `wax publish`
 uses synthetic plans, notes, assets and Actions history. The fake clients
