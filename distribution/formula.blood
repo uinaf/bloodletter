@@ -166,12 +166,8 @@ priv fn formula_delivery(mode: str) -> Outcome needs { std.sys.Env, std.sys.Proc
     }
     let .Some(route) = formula_route(formula_routes(), caller) else { return .Usage }
     let repo = route.source.clone()
-    let sha = std.sys.Env.var("GITHUB_SHA") ?? ""
-    let version = std.sys.Env.var("VERSION") ?? ""
     let .Some(output) = std.sys.Env.var("GITHUB_OUTPUT") else { return .Usage }
-    let p = Plan { repo: repo.clone(), tag: "v$version", sha, assets: [] }
-    if !valid_source(p) ||
-        stable_version(version).len() != 3 || (std.sys.Env.var("GITHUB_ACTIONS") ?? "") != "true" ||
+    if (std.sys.Env.var("GITHUB_ACTIONS") ?? "") != "true" ||
         (std.sys.Env.var("GITHUB_REF") ?? "") != "refs/heads/main" { return .Usage }
     if !formula_target(route, get("repos/${route.destination}")?)? { return .Conflict }
     if mode == "route" {
@@ -182,6 +178,10 @@ priv fn formula_delivery(mode: str) -> Outcome needs { std.sys.Env, std.sys.Proc
         std.sys.Fs.write_all(fd, "destination=${route.destination}\ntap=$tap\nwriter=$writer\n")?
         return .Complete
     }
+    let sha = std.sys.Env.var("GITHUB_SHA") ?? ""
+    let version = std.sys.Env.var("VERSION") ?? ""
+    let p = Plan { repo: repo.clone(), tag: "v$version", sha, assets: [] }
+    if !valid_source(p) || stable_version(version).len() != 3 { return .Usage }
     let audited = std.sys.Env.var("PROPOSAL") ?? ""
     if mode == "readback" { return formula_readback(route, audited)? }
     if mode == "prepare" {
