@@ -1,11 +1,12 @@
 namespace lab
 
 priv fn configured_writer() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
-    configured_dispatch()?
+    configured_dispatch("upload lag")?
+    configured_dispatch("last detail lag")?
     for fault in ["old first", "nested", "rejected", "loss", "before patch"] { configured_attempt(fault)? }
 }
 
-priv fn configured_dispatch() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+priv fn configured_dispatch(fault: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
     defer std.r#test.TempDir.close(move temp)?
     let s = profile(temp.path(), true)?
@@ -24,9 +25,16 @@ priv fn configured_dispatch() needs { Host } fails { std.sys.IoError, std.Malfor
     let run = Run { mode: "prepare-track", owner: "123", attempt: "1" }
     act(mut s, run, "complete")?
     run.mode = "publish-track"
-    s.fault = "upload lag"
+    s.fault = fault.clone()
     act(mut s, run, "complete")?
-    assert s.injected && s.details == 13 && s.tag_requests == 1 && s.requests.len() == 9
+    assert s.injected && s.details == (if fault == "upload lag" { 13 } else { 16 }) && s.tag_requests == 1 && s.requests.len() == 9
+    let downloads = 0u64
+    let patches = 0u64
+    for request in s.traffic {
+        if request.contains("/releases/assets/") { downloads += 1 }
+        if request.starts_with("PATCH ") { patches += 1 }
+    }
+    assert patches == 1 && downloads == (if fault == "upload lag" { 14 } else { 35 })
     assert s.release.immutable && s.release.assets.len() == 7 && s.release.body == s.notes
     attestations(s)?
     let start = s.traffic.len()

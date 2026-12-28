@@ -261,7 +261,7 @@ priv fn read_cost(retry: bool, redirect: bool) -> u64 {
     tries * hops
 }
 
-priv fn remaining_reads(existing: u64, assets: u64) -> u64 {
+priv fn remaining_reads(existing: u64, assets: u64, retries_left: u64) -> u64 {
     // After insertion a full last page requires another listing request.
     let pages = (existing + 1) / 100 + 1
     let read = read_cost(true, false)
@@ -270,14 +270,16 @@ priv fn remaining_reads(existing: u64, assets: u64) -> u64 {
     // Two branch checks, tag readback, one scan per upload, then publish
     // and inspect. A stale final detail can repeat the entire publish read set.
     let publish = scan + verify + read
-    2 + read + assets * scan + publish + scan + verify + 3 * publish
+    2 + read + assets * scan + publish + scan + verify + retries_left * publish
 }
 
 test "reserve every final-detail retry before starting a release" {
-    assert remaining_reads(99, 0) == 92
-    assert remaining_reads(875, 7) < 2400 - 27
-    assert remaining_reads(4998, 7) > 2400 - 150
-    assert remaining_reads(200, 65) > 2400
+    assert remaining_reads(99, 0, 3) == 92
+    assert remaining_reads(875, 7, 3) < 2400 - 27
+    assert remaining_reads(4998, 7, 3) > 2400 - 150
+    assert remaining_reads(200, 65, 3) > 2400
+    assert remaining_reads(4798, 7, 3) == 2396 - 144
+    assert remaining_reads(4798, 7, 2) == 2396 - 144 - 240
 }
 
 priv fn read_release(mut budget: PublicationBudget, source: Source, path: str, options: Vec<str>) -> str needs { Publisher } fails { std.sys.IoError, std.sys.Nonzero } {
@@ -348,13 +350,13 @@ priv fn deliver(p: Plan, run: str, attempt: str, source: Source) -> Progress nee
     let mode: Mode = if eligible { .Fresh } else { .Reconcile }
     let retries = 0u64
     for _ in 0..p.assets.len() + 3 {
-        let result = step(p, run, mode, source, mut budget)?
         let delays = ["1", "2", "4"]
+        let result = step(p, run, mode, source, mut budget, delays.len() - retries)?
         while source is .GitHub && (result == .Overlap || (eligible && result == .Wait)) && retries < delays.len() {
             reserve(mut budget, 0, 15)?
             let _ = command("sleep", [delays[retries].clone()])?
             retries += 1
-            result = step(p, run, mode, source, mut budget)?
+            result = step(p, run, mode, source, mut budget, delays.len() - retries)?
         }
         if !eligible && result != .Overlap { return result }
         match result {
@@ -382,7 +384,7 @@ priv fn deliver(p: Plan, run: str, attempt: str, source: Source) -> Progress nee
     .Reconcile
 }
 
-priv fn step(p: Plan, run: str, mode: Mode, source: Source, mut budget: PublicationBudget) -> Progress needs { Publisher, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn step(p: Plan, run: str, mode: Mode, source: Source, mut budget: PublicationBudget, retries_left: u64 = 0) -> Progress needs { Publisher, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     if !valid(p) || !leaf(run) { return .Conflict }
     let owner = "$run:${digest("verified.json")?}"
     let base = "repos/${p.repo}"
@@ -411,7 +413,7 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source, mut budget: Publicat
     let .Some(listed) = found else {
         if mode == .Reconcile || seen.len() >= pages * 100 - 1 { return .Reconcile }
         if mode != .Start && mode != .Fresh { return .Wait }
-        if source is .GitHub && remaining_reads(seen.len(), p.assets.len()) > budget.remaining {
+        if source is .GitHub && remaining_reads(seen.len(), p.assets.len(), retries_left) > budget.remaining {
             std.sys.Stdio.eprintln("phase=inventory reason=insufficient-read-budget attempt=${budget.attempt}")
             return .Conflict
         }
