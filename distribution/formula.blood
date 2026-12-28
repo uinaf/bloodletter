@@ -13,6 +13,11 @@ priv fn formula_latest(p: Plan) -> Outcome needs { std.sys.Process } fails { std
 }
 
 priv fn formula_assets(p: Plan) -> Vec<str> {
+    if p.rules is .Some(r) {
+        let archives: Vec<str> = []
+        for pattern in r.track.assets { archives.push(pattern.replace("{version}", p.tag[1..])) }
+        return archives
+    }
     let tool = p.repo.split("/")[1].clone()
     let prefix = "$tool-${p.tag[1..]}"
     let intel = if tool == "git-ship" { "x86_64" } else { "x64" }
@@ -65,7 +70,8 @@ priv fn formula_route(routes: [FormulaRoute], caller: FormulaCaller) -> Option<F
 
 priv fn formula_target(route: FormulaRoute, text: str) -> bool fails { std.json.Bad } {
     let repo = std.json.Cursor.new(text)
-    repo.field("full_name")?.as_str()? == route.destination && repo.field("id")?.as_u64()? == route.destination_id
+    unambiguous(repo, ["full_name", "id"])? && repo.field("full_name")?.as_str()? == route.destination &&
+        repo.field("id")?.as_u64()? == route.destination_id
 }
 
 priv fn formula_checkout(dir: str, route: FormulaRoute) -> bool needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
@@ -158,14 +164,31 @@ priv fn formula_readback(route: FormulaRoute, audited: str) -> Outcome needs { s
     .Complete
 }
 
-priv fn formula_delivery(mode: str) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn granted_formula(r: Rules) -> Option<FormulaRoute> {
+    let g = r.grant
+    if g.operation != "formula" || g.event != "push" || !r.track.latest || r.track.assets.len() != 3 ||
+        r.track.pins.is_some() || g.destination != r.track.destination || !valid_grant(g) ||
+        g.path != "Formula/${g.repo.split("/")[1]}.rb" { return .None }
+    let base = "${g.repo.split("/")[1]}-{version}-"
+    for platform in ["macos-arm64", "linux-arm64", "linux-x64"] {
+        let matched = false
+        for name in r.track.assets {
+            if tap_filename(name, base, platform) { matched = true }
+        }
+        if !matched { return .None }
+    }
+    .Some(FormulaRoute { source: g.repo.clone(), destination: g.target.clone(), caller_id: "${g.repositoryId}", destination_id: g.targetId })
+}
+
+priv fn formula_delivery(mode: str, rules: Option<Rules> = .None) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     let caller = FormulaCaller {
         repo: std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
         event: std.sys.Env.var("GITHUB_EVENT_NAME") ?? ""
         workflow: std.sys.Env.var("GITHUB_WORKFLOW_REF") ?? ""
         id: std.sys.Env.var("GITHUB_REPOSITORY_ID") ?? ""
     }
-    let .Some(route) = formula_route(formula_routes(), caller) else { return .Usage }
+    let selected = if rules is .Some(r) { granted_formula(r) } else { formula_route(formula_routes(), caller) }
+    let .Some(route) = selected else { return .Usage }
     let repo = route.source.clone()
     let .Some(output) = std.sys.Env.var("GITHUB_OUTPUT") else { return .Usage }
     if (std.sys.Env.var("GITHUB_ACTIONS") ?? "") != "true" ||
@@ -182,6 +205,7 @@ priv fn formula_delivery(mode: str) -> Outcome needs { std.sys.Env, std.sys.Proc
     let sha = std.sys.Env.var("GITHUB_SHA") ?? ""
     let version = std.sys.Env.var("VERSION") ?? ""
     let p = Plan { repo: repo.clone(), tag: "v$version", sha, assets: [] }
+    p.rules = rules.clone()
     if !valid_source(p) || stable_version(version).len() != 3 { return .Usage }
     let audited = std.sys.Env.var("PROPOSAL") ?? ""
     if mode == "readback" { return formula_readback(route, audited)? }
@@ -192,11 +216,12 @@ priv fn formula_delivery(mode: str) -> Outcome needs { std.sys.Env, std.sys.Proc
     if mode == "stage" && (original.len() != 40 || !in_alphabet(original, "0123456789abcdef")) { return .Usage }
     let latest = formula_latest(p)?
     if latest != .Complete { return latest }
-    if repo == "uinaf/wax-canary" {
+    if caller.event == "workflow_dispatch" {
         p.sha = std.json.decode<ObjectRef>(get("repos/$repo/commits/tags/${p.tag}")?)?.sha
         if !valid_source(p) { return .Conflict }
     }
-    let manifest = if repo == "uinaf/git-ship" { "checksums.txt" } else { "SHA256SUMS" }
+    let manifest = if rules is .Some(r) { r.track.manifest.clone() }
+        else if repo == "uinaf/git-ship" { "checksums.txt" } else { "SHA256SUMS" }
     let archives = formula_assets(p)
     let scratch = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "formula")?
     defer scratch.close()?
@@ -204,6 +229,7 @@ priv fn formula_delivery(mode: str) -> Outcome needs { std.sys.Env, std.sys.Proc
     let checked = verify(p.clone(), manifest, archives, dir)?
     if checked != .Complete { return checked }
     let verified = decode_plan(std.sys.Fs.read_text("$dir/verified.json")?)?
+    verified.rules = rules.clone()
     if mode == "stage" {
         let fresh = formula_latest(p)?
         if fresh != .Complete { return fresh }

@@ -18,10 +18,14 @@ priv fn newer_tag(current: str, target: str) -> bool {
     false
 }
 
-priv fn tap_archive(p: Plan, name: str, tool: str, platform: str) -> bool {
-    let base = "$tool-${p.tag[1..]}-"
+priv fn tap_filename(name: str, base: str, platform: str) -> bool {
     name == "$base$platform.tar.gz" ||
+        (platform == "linux-arm64" && name == "${base}linux-aarch64.tar.gz") ||
         (platform == "linux-x64" && name == "${base}linux-x86_64.tar.gz")
+}
+
+priv fn tap_archive(p: Plan, name: str, tool: str, platform: str) -> bool {
+    tap_filename(name, "$tool-${p.tag[1..]}-", platform)
 }
 
 priv fn tap_asset(p: Plan, tool: str, platform: str) -> Option<Asset> {
@@ -76,7 +80,7 @@ priv fn app_cask(p: Plan, text: str) -> Tap {
 
 priv fn tap(p: Plan, formula: str) -> Tap {
     if workflow_repo(p) || !valid(p) { return .Conflict }
-    if p.repo == "uinaf/slopwake" { return app_cask(p, formula) }
+    if p.rules.is_none() && p.repo == "uinaf/slopwake" { return app_cask(p, formula) }
     let tool = p.repo.split("/")[1].clone()
     let home = "https://github.com/${p.repo}"
     let base = "$home/releases/download/"
