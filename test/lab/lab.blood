@@ -182,7 +182,7 @@ priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.
         env.push("GITHUB_RUN_ATTEMPT=${run.attempt}")
         env.push("GITHUB_RUN_ID=${run.owner}")
     }
-    if run.mode == "publish" || run.mode == "publish-track" || run.mode == "prepare-track" || run.mode == "inspect-track" || run.mode.ends_with("-npm") {
+    if run.mode == "publish" || run.mode == "publish-track" || run.mode == "prepare-track" || run.mode == "inspect-track" || run.mode == "verify-track" || run.mode.ends_with("-npm") {
         std.sys.write_text("${cmd.cwd}/waits", "")?
         if !std.sys.Fs.exists("${s.dir}/bin")? {
             std.sys.Fs.make_dir_all("${s.dir}/bin")?
@@ -336,7 +336,8 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
     let code: u8 = if got == "complete" || got == "superseded" || got == "reserved" || got == "eligible" { 0 } else { 1 }
     check(s, out.status == .Code { code }, "expected exit $code")
     if got == "unresolved" {
-        if s.read_error || s.fault == "page error" || s.fault == "read outage" || s.fault == "after success" { check(s, out.stderr.contains("503"), "missing 503") }
+        if s.fault == "latest 404" { check(s, out.stderr.contains("404"), "missing 404") }
+        else if s.read_error || s.fault == "page error" || s.fault == "read outage" || s.fault == "after success" || s.fault == "latest 503" { check(s, out.stderr.contains("503"), "missing 503") }
         else if s.fault == "missing id" { check(s, out.stderr.contains("invalid JSON data"), "missing JSON error") }
         else if run.other && !std.sys.Fs.exists("${s.dir}/other/verified.json")? { check(s, out.stderr.contains("verified.json: not found"), "missing verified.json cause") }
         else { check(s, out.stderr.contains("Empty reply") || out.stderr.contains("reset by peer"), "missing connection loss cause") }

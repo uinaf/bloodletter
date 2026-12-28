@@ -1,11 +1,30 @@
 namespace wax
 
 priv fn latest_matches(repo: str, release: Release, expected: bool) -> bool needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    if release.id == 0 || release.tag_name.is_empty() { return false }
+    if !expected {
+        // A repository can have only secondary releases. Ask about this release
+        // directly: a 404 from /releases/latest cannot prove anything about it.
+        let parts = repo.split("/")
+        if parts.len() != 2 { return false }
+        let query = r#"query($owner:String!,$name:String!,$tag:String!){repository(owner:$owner,name:$name){release(tagName:$tag){databaseId tagName isLatest}}}"#
+        let raw = command("gh", ["api", "--hostname", "github.com", "graphql", "-f", "query=$query",
+            "-f", "owner=${parts[0]}", "-f", "name=${parts[1]}", "-f", "tag=${release.tag_name}"])?
+        let root = std.json.Cursor.new(raw)
+        if root.raw()?.len() != raw.len() || root.get_field("errors")?.is_some() || !unambiguous(root, ["data"])? { return false }
+        let data = root.field("data")?
+        if !unambiguous(data, ["repository"])? { return false }
+        let repository = data.field("repository")?
+        if !unambiguous(repository, ["release"])? { return false }
+        let item = repository.field("release")?
+        return unambiguous(item, ["databaseId", "tagName", "isLatest"])? &&
+            item.field("databaseId")?.as_u64()? == release.id && item.field("tagName")?.as_str()? == release.tag_name &&
+            !item.field("isLatest")?.as_bool()?
+    }
     let raw = get("repos/$repo/releases/latest")?
     if !unambiguous(std.json.Cursor.new(raw), ["id", "tag_name"])? { return false }
     let latest = std.json.decode<Summary>(raw)?
-    latest.id != 0 && !latest.tag_name.is_empty() &&
-        (latest.id == release.id) == expected && (latest.tag_name == release.tag_name) == expected
+    latest.id == release.id && latest.tag_name == release.tag_name
 }
 
 // Read identity from the pinned artifacts. No Actions context or writer entry point.
