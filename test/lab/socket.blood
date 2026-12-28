@@ -68,7 +68,7 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
         return reply(fd, 200, "{\"object\":{\"type\":\"commit\",\"sha\":\"$sha\"}}")?
     }
     let current = if s.changes.is_empty() { "" } else { std.json.encode(s.release) }
-    for page in 1u64..11 {
+    for page in 1u64..51 {
         let suffix = if page == 1 { "" } else { "&page=$page" }
         if path != "$base/releases?per_page=100$suffix" { continue }
         if s.workflow != "release.yml" {

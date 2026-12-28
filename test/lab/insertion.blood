@@ -104,19 +104,26 @@ priv fn replay(fault: str, status: u64, existing: u64 = 101) needs { Host } fail
         }
         act(mut s, writer("2"), "reconcile")?
         assert s.history_reads == 1 && s.tag_requests == 0 && s.requests.is_empty()
-        s.history_reads = 0
     }
+    let start = s.traffic.len()
+    let history = s.history_reads
     seed(mut s, 1, "writer failed")
     let stopped = fault == "old first" || fault == "duplicate id" || fault == "missing id"
     let lost = fault == "loss" || fault == "before patch" || fault == "concurrent" || fault == "after success"
     let accepted = !stopped && status == 0 && fault != "before patch" && fault != "concurrent"
     let want = if lost || fault == "missing id" { "unresolved" } else if stopped || status != 0 { "reconcile" } else { "complete" }
     act(mut s, writer("1"), want)?
+    if native || fault == "success" { inventory_counts(s, true, start)? }
+    if fault == "after success" {
+        let end = s.traffic.len()
+        assert s.traffic[end - 4].starts_with("PATCH ")
+        for i in end - 3..end { assert s.traffic[i] == "GET /repos/${s.plan.repo}/releases?per_page=100" }
+    }
     if fault == "old first" || fault == "old second" || fault == "duplicate id" || fault == "missing draft" ||
         fault == "detail lag" || fault == "after success" || fault == "concurrent" { assert s.injected }
     let patches = if stopped { 0u64 } else { 1u64 }
     let assets = if native { 7u64 } else { 0u64 }
-    assert s.history_reads == (if fault == "concurrent" { 2 } else { 0 })
+    assert s.history_reads == history + (if fault == "concurrent" { 2 } else { 0 })
     assert s.tag_requests == 1 && s.tag == s.plan.sha && s.release.target_commitish == s.plan.sha
     assert s.release.draft != accepted && s.release.immutable == accepted && s.release.assets.len() == assets
     assert s.requests.len() == assets + 1 + patches && s.changes.len() == assets + (if accepted { 2 } else { 1 })
@@ -127,7 +134,7 @@ priv fn replay(fault: str, status: u64, existing: u64 = 101) needs { Host } fail
     s.fault = ""
     s.status = 0
     act(mut s, writer("2"), if accepted { "complete" } else { "reconcile" })?
-    assert s.history_reads == (if fault == "concurrent" { 4 } else { 2 })
+    assert s.history_reads == history + (if fault == "concurrent" { 4 } else { 2 })
     assert stored == std.json.encode(s.release)
     for i in prior..s.traffic.len() { assert s.traffic[i].starts_with("GET ") }
     let count = 0u64

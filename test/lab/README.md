@@ -24,6 +24,51 @@ workspace, then closes without applying it. Each trial restarts inspection
 against failed writer history. This tests a specific interleaving, not durable
 writer exclusion.
 
+## Publisher counts and controls
+
+`scans` runs under `mise run verify`. The socket records every request before
+handling it. The lab compares methods and paths in order, including the final
+short or empty listing page. With no assets, a successful run has three scans
+(before creation, after creation, after publication) plus twelve other requests:
+one main read, five tag reads, three detail reads and three writes.
+
+| Prior releases | Result | Listing pages | Total HTTP requests |
+| ---: | --- | ---: | ---: |
+| 875 | complete | 27 | 39 |
+| 999 | complete | 32 | 44 |
+| 4,998 | complete | 150 | 162 |
+| 4,999 | reconcile | 50 | 50 |
+| 5,000 | reconcile | 50 | 50 |
+
+The generic `boundary` trials still refuse at 999. Their simulator uses a
+different page limit and one asset. `insertion` checks the regular and native
+success sequences separately, including all seven uploads and both sets of
+downloads. Local attestation and checksum commands are outside HTTP counts.
+
+Build the lab once with `blood build --release -o /absolute/path/to/lab`
+here. In a disposable checkout, edit [step](../../publication/github.blood)
+one control at a time. Rebuild Wax with the pinned compiler after each edit
+and restoration. From that checkout's `test/lab`, run the compiled lab with
+`scans`. Save patches, revisions, compiler version, binary hashes and logs.
+
+1. Send `.Publish` twice and return the first status. Expect 40 requests
+   instead of 39, even though the second PATCH is rejected.
+2. Repeat the listing GET for every page, discarding the extra response.
+   Expect 66 requests instead of 39.
+3. Call `digest("verified.json")?` once more before computing `owner` in
+   each step. Counts must still pass. Use `publisher-sample` separately
+   to measure the three extra checksum processes.
+
+`publisher-sample` times one compiled `wax publish` at 875 prior releases,
+from socket setup through exit and output checks. Fixture creation and the
+request comparison are outside `wall_ns`. Use separate checkout paths for
+baseline, slowdown and restored binaries. On one idle host, record first
+runs separately, then two baseline/baseline batches, baseline/slowdown and
+baseline/restored. Each batch has 30 pairs, alternating AB and BA. Keep
+raw samples and exit codes. Use the paired median and bootstrap rules below
+(`lower_bound` in [measure.blood](measure.blood)). Withhold comparisons on
+excessive baseline noise. Never gate routine verification on wall time.
+
 # Planner measurements
 
 On an idle Mac, run `mise run build` in two clean checkouts with the same
