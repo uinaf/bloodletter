@@ -1,0 +1,64 @@
+namespace lab
+
+priv fn track_trials() needs { Host } fails { std.sys.IoError, std.Malformed } {
+    let tool = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"conventionalcommits","patch":["build"],"preOne":true,"latest":true,"title":"{tag}","notes":"commits","manifest":"SUMS","assets":["mill-{version}.zip"],"package":"","destination":"apps"}]}"#
+    let library = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"Library {version}","notes":"Source {sha}","manifest":"","assets":[],"package":"@grove/fern","destination":""}]}"#
+    track_trial("forge/mill", tool)?
+    track_trial("grove/fern", library)?
+}
+
+priv fn track_trial(repo: str, config: str) needs { Host } fails { std.sys.IoError, std.Malformed } {
+        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let h = history(temp.path())?
+        std.sys.write_text("${h.dir}/wax.json", config)?
+        std.sys.write_text("${h.dir}/remote.json", config)?
+        let _ = git(h.dir, ["add", "wax.json"])?
+        h.tree = git(h.dir, ["write-tree"])?
+        let subject = if repo == "forge/mill" { "build: refresh tools" } else { "feat: new API" }
+        let head = commit(h, subject, h.base)?
+        let _ = git(h.dir, ["update-ref", "refs/remotes/origin/main", head.clone()])?
+        let cmd = planner_command(h, head, std.sys.Fs.resolve("../../wax")?, false, repo)?
+        cmd.args = ["plan-track", "stable", "."]
+        let output = std.sys.Process.run_status(cmd)?
+        let version = if repo == "forge/mill" { "1.2.4" } else { "1.3.0" }
+        exact("version", "{\"state\":\"planned\",\"version\":\"$version\"}\n", output.stdout)?
+        assert output.status == .Code { code: 0 }
+        let notes = std.sys.Fs.read_text("${h.dir}/notes.md")?
+        if repo == "forge/mill" {
+            assert notes.contains("### Build System") && notes.contains("refresh tools") && notes.contains("v1.2.3...v1.2.4")
+        } else { assert notes == "Source $head" }
+        let file = "${h.dir}/binding.json"
+        let binding = std.sys.Fs.read_text(file)?
+        assert binding.contains(digest(std.bytes.of_str(config))) && binding.contains(digest(std.bytes.of_str(notes)))
+        let hash = digest(std.bytes.of_str(binding))
+        assert std.sys.Fs.read_text("${h.dir}/output")?.ends_with("binding_digest=$hash\n")
+        cmd.args = ["check-binding", hash]
+        assert std.sys.Process.run_status(cmd)?.status == .Code { code: 0 }
+        std.sys.write_text(file, "$binding\n")?
+        assert std.sys.Process.run_status(cmd)?.stdout == "{\"state\":\"conflict\"}\n"
+        std.sys.write_text(file, binding)?
+        std.sys.write_text("${h.dir}/notes.md", "$notes\n")?
+        assert std.sys.Process.run_status(cmd)?.stdout == "{\"state\":\"conflict\"}\n"
+        std.sys.write_text("${h.dir}/notes.md", notes)?
+        std.sys.write_text("${h.dir}/remote.json", "$config\n")?
+        assert std.sys.Process.run_status(cmd)?.stdout == "{\"state\":\"conflict\"}\n"
+        cmd.args = ["plan-track", "stable", "."]
+        assert std.sys.Process.run_status(cmd)?.stdout == "{\"state\":\"conflict\"}\n"
+        std.sys.write_text("${h.dir}/remote.json", config.replace("\"version\":1", "\"version\":1,\"version\":1"))?
+        assert std.sys.Process.run_status(cmd)?.stdout == "{\"state\":\"conflict\"}\n"
+        if repo == "forge/mill" {
+            let secondary = config.replace("\"latest\":true", "\"latest\":false").replace("\"v\"", "\"pack/v\"").replace("\"commits\"", "\"Built from {sha}\"")
+            std.sys.write_text("${h.dir}/remote.json", secondary)?
+            cmd.args = ["bind-version", "stable", "2.3.4"]
+            assert std.sys.Process.run_status(cmd)?.stdout == "{\"state\":\"usage\"}\n"
+            let manual = planner_command(h, head, std.sys.Fs.resolve("../../wax")?, false, repo, "workflow_dispatch")?
+            manual.args = cmd.args.clone()
+            assert std.sys.Process.run_status(manual)?.status == .Code { code: 0 }
+            assert std.sys.Fs.read_text("${h.dir}/notes.md")? == "Built from $head"
+            let saved = std.sys.Fs.read_text(file)?
+            assert saved.contains("\"tag\":\"pack/v2.3.4\"")
+            manual.args = ["check-binding", digest(std.bytes.of_str(saved))]
+            assert std.sys.Process.run_status(manual)?.status == .Code { code: 0 }
+        }
+}

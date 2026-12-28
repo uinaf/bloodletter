@@ -1,0 +1,27 @@
+namespace wax
+
+test "release tracks reject ambiguous keys, namespaces and assets" {
+    let first = r#"{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"{tag}","notes":"commits","manifest":"","assets":[],"package":"","destination":""}"#
+    let second = r#"{"name":"portable","prefix":"tools/v","preset":"conventionalcommits","patch":["build"],"preOne":true,"latest":false,"title":"Tools {version}","notes":"From {sha}","manifest":"SUMS","assets":["tool-{version}.zip"],"package":"","destination":"tools"}"#
+    let text = "{\"version\":1,\"tracks\":[$first,$second]}"
+    assert release_config(text)?.is_some()
+    for invalid in [
+        text.replace("\"version\":1", "\"version\":2"),
+        text.replace("\"version\":1", "\"version\":1,\"version\":1"),
+        text.replace("\"version\":1", "\"version\":1,\"token\":\"secret\""),
+        text.replace("tools/v", "v"), text.replace("portable", "stable"),
+        text.replace("tools/v", "../v"), text.replace("tools/v", "x//v"),
+        text.replace("\"latest\":false", "\"latest\":true"),
+        text.replace("\"patch\":[]", "\"patch\":[],\"patch\":[]"),
+        text.replace("\"patch\":[]", "\"patch\":[],\"run\":\"id\""),
+        text.replace("{tag}", "{tag}{env}"), text.replace("tool-", "../tool-"),
+        text.replace("tool-", "tool-{exec}-"), text.replace("SUMS", "tool-{version}.zip"),
+        text.replace("\"build\"", "\"build\",\"build\"")
+    ] {
+        let parsed = release_config(invalid) catch { std.json.Bad { .. } => .None }
+        assert parsed.is_none()
+    }
+    let .Some(config) = release_config(text.replace("SUMS", "tool-1.2.3.zip"))? else { assert false; return }
+    assert resolved_assets(config.tracks[1], "1.2.3").is_none()
+    assert resolved_assets(config.tracks[1], "1.2.4").is_some()
+}

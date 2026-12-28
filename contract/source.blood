@@ -1,0 +1,78 @@
+namespace wax
+
+@derive(std.Json)
+priv struct Binding {
+    priv repo: str
+    priv sha: str
+    priv tag: str
+    priv track: str
+    priv configuration: str
+    priv notes: str
+}
+
+priv fn text_digest(text: str) -> str {
+    "sha256:${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text)))}"
+}
+
+priv fn selected(text: str, name: str) -> Option<Track> {
+    let config = release_config(text) catch { std.json.Bad { .. } => return .None }
+    let .Some(project) = config else { return .None }
+    for track in project.tracks { if track.name == name { return .Some(track.clone()) } }
+    .None
+}
+
+// Read the committed bytes even in jobs that have no source checkout.
+priv fn source_config(repo: str, sha: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("gh")
+    cmd.args = ["api", "--hostname", "github.com", "--method", "GET", "-H", "Accept: application/vnd.github.raw+json",
+        "repos/$repo/contents/wax.json?ref=$sha"]
+    cmd.timeout_ns = 15000000000
+    std.sys.Process.run(cmd)?.stdout
+}
+
+priv fn binding_valid(binding: Binding, config: str, notes: str) -> bool {
+    if binding.configuration != text_digest(config) || binding.notes != text_digest(notes) || notes.trim().is_empty() { return false }
+    let .Some(track) = selected(config, binding.track) else { return false }
+    if !binding.tag.starts_with(track.prefix) { return false }
+    let version = binding.tag[track.prefix.len()..]
+    if stable_version(version).len() != 3 || resolved_assets(track, version).is_none() { return false }
+    track.notes == "commits" || notes == expand_template(track, version, binding.sha)
+}
+
+priv fn expand_template(track: Track, version: str, sha: str) -> str {
+    track.notes.replace("{tag}", "${track.prefix}$version").replace("{version}", version).replace("{sha}", sha)
+}
+
+priv fn check_binding(expected: str) -> Outcome needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+    let raw = std.sys.Fs.read_text("binding.json")?
+    if !sha256_digest(expected) || text_digest(raw) != expected { return .Conflict }
+    if !exact_keys(std.json.Cursor.new(raw), ["repo", "sha", "tag", "track", "configuration", "notes"])? { return .Conflict }
+    let b = std.json.decode<Binding>(raw)?
+    if b.repo != (std.sys.Env.var("GITHUB_REPOSITORY") ?? "") || b.sha != (std.sys.Env.var("GITHUB_SHA") ?? "") ||
+        !repository_name(b.repo) || b.sha.len() != 40 || !in_alphabet(b.sha, "0123456789abcdef") { return .Conflict }
+    if !binding_valid(b, source_config(b.repo, b.sha)?, std.sys.Fs.read_text("notes.md")?) { return .Conflict }
+    .Complete
+}
+
+priv fn bind_version(name: str, version: str) -> Outcome needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let repo = std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
+    let sha = std.sys.Env.var("GITHUB_SHA") ?? ""
+    let .Some(output) = std.sys.Env.var("GITHUB_OUTPUT") else { return .Usage }
+    if !repository_name(repo) || sha.len() != 40 || !in_alphabet(sha, "0123456789abcdef") ||
+        (std.sys.Env.var("GITHUB_EVENT_NAME") ?? "") != "workflow_dispatch" ||
+        (std.sys.Env.var("GITHUB_REF") ?? "") != "refs/heads/main" || stable_version(version).len() != 3 { return .Usage }
+    let config = source_config(repo, sha)?
+    let .Some(t) = selected(config, name) else { return .Conflict }
+    if t.latest || t.notes == "commits" { return .Conflict }
+    let notes = expand_template(t, version, sha)
+    let binding = Binding { repo, sha, tag: "${t.prefix}$version", track: t.name.clone(),
+        configuration: text_digest(config), notes: text_digest(notes) }
+    if !binding_valid(binding, config, notes) { return .Conflict }
+    let raw = std.json.encode(binding)
+    std.sys.write_text("notes.md", notes)?
+    std.sys.write_text("binding.json", raw)?
+    let fd = std.sys.Fs.open(output, .Append)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.write_all(fd, "binding_digest=${text_digest(raw)}\n")?
+    .Complete
+}

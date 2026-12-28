@@ -1,9 +1,13 @@
 namespace wax
 
-priv fn notes_source(repo: str, date: str) -> bool {
+priv fn repository_name(repo: str) -> bool {
     let names = repo.split("/")
+    names.len() == 2 && leaf(names[0]) && (leaf(names[1]) || names[1] == ".github")
+}
+
+priv fn notes_source(repo: str, date: str) -> bool {
     let fields = date.split("-")
-    if names.len() != 2 || !leaf(names[0]) || !(leaf(names[1]) || names[1] == ".github") { return false }
+    if !repository_name(repo) { return false }
     if fields.len() != 3 || fields[0].len() != 4 || fields[1].len() != 2 || fields[2].len() != 2 { return false }
     for f in fields { if !in_alphabet(f, "0123456789") { return false } }
     fields[1] >= "01" && fields[1] <= "12" && fields[2] >= "01" && fields[2] <= "31"
@@ -172,15 +176,16 @@ priv fn issue_footer(message: str, url: str, parsed: bool, inline: str) -> str {
     out
 }
 
-priv fn section(kind: str, breaking: bool, preset: Preset, repo: str) -> str {
+priv fn section(kind: str, breaking: bool, preset: Preset, extra: Vec<str>) -> str {
     if kind == "feat" || (preset is .Conventional && kind == "feature") { return "Features" }
     if kind == "fix" { return "Bug Fixes" }
     if kind == "perf" { return "Performance Improvements" }
     if kind == "revert" { return "Reverts" }
-    if repo == "altaywtf/dotfiles" {
+    if extra.contains(kind) {
         if kind == "chore" { return "Maintenance" }
         if kind == "build" { return "Build System" }
         if kind == "refactor" { return "Code Refactoring" }
+        return kind.clone()
     }
     if !breaking { return "hidden" }
     if kind == "refactor" { return "Code Refactoring" }
@@ -233,9 +238,14 @@ priv fn compare_entry(a: Entry, b: Entry) -> std.Ordering {
 }
 
 priv fn release_notes(commits: Vec<Commit>, preset: Preset, ctx: NotesContext) -> str {
+    let extra: Vec<str> = if ctx.repo == "altaywtf/dotfiles" { ["chore", "build", "refactor"] } else { [] }
+    configured_notes(commits, preset, ctx, "v", extra)
+}
+
+priv fn configured_notes(commits: Vec<Commit>, preset: Preset, ctx: NotesContext, tag_prefix: str, extra: Vec<str>) -> str {
     let url = "https://github.com/${ctx.repo}"
     let heading = if preset is .Angular && ctx.version.ends_with(".0") { "#" } else { "##" }
-    let out = "$heading [${ctx.version}]($url/compare/${ctx.tag}...v${ctx.version}) (${ctx.date})\n"
+    let out = "$heading [${ctx.version}]($url/compare/${ctx.tag}...$tag_prefix${ctx.version}) (${ctx.date})\n"
     let groups = Map.new<str, Vec<Entry>>()
     let sections: Vec<str> = []
     let pending = Map.new<str, str>()
@@ -263,7 +273,7 @@ priv fn release_notes(commits: Vec<Commit>, preset: Preset, ctx: NotesContext) -
         let scope = if name != kind { name[kind.len() + 1..name.len() - 1].clone() } else { "" }
         let notes = breaking_text(msg, preset, prefix, subject)
         let category_type = if preset is .Conventional { std.text.ascii_lower_str(kind) } else { kind.clone() }
-        let group = if revert_target(msg, preset).is_some() { "Reverts" } else { section(category_type, !notes.is_empty(), preset, ctx.repo) }
+        let group = if revert_target(msg, preset).is_some() { "Reverts" } else { section(category_type, !notes.is_empty(), preset, extra) }
         if group == "hidden" { continue }
         let label = if scope.is_empty() || scope == "*" { "" } else { "**$scope:** " }
         let detail = ""

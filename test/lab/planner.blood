@@ -1,6 +1,6 @@
 namespace lab
 
-priv fn planner_response(exe: str, args: Vec<str>, base: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+priv fn planner_response(exe: str, args: Vec<str>, base: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open("requests", .Append)?
     defer std.sys.Fs.close(move fd)?
     if exe == "date" || exe.ends_with("/date") {
@@ -22,7 +22,15 @@ priv fn planner_response(exe: str, args: Vec<str>, base: str) -> u8 needs { std.
         return 1
     }
     assert exe == "gh" || exe.ends_with("/gh")
-    if args == ["release", "verify", "v1.2.3", "-R", "example/tool"] {
+    let repo = std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
+    let sha = std.sys.Env.var("GITHUB_SHA") ?? ""
+    if args == ["api", "--hostname", "github.com", "--method", "GET", "-H", "Accept: application/vnd.github.raw+json",
+        "repos/$repo/contents/wax.json?ref=$sha"] {
+        std.sys.Fs.write_all(fd, "config\n")?
+        std.sys.Stdio.write_out(std.sys.Fs.read("remote.json")?)?
+        return 0
+    }
+    if args == ["release", "verify", "v1.2.3", "-R", repo.clone()] {
         std.sys.Fs.write_all(fd, "verify\n")?
         return 0
     }
@@ -30,10 +38,10 @@ priv fn planner_response(exe: str, args: Vec<str>, base: str) -> u8 needs { std.
         std.sys.Fs.write_all(fd, "unexpected\n")?
         return 2
     }
-    if args[5] == "repos/example/tool/releases/latest" {
+    if args[5] == "repos/$repo/releases/latest" {
         std.sys.Fs.write_all(fd, "latest\n")?
         std.sys.Stdio.write_out(r#"{"tag_name":"v1.2.3","immutable":true,"draft":false,"prerelease":false}"#)?
-    } else if args[5] == "repos/example/tool/commits/tags/v1.2.3" {
+    } else if args[5] == "repos/$repo/commits/tags/v1.2.3" {
         std.sys.Fs.write_all(fd, "base\n")?
         std.sys.Stdio.write_out("{\"sha\":\"$base\"}")?
     } else {
@@ -100,7 +108,7 @@ priv enum Expect {
     Reconcile { reason: str }
 }
 
-priv fn planner_command(h: History, head: str, binary: str, trace: bool = false) -> std.sys.Command needs { Host } fails { std.sys.IoError } {
+priv fn planner_command(h: History, head: str, binary: str, trace: bool = false, repo: str = "example/tool", event: str = "push") -> std.sys.Command needs { Host } fails { std.sys.IoError } {
     let dir = h.dir
     if std.sys.Fs.exists("$dir/notes.md")? { std.sys.Fs.remove("$dir/notes.md")? }
     std.sys.write_text("$dir/output", "existing=1\n")?
@@ -114,8 +122,8 @@ priv fn planner_command(h: History, head: str, binary: str, trace: bool = false)
         std.sys.write_text("$dir/git.trace", "")?
         env.push("GIT_TRACE=$dir/git.trace")
     }
-    for item in ["PLANNER_BASE=${h.base}", "GITHUB_REPOSITORY=example/tool", "GITHUB_SHA=$head",
-        "GITHUB_RUN_ATTEMPT=1", "GITHUB_EVENT_NAME=push", "GITHUB_REF=refs/heads/main", "GITHUB_OUTPUT=$dir/output"] {
+    for item in ["PLANNER_BASE=${h.base}", "GITHUB_REPOSITORY=$repo", "GITHUB_SHA=$head",
+        "GITHUB_RUN_ATTEMPT=1", "GITHUB_EVENT_NAME=$event", "GITHUB_REF=refs/heads/main", "GITHUB_OUTPUT=$dir/output"] {
         env.push(item.clone())
     }
     cmd.env = .Some(move env)
@@ -174,6 +182,7 @@ priv fn trial(h: History, head: str, want: Expect) needs { Host } fails { std.sy
 }
 
 priv fn planner_trials() needs { Host } fails { std.sys.IoError, std.Malformed } {
+    track_trials()?
     let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
     defer std.r#test.TempDir.close(move temp)?
     let h = history(temp.path())?

@@ -21,6 +21,50 @@ Change `fix:` to `docs:` and Wax returns `{"state":"skip"}`.
 The preview trusts your input. In [GitHub Actions](#publish-from-github-actions),
 Wax checks Git history and the previous release before it writes notes.
 
+## Project release tracks
+
+For opt-in planning, put `wax.json` at the repository root. Associate
+[`wax.schema.json`](wax.schema.json) with that filename in your editor.
+Wax validates the committed file before reading release history.
+
+```json
+{
+  "version": 1,
+  "tracks": [{
+    "name": "stable",
+    "prefix": "v",
+    "preset": "conventionalcommits",
+    "patch": ["build"],
+    "preOne": true,
+    "latest": true,
+    "title": "{tag}",
+    "notes": "commits",
+    "manifest": "SHA256SUMS",
+    "assets": ["tool-{version}.zip"],
+    "package": "",
+    "destination": ""
+  }]
+}
+```
+
+`wax plan-track stable CHECKOUT` compares GitHub's `wax.json` at the push
+SHA with the Git object in the checkout. It requires a previous immutable
+release. One track may own `latest` and uses `v`. `patch` adds commit types
+to the usual fixes and performance changes. `preOne` turns breaking changes
+into minor releases before 1.0.
+
+Secondary tracks use distinct prefixes such as `tools/v`, `latest: false`
+and notes containing `{sha}`. In a manual main workflow, `wax bind-version
+TRACK VERSION` records the selected version without creating a tag.
+
+Both paths write `binding.json` and `notes.md`. Pass `binding_digest`
+separately through the planning job output. In a fresh job, run
+`wax check-binding "$DIGEST"` with that output and the two original files.
+It checks the source revision, committed configuration and exact notes bytes.
+These commands grant no publication or signing authority. Existing writers
+still require their original plans. Keep previous plans with their pinned Wax
+version for inspection.
+
 ## Install
 
 <details>
