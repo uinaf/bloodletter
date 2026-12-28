@@ -39,6 +39,8 @@ priv struct Lab {
     priv traffic: Vec<str> = []
     priv status: u64 = 0
     priv injected: bool = false
+    priv lag_at: u64 = 0
+    priv details: u64 = 0
     priv changes: Vec<str> = []
     priv requests: Vec<str> = []
     priv tag_requests: u64 = 0
@@ -213,7 +215,13 @@ priv fn serve(mut s: Lab, listener: std.os.Fd, mut child: std.sys.IoChild) needs
         s.traffic.push("${req.method} ${req.path}")
         if s.fault == "concurrent" && req.method == "PATCH" && !s.injected {
             s.injected = true
+            seed(mut s, 1, "unfinished")
+            let start = s.traffic.len()
             run_child(mut s, listener, Run { mode: "publish", owner: "123", attempt: "2", other: true }, "reconcile")?
+            inspection(s, start, "unfinished")
+            let next = s.traffic.len()
+            run_child(mut s, listener, Run { mode: "publish", owner: "124", attempt: "1", other: true }, "conflict")?
+            inspection(s, next, "competing")
         }
         if s.fault == "race" && req.path.ends_with("/git/refs") {
             s.fault = ""

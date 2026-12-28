@@ -12,17 +12,30 @@ With 101 prior releases, `old first` returns IDs 1–100, then 100–101 after
 insertion. At v0.20.0 the duplicate stops the writer at `reconcile`, exit 1,
 with a draft and **0/0 attempted/accepted PATCHes**. HTTP 422 yields the same
 state and draft with **1/0**. Neither identifies a historical request.
-The opposite shift (`old second`) silently omits ID 100. A successful result
+The same two outcomes are checked at 876 prior releases. This models the
+observed inventory size without assuming its historical order. A stale first
+page only after publication (`post shift`) gives `reconcile` with **1/1** and
+an immutable release. The opposite shift (`old second`) silently omits ID 100. A successful result
 there does not establish uniqueness across snapshots.
 
 For #60, change `old first` to require a new scan from page one, direct
 verification of the original draft, `complete` and **1/1** on the first run.
 The one stale page has already been consumed; v0.20.0 fails that expectation.
-Keep the HTTP rejection and lost-reply cases separate. The concurrent case
-holds the first PATCH open while another process inspects from a separate
-workspace, then closes without applying it. Each trial restarts inspection
-against failed writer history. This tests a specific interleaving, not durable
-writer exclusion.
+`duplicate id` persists throughout attempt one. For #60 require a bounded
+rescan from page one and `reconcile` with **0/0** if duplicates persist.
+Set the request and elapsed limits across all retries. After `post shift`
+only reads may repeat. For transient stale detail at either check the lab
+requires a new inventory and both fresh detail reads before PATCH.
+
+The concurrent case holds the first PATCH open while an unfinished attempt
+is inspected from another workspace. A competing fresh run must see the
+original ID and conflict. The socket then closes without applying the PATCH.
+After restart the prior writer has failed. The lab checks history, all pages,
+tag and detail for each inspection separately. This tests a specific
+interleaving, not durable writer exclusion. A skipped writer permits attempt
+two on both tracks. Native publication requires one attestation check per
+archive before tag creation. A divergent verified branch blocks it even
+when main matches.
 
 ## Publisher counts and controls
 

@@ -1,0 +1,86 @@
+namespace lab
+
+priv fn listing(s: Lab) -> Vec<str> {
+    let first = "GET /repos/${s.plan.repo}/releases?per_page=100"
+    let pages: Vec<str> = [first.clone()]
+    let size = s.existing + (if s.changes.is_empty() { 0 } else { 1 })
+    for n in 2..size / 100 + 2 { pages.push("$first&page=$n") }
+    pages
+}
+
+priv fn prior_attempt(s: Lab, jobs: bool) -> Vec<str> {
+    let path = "GET /repos/${s.plan.repo}/actions/runs/123/attempts/1"
+    let reads: Vec<str> = [path.clone()]
+    if jobs { reads.push("$path/jobs?per_page=100") }
+    reads
+}
+
+priv fn inspection(s: Lab, start: u64, history: str) {
+    let reads: Vec<str> = []
+    if history != "competing" { reads = prior_attempt(s, history == "failed") }
+    for page in listing(s) { reads.push(page.clone()) }
+    if !s.changes.is_empty() {
+        let base = "/repos/${s.plan.repo}"
+        let tag = "GET $base/git/ref/tags/${s.plan.tag}"
+        reads.push(tag.clone())
+        reads.push("GET $base/releases/${s.release.id}")
+        if s.release.immutable {
+            for a in s.release.assets { reads.push("GET $base/releases/assets/${a.id}") }
+            reads.push(tag.clone())
+        }
+    }
+    assert s.traffic.slice(start, s.traffic.len()) == reads
+}
+
+priv fn rechecked(s: Lab) {
+    assert s.lag_at > 0
+    let reads = listing(s)
+    // After the stale response the writer must repeat both detail checks.
+    for _ in 0..2 {
+        reads.push("GET /repos/${s.plan.repo}/git/ref/tags/${s.plan.tag}")
+        reads.push("GET /repos/${s.plan.repo}/releases/${s.release.id}")
+    }
+    assert s.traffic.slice(s.lag_at, s.traffic.len() - 1) == reads
+}
+
+priv fn attestations(s: Lab) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let files = std.sys.Fs.read_text("${s.dir}/attestations")?.lines()
+    files.sort()
+    assert files == ["input/dotfiles-Darwin-arm64.tar.gz", "input/dotfiles-Linux-aarch64.tar.gz", "input/dotfiles-Linux-x86_64.tar.gz"]
+}
+
+priv fn workflow_edges() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    for native in [false, true] {
+        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let s = profile(temp.path(), native)?
+        seed(mut s, 1, "nested")
+        act(mut s, writer("2"), "complete")?
+        assert s.traffic.slice(0, 2) == prior_attempt(s, true)
+        inventory_counts(s, true, 2)?
+        verify_changes(s, if native { 9 } else { 2 })
+        if native { attestations(s)? }
+    }
+    for fault in ["verified divergence", "draft rejected", "draft dropped"] {
+        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let s = profile(temp.path(), fault == "verified divergence")?
+        s.fault = fault.clone()
+        let base = "/repos/${s.plan.repo}"
+        if fault == "verified divergence" {
+            act(mut s, writer("1"), "conflict")?
+            assert s.traffic == ["GET $base/releases?per_page=100", "GET $base/git/ref/heads/verified"]
+            assert s.main_sha == s.plan.sha && s.tag_requests == 0 && s.requests.is_empty()
+            continue
+        }
+        act(mut s, writer("1"), if fault == "draft rejected" { "reconcile" } else { "unresolved" })?
+        assert s.tag_requests == 1 && s.tag == s.plan.sha && s.changes.is_empty()
+        assert s.requests == ["POST $base/releases"]
+        assert s.rejected == (if fault == "draft rejected" { 1 } else { 0 })
+        let start = s.traffic.len()
+        s.fault = ""
+        seed(mut s, 1, "writer failed")
+        act(mut s, writer("2"), "reconcile")?
+        inspection(s, start, "failed")
+    }
+}

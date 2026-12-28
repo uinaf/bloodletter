@@ -65,6 +65,9 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
     }
     if path == "$base/git/ref/heads/main" || path == "$base/git/ref/heads/verified" || path == "$base/git/ref/tags/${s.plan.tag}" {
         let sha = if path.contains("/heads/") { s.main_sha.clone() } else { s.tag.clone() }
+        if path.ends_with("/heads/verified") && s.fault == "verified divergence" {
+            sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
         return reply(fd, 200, "{\"object\":{\"type\":\"commit\",\"sha\":\"$sha\"}}")?
     }
     let current = if s.changes.is_empty() { "" } else { std.json.encode(s.release) }
@@ -103,8 +106,11 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
         return reply(fd, 200, "[${std.text.join(items, ",")}]")?
     }
     if !current.is_empty() && path == "$base/releases/${s.release.id}" {
-        if s.fault == "detail lag" && !s.injected {
+        s.details += 1
+        if (s.fault == "detail lag" && s.details == 1) || (s.fault == "final lag" && s.details == 2) {
+            assert s.release.draft
             s.injected = true
+            s.lag_at = s.traffic.len()
             let lag = s.release.clone()
             lag.body = ""
             return reply(fd, 200, std.json.encode(lag))?
@@ -130,6 +136,7 @@ priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { Host }
     let base = "/repos/${s.plan.repo}"
     let path = "$base/releases/${s.release.id}"
     if req.method == "POST" && req.path == "$base/git/refs" {
+        if s.workflow == "native.yml" { attestations(s)? }
         if s.fault == "advance main" { s.main_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
         s.tag_requests += 1
         check(s, std.text.from_utf8(req.body)? == "{\"ref\":\"refs/tags/${s.plan.tag}\",\"sha\":\"${s.plan.sha}\"}", "invalid tag request")
@@ -153,6 +160,8 @@ priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { Host }
             let hash = digest(std.sys.Fs.read("${s.dir}/verified.json")?)
             let marker = "<!-- bloodletter:${s.plan.repo}:${s.plan.tag}:${s.plan.sha}:123:$hash -->"
             check(s, draft.body == marker && std.json.encode(draft) == std.text.from_utf8(req.body)?, "wrong draft payload")
+            if s.fault == "draft rejected" { s.rejected += 1; return reply(fd, 422, "{}")? }
+            if s.fault == "draft dropped" { return }
         }
         s.release.body = draft.body.clone()
         s.release.target_commitish = s.plan.sha.clone()
@@ -176,6 +185,8 @@ priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { Host }
         s.reads = Set.new()
         s.changes.push("upload:$key")
     } else if req.method == "PATCH" && req.path == path && !s.changes.is_empty() {
+        if s.fault == "old second" { assert s.injected }
+        if s.fault == "detail lag" || s.fault == "final lag" { rechecked(s) }
         if s.release.immutable {
             s.rejected += 1
             return reply(fd, 422, "{}")?

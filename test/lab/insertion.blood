@@ -5,7 +5,8 @@ namespace lab
 priv fn inserted_page(mut s: Lab, page: u64) -> str {
     let first = (page - 1) * 100
     let fresh = !s.changes.is_empty()
-    if fresh && !s.injected && ((page == 1 && s.fault == "old first") ||
+    if fresh && !s.injected && ((page == 1 && (s.fault == "old first" ||
+        (s.fault == "post shift" && s.release.immutable))) ||
         (page == 2 && s.fault == "old second") || s.fault == "missing draft") {
         fresh = false
         if s.fault != "missing draft" || page == 2 { s.injected = true }
@@ -29,7 +30,7 @@ priv fn inserted_page(mut s: Lab, page: u64) -> str {
         if id > s.existing { break }
         old.id = id
         old.tag_name = "v0.0.$id"
-        if fresh && i == 100 && s.fault == "duplicate id" && !s.injected {
+        if fresh && i == 100 && s.fault == "duplicate id" {
             old.id = s.release.id
             s.injected = true
         }
@@ -45,6 +46,7 @@ priv fn profile(dir: str, native: bool) -> Lab needs { Host } fails { std.sys.Io
     s.release.tag_name = s.plan.tag.clone()
     s.workflow = if native { "native.yml" } else { "verify.yml" }
     if native {
+        std.sys.write_text("$dir/attestations", "")?
         s.event = "workflow_dispatch"
         s.notes = "Native bootstrap from ${s.plan.sha}. Checkout pins advance separately."
         let sums = ""
@@ -74,13 +76,14 @@ priv fn writer(attempt: str) -> Run {
 }
 
 priv fn insertion() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
-    for fault in ["old first", "old second", "missing draft", "duplicate id", "missing id", "detail lag", "before patch",
+    for fault in ["old first", "old second", "post shift", "missing draft", "duplicate id", "missing id", "detail lag", "final lag", "before patch",
         "loss", "after success", "concurrent", "success", "native"] {
         replay(fault, 0)?
     }
     for code in [403u64, 409u64, 422u64, 429u64, 500u64, 503u64] { replay("status", code)? }
     replay("old first", 0, 876)?
     replay("status", 422, 876)?
+    workflow_edges()?
 }
 
 priv fn replay(fault: str, status: u64, existing: u64 = 101) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
@@ -107,13 +110,18 @@ priv fn replay(fault: str, status: u64, existing: u64 = 101) needs { Host } fail
     }
     let start = s.traffic.len()
     let history = s.history_reads
-    seed(mut s, 1, "writer failed")
     let stopped = fault == "old first" || fault == "duplicate id" || fault == "missing id"
     let lost = fault == "loss" || fault == "before patch" || fault == "concurrent" || fault == "after success"
     let accepted = !stopped && status == 0 && fault != "before patch" && fault != "concurrent"
-    let want = if lost || fault == "missing id" { "unresolved" } else if stopped || status != 0 { "reconcile" } else { "complete" }
+    let want = if lost || fault == "missing id" { "unresolved" } else if stopped || status != 0 || fault == "post shift" { "reconcile" } else { "complete" }
     act(mut s, writer("1"), want)?
     if native || fault == "success" { inventory_counts(s, true, start)? }
+    if native { attestations(s)? }
+    if fault == "post shift" {
+        let end = s.traffic.len()
+        assert s.injected && s.traffic[end - 3].starts_with("PATCH ")
+        assert s.traffic.slice(end - 2, end) == listing(s)
+    }
     if fault == "after success" {
         let end = s.traffic.len()
         assert s.traffic[end - 4].starts_with("PATCH ")
@@ -123,7 +131,7 @@ priv fn replay(fault: str, status: u64, existing: u64 = 101) needs { Host } fail
         fault == "detail lag" || fault == "after success" || fault == "concurrent" { assert s.injected }
     let patches = if stopped { 0u64 } else { 1u64 }
     let assets = if native { 7u64 } else { 0u64 }
-    assert s.history_reads == history + (if fault == "concurrent" { 2 } else { 0 })
+    assert s.history_reads == history + (if fault == "concurrent" { 1 } else { 0 })
     assert s.tag_requests == 1 && s.tag == s.plan.sha && s.release.target_commitish == s.plan.sha
     assert s.release.draft != accepted && s.release.immutable == accepted && s.release.assets.len() == assets
     assert s.requests.len() == assets + 1 + patches && s.changes.len() == assets + (if accepted { 2 } else { 1 })
@@ -133,8 +141,10 @@ priv fn replay(fault: str, status: u64, existing: u64 = 101) needs { Host } fail
     let stored = std.json.encode(s.release)
     s.fault = ""
     s.status = 0
+    seed(mut s, 1, "writer failed")
     act(mut s, writer("2"), if accepted { "complete" } else { "reconcile" })?
-    assert s.history_reads == history + (if fault == "concurrent" { 4 } else { 2 })
+    inspection(s, prior, "failed")
+    if native { attestations(s)? }
     assert stored == std.json.encode(s.release)
     for i in prior..s.traffic.len() { assert s.traffic[i].starts_with("GET ") }
     let count = 0u64
@@ -142,7 +152,8 @@ priv fn replay(fault: str, status: u64, existing: u64 = 101) needs { Host } fail
         if request == "PATCH /repos/${s.plan.repo}/releases/${s.release.id}" { count += 1 }
     }
     assert count == patches
-    let applied = if s.changes.contains("publish") { 1u64 } else { 0u64 }
-    assert accepted == (applied == 1)
+    let applied = 0u64
+    for change in s.changes { if change == "publish" { applied += 1 } }
+    assert applied == (if accepted { 1 } else { 0 })
     std.sys.Stdio.eprintln("$existing $fault $status: $want PATCH attempted=$count accepted=$applied draft=${s.release.draft}")
 }
