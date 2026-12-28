@@ -107,7 +107,9 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
     }
     if !current.is_empty() && path == "$base/releases/${s.release.id}" {
         s.details += 1
-        if (s.fault == "detail lag" && s.details == 1) || (s.fault == "final lag" && s.details == 2) {
+        if (s.fault == "detail lag" && s.details == 1) || (s.fault == "final lag" && s.details == 2) ||
+            (s.fault == "upload lag" && (s.details == 2 || s.details == 5 || s.details == 8)) ||
+            (s.fault == "last detail lag" && (s.details == 9 || s.details == 11 || s.details == 13)) {
             assert s.release.draft
             s.injected = true
             s.lag_at = s.traffic.len()
@@ -159,7 +161,7 @@ priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { Host }
         if s.workflow != "release.yml" {
             let hash = digest(std.sys.Fs.read("${s.dir}/verified.json")?)
             let marker = "<!-- bloodletter:${s.plan.repo}:${s.plan.tag}:${s.plan.sha}:123:$hash -->"
-            if s.workflow == "atlas.yml" {
+            if s.plan.repo == "coast/atlas" {
                 let binding = digest(std.sys.Fs.read("${s.dir}/binding.json")?)
                 let policy = digest(std.sys.Fs.read("${s.dir}/authority.json")?)
                 marker = "<!-- wax:1:${s.plan.repo}:${s.plan.tag}:${s.plan.sha}:123:$hash:$binding:$policy -->"
@@ -196,7 +198,7 @@ priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { Host }
             s.rejected += 1
             return reply(fd, 422, "{}")?
         }
-        let expected = if s.workflow == "native.yml" {
+        let expected = if s.event == "workflow_dispatch" {
             "{\"name\":\"Native bootstrap 1.2.3\",\"body\":\"${s.notes}\",\"draft\":false,\"make_latest\":\"false\"}"
         } else if s.workflow == "atlas.yml" {
             "{\"name\":\"Atlas 1.2.3\",\"body\":\"Release notes\\n\",\"draft\":false}"

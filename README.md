@@ -440,8 +440,12 @@ If no tag or draft exists, the next eligible push can publish the pending change
 
 Wax discards overlapping release pages and starts again at page one. All
 visibility checks share three retries (1, 2 and 4 seconds). The publisher
-reserves up to 2,400 HTTP reads, counting possible curl retries and download
-redirects in advance. It stops scheduling requests when their timeouts would
+reserves up to 2,400 reads for the release transaction, counting possible
+curl retries and download redirects in advance. Before creating a tag it
+checks that the observed inventory plus the new draft leaves room for every
+upload, both asset checks and all remaining retries at the most expensive step.
+History, identity and provenance checks are separate. Inventory growth and
+slow requests can still interrupt publication. Wax stops scheduling requests when their timeouts would
 reach the five-minute deadline. A rescan never repeats a write.
 
 Look for `phase=publish` in stderr. A response includes the HTTP status and

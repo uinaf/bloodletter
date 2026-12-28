@@ -21,12 +21,12 @@ priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, 
             let sha = std.sys.Env.var("GITHUB_SHA") ?? ""
             if (std.sys.Env.var("ZIP_FIXTURE") ?? "") == "1" { assert args[2] == "input/sample.zip" }
             else { assert args[2].starts_with("input/") && args[2].ends_with(".tar.gz") }
-            assert repo == "uinaf/recall" || repo == "altaywtf/dotfiles"
-            let signer = if repo == "uinaf/recall" { "release.yml" } else { "native.yml" }
+            assert repo == "uinaf/recall" || repo == "altaywtf/dotfiles" || repo == "coast/atlas"
+            let signer = if repo == "uinaf/recall" { "release.yml" } else if repo == "coast/atlas" { "bootstrap.yml" } else { "native.yml" }
             assert args == ["attestation", "verify", args[2].clone(), "-R", repo.clone(),
                 "--source-digest", sha, "--source-ref", "refs/heads/main", "--signer-workflow",
                 "$repo/.github/workflows/$signer"]
-            if signer == "native.yml" {
+            if signer != "release.yml" {
                 let previous = std.sys.Fs.read_text("attestations")?
                 std.sys.write_text("attestations", "${previous}${args[2]}\n")?
             }
