@@ -110,17 +110,28 @@ priv fn replay(fault: str, status: u64, existing: u64 = 101) needs { Host } fail
     }
     let start = s.traffic.len()
     let history = s.history_reads
-    let stopped = fault == "old first" || fault == "duplicate id" || fault == "missing id"
+    let stopped = fault == "duplicate id" || fault == "missing id"
     let lost = fault == "loss" || fault == "before patch" || fault == "concurrent" || fault == "after success"
     let accepted = !stopped && status == 0 && fault != "before patch" && fault != "concurrent"
-    let want = if lost || fault == "missing id" { "unresolved" } else if stopped || status != 0 || fault == "post shift" { "reconcile" } else { "complete" }
+    let want = if lost || fault == "missing id" { "unresolved" } else if stopped || status != 0 { "reconcile" } else { "complete" }
     act(mut s, writer("1"), want)?
     if native || fault == "success" || status != 0 || fault == "after success" { inventory_counts(s, true, start)? }
     if native { attestations(s)? }
     if fault == "post shift" {
-        let end = s.traffic.len()
-        assert s.injected && s.traffic[end - 3].starts_with("PATCH ")
-        assert s.traffic.slice(end - 2, end) == listing(s)
+        let retry = s.traffic.len() - 5
+        assert s.injected && s.traffic[retry - 3].starts_with("PATCH ")
+        assert s.traffic.slice(retry - 2, retry) == listing(s)
+        inspection(s, retry, "competing")
+    }
+    if fault == "old first" || fault == "duplicate id" {
+        let offset = listing(s).len() + 4
+        let retries = if stopped { 4u64 } else { 1u64 }
+        for n in 0..retries {
+            let page = offset + 2 * n
+            assert s.traffic.slice(page, page + 2) == listing(s).slice(0, 2)
+        }
+        if stopped { assert s.traffic.len() == offset + 8 }
+        else { assert s.traffic.slice(offset + 2, offset + 2 + listing(s).len()) == listing(s) }
     }
     if fault == "old first" || fault == "old second" || fault == "duplicate id" || fault == "missing draft" ||
         fault == "detail lag" || fault == "after success" || fault == "concurrent" { assert s.injected }
@@ -139,6 +150,15 @@ priv fn replay(fault: str, status: u64, existing: u64 = 101) needs { Host } fail
     seed(mut s, 1, "writer failed")
     act(mut s, writer("2"), if accepted { "complete" } else { "reconcile" })?
     inspection(s, prior, "failed")
+    if fault == "post shift" {
+        let restart = s.traffic.len()
+        s.injected = false
+        s.fault = fault.clone()
+        act(mut s, writer("2"), "complete")?
+        assert s.injected && s.traffic.slice(restart, restart + 2) == prior_attempt(s, true)
+        assert s.traffic.slice(restart + 2, restart + 4) == listing(s)
+        inspection(s, restart + 4, "competing")
+    }
     if native { attestations(s)? }
     assert stored == std.json.encode(s.release)
     for i in prior..s.traffic.len() { assert s.traffic[i].starts_with("GET ") }

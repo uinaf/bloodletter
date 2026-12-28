@@ -218,6 +218,10 @@ priv fn planner_trials() needs { Host } fails { std.sys.IoError, std.Malformed }
     }
     let _ = git(h.dir, ["tag", "v2.0.0", merge.clone()])?
     trial(h, merge, .Reconcile { reason: "Reconcile v2.0.0" })?
+    let pin = commit(h, "ci: pin the corrected publisher", merge)?
+    let _ = git(h.dir, ["update-ref", "refs/remotes/origin/main", pin.clone()])?
+    trial(h, pin, .Reconcile { reason: "Reconcile v2.0.0" })?
+    assert git(h.dir, ["rev-parse", "refs/tags/v2.0.0"])? == merge
     let _ = git(h.dir, ["tag", "-d", "v2.0.0"])?
     std.sys.write_text("${h.dir}/.git/shallow", "$merge\n")?
     trial(h, merge, .Reconcile { reason: "Fetch full history" })?
