@@ -1,0 +1,71 @@
+namespace wax
+
+test "dotfiles keeps its patch rules and limits ordinary publication to main pushes through verify" {
+    let p = example()
+    p.repo = "altaywtf/dotfiles"
+    p.assets = []
+    let policy = release_policy(Candidate { repo: p.repo.clone(), sha: p.sha.clone(), attempt: "1", cli: true })
+    for kind in ["chore", "build", "refactor", "revert", "fix", "perf"] {
+        assert change("$kind: update", .Conventional, policy) == .Patch
+        let ctx = notes_example()
+        ctx.repo = p.repo.clone()
+        let commits: Vec<Commit> = [Commit { hash: p.sha.clone(), message: "$kind: update" }]
+        assert release_notes(commits, .Conventional, ctx).contains("* update (")
+    }
+    for kind in ["docs", "test", "ci"] { assert change("$kind: update", .Conventional, policy) == .None }
+    assert change("feat: update", .Conventional, policy) == .Minor
+    assert change("build!: update", .Conventional, policy) == .Major
+    let ctx = Context {
+        actions: "true", event: "push", repo: p.repo.clone(), sha: p.sha.clone(), branch: "refs/heads/main",
+        workflow: "altaywtf/dotfiles/.github/workflows/verify.yml@refs/heads/main"
+    }
+    assert authorized(p, ctx) && !publication(p, "notes").contains("make_latest")
+    ctx.workflow = "altaywtf/dotfiles/.github/workflows/native.yml@refs/heads/main"
+    assert !authorized(p, ctx)
+    ctx.event = "workflow_dispatch"
+    assert !authorized(p, ctx)
+}
+
+test "native dispatch binds three archive pins and cannot take over latest" {
+    provide { std.sys.MemFs } {
+        let p = example()
+        p.repo = "altaywtf/dotfiles"
+        p.tag = "native/v1.2.3"
+        p.assets = []
+        let ctx = Context {
+            actions: "true", event: "workflow_dispatch", repo: p.repo.clone(), sha: p.sha.clone(), branch: "refs/heads/main",
+            workflow: "altaywtf/dotfiles/.github/workflows/native.yml@refs/heads/main"
+        }
+        assert !authorized(p, ctx) && prepare_workflow(p)? == .Conflict
+        std.sys.Fs.make_dir_all("input")?
+        let files: Vec<str> = []
+        let sums = ""
+        for platform in ["Darwin-arm64", "Linux-aarch64", "Linux-x86_64"] {
+            let name = "dotfiles-$platform.tar.gz"
+            std.sys.write_text("input/$name", platform)?
+            let hash = std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("input/$name")?))
+            sums.push("$hash  $name\n")
+            std.sys.write_text("input/$platform.pin", "1.2.3 $hash $hash\n")?
+            files.push(name.clone())
+            files.push("$platform.pin")
+        }
+        std.sys.write_text("input/SHA256SUMS", sums)?
+        assert prepare(p.clone(), "SHA256SUMS", files)? == .Complete
+        std.sys.Fs.remove("verified.json")?
+        assert prepare(p.clone(), "SHA256SUMS", files)? == .Complete
+        let plan = std.json.decode<Plan>(std.sys.Fs.read_text("verified.json")?)?
+        assert authorized(plan, ctx)
+        let release = std.json.decode<NativePublication>(publication(plan, std.sys.Fs.read_text("notes.md")?))?
+        assert release.make_latest == "false" && release.name == "Native bootstrap 1.2.3"
+        std.sys.Fs.remove("verified.json")?
+        std.sys.write_text("notes.md", "changed")?
+        assert prepare(p.clone(), "SHA256SUMS", files)? == .Conflict
+        assert std.sys.Fs.read_text("notes.md")? == "changed"
+        ctx.event = "push"
+        assert !authorized(plan, ctx)
+        std.sys.write_text("input/Linux-x86_64.pin", std.sys.Fs.read_text("input/Darwin-arm64.pin")?)?
+        assert !checksums(plan, "input")?
+        plan.repo = "other/dotfiles"
+        assert !valid(plan)
+    }
+}

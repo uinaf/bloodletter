@@ -25,7 +25,7 @@ priv fn signed(proof: str, plan: Plan) -> bool fails { std.json.Bad } {
         let digest = item.field("digest")?
         if fields(item)? != 2 || fields(digest)? != 1 { return false }
         if item.get_field("uri")? is .Some(uri) {
-            if source || uri.as_str()? != "pkg:github/${plan.repo}@${plan.tag}" ||
+            if source || uri.as_str()? != "pkg:github/${plan.repo}@${plan.tag.replace("/", "%2F")}" ||
                 digest.field("sha1")?.as_str()? != plan.sha { return false }
             source = true
         } else {
@@ -42,12 +42,12 @@ priv fn get(path: str) -> str needs { std.sys.Process } fails { std.sys.IoError,
 }
 
 priv fn provenance(p: Plan, path: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let _ = command("gh", ["attestation", "verify", path.clone(), "-R", p.repo.clone(), "--source-digest", p.sha.clone(), "--source-ref", "refs/heads/main", "--signer-workflow", "${p.repo}/.github/workflows/release.yml"], 60)?
+    let _ = command("gh", ["attestation", "verify", path.clone(), "-R", p.repo.clone(), "--source-digest", p.sha.clone(), "--source-ref", "refs/heads/main", "--signer-workflow", "${p.repo}/.github/workflows/${publisher(p)}"], 60)?
 }
 
 priv fn release_ids(p: Plan) -> Vec<u64> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     let base = "repos/${p.repo}"
-    let list = command("gh", ["api", "--hostname", "github.com", "--method", "GET", "--paginate", "--slurp", "$base/releases?per_page=100"])?
+    let list = command("gh", ["api", "--hostname", "github.com", "--method", "GET", "--paginate", "--slurp", "$base/releases?per_page=100"], 90)?
     let pages = std.json.decode<Vec<Vec<Summary>>>(list)?
     let ids: Vec<u64> = []
     for page in pages {
@@ -69,11 +69,11 @@ priv fn published(p: Plan) -> Option<Release> needs { std.sys.Process } fails { 
     .Some(move release)
 }
 
-priv fn inspect(p: Plan, notes: str = "") -> Outcome needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+priv fn inspect(p: Plan, notes: str = "", dir: str = "received") -> Outcome needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     if !valid(p) { return .Conflict }
     let .Some(release) = published(p)? else { return .Conflict }
     if workflow_repo(p) && (notes.trim().is_empty() || release.body != notes) { return .Conflict }
-    evidence(p, release, "received")?
+    evidence(p, release, dir)?
 }
 
 priv fn expected_files(p: Plan, manifest: str, archives: Vec<str>) -> Option<Set<str>> {
@@ -81,7 +81,8 @@ priv fn expected_files(p: Plan, manifest: str, archives: Vec<str>) -> Option<Set
     let names = Set.new<str>()
     names.insert(manifest.clone())
     for name in archives {
-        if !leaf(name) || !archive_name(name) || !names.insert(name.clone()) { return .None }
+        let pin = native_bootstrap(p) && name.ends_with(".pin")
+        if !leaf(name) || !(archive_name(name) || pin) || !names.insert(name.clone()) { return .None }
     }
     .Some(move names)
 }
@@ -105,7 +106,13 @@ priv fn prepare(move p: Plan, manifest: str, archives: Vec<str>) -> Outcome need
         let hash = std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("input/$name")?))
         p.assets.push(Asset { name: name.clone(), digest: "sha256:$hash" })
     }
-    if !checksums(p, "input")? { return .Conflict }
+    if !valid(p) || !checksums(p, "input")? { return .Conflict }
+    if native_bootstrap(p) {
+        let notes = native_notes(p)
+        if std.sys.Fs.exists("notes.md")? {
+            if std.sys.Fs.read_text("notes.md")? != notes { return .Conflict }
+        } else { std.sys.write_text("notes.md", notes)? }
+    }
     std.sys.write_text("verified.json", std.json.encode(p))?
     .Complete
 }
@@ -157,6 +164,7 @@ priv fn release_proof(p: Plan) -> str needs { std.sys.Process } fails { std.sys.
 
 priv fn evidence(p: Plan, release: Release, dir: str) -> Outcome needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     if decide(p, "", release) != .Complete { return .Conflict }
+    if native_bootstrap(p) && release.body != native_notes(p) { return .Conflict }
     let repo = "github.com/${p.repo}"
     let proof = release_proof(p)?
     if !signed(proof, p)? { return .Conflict }

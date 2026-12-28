@@ -1,0 +1,34 @@
+name: Set up Wax
+description: Verify and install a pinned Wax release on Linux x64
+inputs:
+  version:
+    description: Stable version without v
+    required: true
+  sha256:
+    description: SHA-256 of the Linux x64 release archive
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Verify the archive and its build provenance
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: uinaf/wax
+        VERSION: ${{ inputs.version }}
+        DIGEST: ${{ inputs.sha256 }}
+      run: |
+        set -euo pipefail
+        [[ "$RUNNER_OS/$RUNNER_ARCH" == Linux/X64 ]]
+        [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$DIGEST" =~ ^[a-f0-9]{64}$ ]]
+        dir=$(mktemp -d)
+        cd "$dir"
+        archive="wax-$VERSION-linux-x64.tar.gz"
+        gh release download "v$VERSION" --pattern "$archive"
+        printf '%s  %s\n' "$DIGEST" "$archive" | sha256sum --check
+        gh release verify-asset "v$VERSION" "$archive"
+        gh attestation verify "$archive" -R "$GH_REPO" --source-ref refs/heads/main \
+          --signer-workflow "$GH_REPO/.github/workflows/release.yml"
+        tar -xzf "$archive" wax
+        echo "$dir" >> "$GITHUB_PATH"
