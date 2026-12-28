@@ -26,6 +26,10 @@ Wax checks Git history and the previous release before it writes notes.
 For opt-in planning, put `wax.json` at the repository root. Associate
 [`wax.schema.json`](wax.schema.json) with that filename in your editor.
 Wax validates the committed file before reading release history.
+Write the schema version as the integer literal `1`. Wax rejects `1.0`
+and `1e0` even when an editor treats them as equivalent. It also checks
+the 64 KiB file limit, duplicate keys, unique track names and prefixes,
+pin targets and collisions between expanded filenames.
 
 ```json
 {

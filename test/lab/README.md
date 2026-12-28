@@ -22,6 +22,14 @@ Controls change the binding, archive, caller workflow and release title.
 Lost responses after accepted tag and release writes must never cause another
 POST. A failed upload step blocks a retry; a skipped step permits it.
 
+Run `blood run -- tap` here for the configured formula and cask lifecycles.
+The compiled Wax routes, prepares and stages each update in a local Git
+repository. The lab commits the staged file locally. A fake `gh` supplies
+release evidence, signature status and a separate view of remote `main`.
+Readback checks both an exact tip and a later descendant. Controls include
+swapped digests, a different push URL, incorrect proposals, unsigned changes
+and divergent history. No signing, push or live GitHub request takes place.
+
 With 101 prior releases, `old first` returns IDs 1–100, then 100–101 after
 insertion. At v0.20.0 the duplicate stops the writer at `reconcile`, exit 1,
 with a draft and **0/0 attempted/accepted PATCHes**. HTTP 422 yields the same
