@@ -15,7 +15,7 @@ test "release tracks reject ambiguous keys, namespaces and assets" {
         text.replace("\"patch\":[]", "\"patch\":[],\"patch\":[]"),
         text.replace("\"patch\":[]", "\"patch\":[],\"run\":\"id\""),
         text.replace("{tag}", "{tag}{env}"), text.replace("tool-", "../tool-"),
-        text.replace("tool-", "tool-{exec}-"), text.replace("SUMS", "tool-{version}.zip"),
+        text.replace("tool-", "tool-{exec}-"), text.replace("SUMS", "tool-{version}.zip"), text.replace("SUMS", ""),
         text.replace("\"build\"", "\"build\",\"build\"")
     ] {
         let parsed = release_config(invalid) catch { std.json.Bad { .. } => .None }
@@ -24,4 +24,13 @@ test "release tracks reject ambiguous keys, namespaces and assets" {
     let .Some(config) = release_config(text.replace("SUMS", "tool-1.2.3.zip"))? else { assert false; return }
     assert resolved_assets(config.tracks[1], "1.2.3").is_none()
     assert resolved_assets(config.tracks[1], "1.2.4").is_some()
+}
+
+test "configured patch types use the preset casing and cannot suppress a breaking note" {
+    let policy = Policy.Configured { patch: ["build", "hidden"], pre_one: false, literal: false }
+    assert change("BUILD: refresh tools", .Conventional, policy) == .Patch
+    assert change("BUILD: refresh tools", .Angular, policy) == .None
+    let c = Commit { hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", message: "hidden!: remove flag" }
+    let notes = configured_notes([c], .Conventional, notes_example(), "v", ["hidden"])
+    assert notes.contains("BREAKING CHANGES") && notes.contains("remove flag")
 }

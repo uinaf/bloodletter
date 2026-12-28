@@ -176,25 +176,25 @@ priv fn issue_footer(message: str, url: str, parsed: bool, inline: str) -> str {
     out
 }
 
-priv fn section(kind: str, breaking: bool, preset: Preset, extra: Vec<str>) -> str {
-    if kind == "feat" || (preset is .Conventional && kind == "feature") { return "Features" }
-    if kind == "fix" { return "Bug Fixes" }
-    if kind == "perf" { return "Performance Improvements" }
-    if kind == "revert" { return "Reverts" }
+priv fn section(kind: str, breaking: bool, preset: Preset, extra: Vec<str>) -> Option<str> {
+    if kind == "feat" || (preset is .Conventional && kind == "feature") { return .Some("Features") }
+    if kind == "fix" { return .Some("Bug Fixes") }
+    if kind == "perf" { return .Some("Performance Improvements") }
+    if kind == "revert" { return .Some("Reverts") }
     if extra.contains(kind) {
-        if kind == "chore" { return "Maintenance" }
-        if kind == "build" { return "Build System" }
-        if kind == "refactor" { return "Code Refactoring" }
-        return kind.clone()
+        if kind == "chore" { return .Some("Maintenance") }
+        if kind == "build" { return .Some("Build System") }
+        if kind == "refactor" { return .Some("Code Refactoring") }
+        return .Some(kind.clone())
     }
-    if !breaking { return "hidden" }
-    if kind == "refactor" { return "Code Refactoring" }
-    if kind == "docs" { return "Documentation" }
-    if kind == "build" { return "Build System" }
-    if kind == "ci" { return "Continuous Integration" }
-    if kind == "style" { return "Styles" }
-    if kind == "test" { return "Tests" }
-    kind.clone()
+    if !breaking { return .None }
+    if kind == "refactor" { return .Some("Code Refactoring") }
+    if kind == "docs" { return .Some("Documentation") }
+    if kind == "build" { return .Some("Build System") }
+    if kind == "ci" { return .Some("Continuous Integration") }
+    if kind == "style" { return .Some("Styles") }
+    if kind == "test" { return .Some("Tests") }
+    .Some(kind.clone())
 }
 
 priv fn trailer(line: str) -> bool {
@@ -273,8 +273,8 @@ priv fn configured_notes(commits: Vec<Commit>, preset: Preset, ctx: NotesContext
         let scope = if name != kind { name[kind.len() + 1..name.len() - 1].clone() } else { "" }
         let notes = breaking_text(msg, preset, prefix, subject)
         let category_type = if preset is .Conventional { std.text.ascii_lower_str(kind) } else { kind.clone() }
-        let group = if revert_target(msg, preset).is_some() { "Reverts" } else { section(category_type, !notes.is_empty(), preset, extra) }
-        if group == "hidden" { continue }
+        let chosen: Option<str> = if revert_target(msg, preset).is_some() { .Some("Reverts") } else { section(category_type, !notes.is_empty(), preset, extra) }
+        let .Some(group) = chosen else { continue }
         let label = if scope.is_empty() || scope == "*" { "" } else { "**$scope:** " }
         let detail = ""
         for note in notes {
