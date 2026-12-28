@@ -42,7 +42,8 @@ priv fn formula_routes() -> Vec<FormulaRoute> {
         FormulaRoute { source: "uinaf/recall", destination: "uinaf/homebrew-tap", caller_id: "1504695109", destination_id: 1162945096 },
         FormulaRoute { source: "uinaf/git-ship", destination: "uinaf/homebrew-tap", caller_id: "1504674175", destination_id: 1162945096 },
         FormulaRoute { source: "uinaf/wax-canary", destination: "uinaf/homebrew-wax-canary", caller_id: "1514157212", destination_id: 1514157212 },
-        FormulaRoute { source: "uinaf/wax-canary", destination: "uinaf/homebrew-wax-canary-secondary", caller_id: "1514482893", destination_id: 1514482893 }
+        FormulaRoute { source: "uinaf/wax-canary", destination: "uinaf/homebrew-wax-canary-secondary", caller_id: "1514482893", destination_id: 1514482893 },
+        FormulaRoute { source: "uinaf/wax-canary", destination: "altaywtf/homebrew-wax-canary", caller_id: "1514727698", destination_id: 1514727698 }
     ]
 }
 
