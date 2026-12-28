@@ -11,8 +11,12 @@ priv fn check_dispatch(routes: [FormulaRoute], tap: str, id: str) fails { std.js
     caller.event = "push"
     assert !formula_route(routes, caller).is_some()
     caller.event = "workflow_dispatch"
-    caller.id = if id == "1514157212" { "1514482893" } else { "1514157212" }
-    assert !formula_route(routes, caller).is_some()
+    for other in routes {
+        if other.caller_id == id { continue }
+        caller.id = other.caller_id.clone()
+        assert !formula_route(routes, caller).is_some()
+        assert !formula_target(route, "{\"full_name\":\"${other.destination}\",\"id\":$id}")?
+    }
     caller.id = id.clone()
     caller.repo = route.source.clone()
     assert !formula_route(routes, caller).is_some()
@@ -25,6 +29,7 @@ test "only the isolated tap dispatch can select the canary release" {
     let routes = formula_routes()
     check_dispatch(routes, "uinaf/homebrew-wax-canary", "1514157212")?
     check_dispatch(routes, "uinaf/homebrew-wax-canary-secondary", "1514482893")?
+    check_dispatch(routes, "altaywtf/homebrew-wax-canary", "1514727698")?
     for repo in ["uinaf/recall", "uinaf/git-ship"] {
         let release = "$repo/.github/workflows/release.yml@refs/heads/main"
         let id = if repo == "uinaf/recall" { "1504695109" } else { "1504674175" }

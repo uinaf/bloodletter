@@ -344,8 +344,9 @@ After the signed push, `wax formula readback` checks the parent, path and
 blob. If the reply is lost, re-run failed jobs. Wax checks the signed history
 for an existing update before the workflow installs from the tap.
 
-The [primary](https://github.com/uinaf/homebrew-wax-canary) and
-[secondary](https://github.com/uinaf/homebrew-wax-canary-secondary) canary taps
+The [primary](https://github.com/uinaf/homebrew-wax-canary),
+[secondary](https://github.com/uinaf/homebrew-wax-canary-secondary) and
+[cross-owner](https://github.com/altaywtf/homebrew-wax-canary) canary taps
 can dispatch `formula.yml` on main to check the latest immutable `uinaf/wax-canary` release.
 The tap and CLI have different commits. Wax resolves the CLI tag before
 verifying the archives and reads signed history only from the isolated tap.
