@@ -1,6 +1,6 @@
 namespace wax
 
-priv fn plan_release(kind: str, dir: str, track_name: str = "", retirement: Option<Retirement> = .None, defer_draft: bool = false) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+priv fn plan_release(kind: str, dir: str, track_name: str = "", legacy: Option<Retirement> = .None, defer_draft: bool = false, pin: str = "") -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     let c = Candidate {
         repo: std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
         sha: std.sys.Env.var("GITHUB_SHA") ?? ""
@@ -11,16 +11,25 @@ priv fn plan_release(kind: str, dir: str, track_name: str = "", retirement: Opti
     if (!c.cli && kind != "npm") || (std.sys.Env.var("GITHUB_REF") ?? "") != "refs/heads/main" ||
         (std.sys.Env.var("GITHUB_EVENT_NAME") ?? "") != "push" || !valid_run(c.attempt) ||
         c.sha.len() != 40 || !in_alphabet(c.sha, "0123456789abcdef") ||
-        (!(c.cli && c.repo == "uinaf/.github") && (names.len() != 2 || !leaf(names[0]) || names[0].contains(".") || !leaf(names[1]))) {
+        !(repository_name(c.repo) && !names[0].contains(".") && (names[1] != ".github" || !track_name.is_empty() || (c.cli && c.repo == "uinaf/.github"))) {
         return .Usage
     }
     let config = ""
+    let retirement = legacy.clone()
     let track: Option<Track> = .None
     if !track_name.is_empty() {
         config = source_config(c.repo, c.sha)?
         track = selected(config, track_name)
         let .Some(t) = track else { return .Conflict }
         if !t.latest || t.prefix != "v" || git(dir, ["show", "${c.sha}:wax.json"])? != config { return .Conflict }
+        if !pin.is_empty() {
+            let .Some(policy) = owner_policy(std.sys.Fs.read_text("authority.json")?, pin)? else { return .Conflict }
+            let operation = if t.assets.is_empty() { "empty" } else { "publish" }
+            let id = std.sys.Env.var("GITHUB_REPOSITORY_ID") ?? ""
+            let .Some(grant) = permission(policy, t, workflow_context(), id, operation) else { return .Conflict }
+            if !identity(grant.repo, grant.repositoryId)? { return .Conflict }
+            retirement = grant.retirement.clone()
+        }
     }
     match release_history(c, dir, retirement, defer_draft)? {
         .Skip => .Skip,
@@ -59,8 +68,13 @@ priv fn plan_release(kind: str, dir: str, track_name: str = "", retirement: Opti
                     if track is .Some(t) {
                         let binding = Binding { repo: c.repo.clone(), sha: c.sha.clone(), tag: "${t.prefix}$version",
                             track: t.name.clone(), configuration: text_digest(config), notes: text_digest(notes) }
+                        if retirement is .Some(r) {
+                            if r.previous == tag {
+                                binding.recovery = .Some(Recovery { policy: pin.clone(), tag: r.tag.clone(), previous: tag.clone() })
+                            }
+                        }
                         if !binding_valid(binding, config, notes) { return .Conflict }
-                        let raw = std.json.encode(binding)
+                        let raw = encode_binding(binding)
                         std.sys.write_text("binding.json", raw)?
                         bound = "binding_digest=${text_digest(raw)}\n"
                     }

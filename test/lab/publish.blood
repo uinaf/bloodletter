@@ -7,6 +7,21 @@ priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, 
     if gh {
         if repo == "coast/atlas" {
             let sha = std.sys.Env.var("GITHUB_SHA") ?? ""
+            if args == ["api", "--hostname", "github.com", "--method", "GET", "--paginate", "--slurp", "repos/$repo/releases?per_page=100"] {
+                std.sys.Stdio.write_out(std.sys.Fs.read("inventory.json")?)?
+                return 0
+            }
+            if args == ["release", "verify", "v1.3.1", "-R", "github.com/$repo", "--format", "json"] {
+                std.sys.Stdio.write_out(std.sys.Fs.read("proof.json")?)?
+                return 0
+            }
+            if args == ["release", "download", "v1.3.1", "-R", "github.com/$repo", "--dir", "received"] {
+                std.sys.Fs.make_dir_all("received")?
+                for file in std.sys.Fs.list("published")? {
+                    std.sys.Fs.write("received/${file.name}", std.sys.Fs.read("published/${file.name}")?)?
+                }
+                return 0
+            }
             if args == ["api", "--hostname", "github.com", "--method", "GET", "-H", "Accept: application/vnd.github.raw+json",
                 "repos/$repo/contents/wax.json?ref=$sha"] {
                 std.sys.Stdio.write_out(std.sys.Fs.read("remote.json")?)?
@@ -20,9 +35,11 @@ priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, 
         if args[0] == "attestation" {
             let sha = std.sys.Env.var("GITHUB_SHA") ?? ""
             if (std.sys.Env.var("ZIP_FIXTURE") ?? "") == "1" { assert args[2] == "input/sample.zip" }
-            else { assert args[2].starts_with("input/") && args[2].ends_with(".tar.gz") }
+            else { assert (args[2].starts_with("input/") || args[2].starts_with("received/")) && args[2].ends_with(".tar.gz") }
             assert repo == "uinaf/recall" || repo == "altaywtf/dotfiles" || repo == "coast/atlas"
-            let signer = if repo == "uinaf/recall" { "release.yml" } else if repo == "coast/atlas" { "bootstrap.yml" } else { "native.yml" }
+            let signer = if repo == "uinaf/recall" { "release.yml" } else if repo == "coast/atlas" {
+                if std.sys.Fs.exists("proof.json")? { "build.yml" } else { "bootstrap.yml" }
+            } else { "native.yml" }
             assert args == ["attestation", "verify", args[2].clone(), "-R", repo.clone(),
                 "--source-digest", sha, "--source-ref", "refs/heads/main", "--signer-workflow",
                 "$repo/.github/workflows/$signer"]

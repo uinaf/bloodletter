@@ -7,11 +7,16 @@ priv fn track_operation(args: Vec<str>) -> Outcome needs { Publisher, std.sys.En
     let caller = std.sys.Env.var("GITHUB_REPOSITORY_ID") ?? ""
     let operation = if bound.track.assets.is_empty() { "empty" } else { "publish" }
     let .Some(grant) = permission(policy, bound.track, context, caller, operation) else { return .Conflict }
+    if bound.binding.recovery is .Some(recovery) {
+        let .Some(r) = grant.retirement else { return .Conflict }
+        if recovery.policy != args[1] || recovery.tag != r.tag || recovery.previous != r.previous { return .Conflict }
+    }
     if !identity(grant.repo, grant.repositoryId)? { return .Conflict }
     let p = Plan { repo: bound.binding.repo.clone(), tag: bound.binding.tag.clone(), sha: bound.binding.sha.clone(), assets: [] }
     let version = bound.binding.tag[bound.track.prefix.len()..]
     let .Some(files) = resolved_assets(bound.track, version) else { return .Conflict }
     p.rules = .Some(Rules { track: bound.track.clone(), grant, policy: args[1].clone(), binding: args[2].clone() })
+    p.recovering = bound.binding.recovery.is_some()
     if args[0] == "prepare-track" {
         let .Some(output) = std.sys.Env.var("GITHUB_OUTPUT") else { return .Usage }
         let result = if files.is_empty() { prepare_workflow(p)? } else {

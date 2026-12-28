@@ -1,6 +1,7 @@
 namespace lab
 
 priv fn configured_writer() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    for state in ["tag", "draft", "partial"] { successor(state)? }
     configured_dispatch("upload lag")?
     configured_dispatch("last detail lag")?
     for fault in ["old first", "nested", "rejected", "loss", "before patch"] { configured_attempt(fault)? }

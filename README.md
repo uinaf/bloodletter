@@ -141,6 +141,37 @@ credential owner. Keep its digest pinned in the trusted workflow.
 All three jobs check the same grant and source revision. Never substitute
 another policy, binding or plan to recover a draft.
 
+### Move past an interrupted configured release
+
+First inspect the original run, tag, draft and uploads. If GitHub published
+the release, verify it. Never replay an uncertain write or move a tag.
+For an unpublished version, the credential owner can permanently reserve
+that version on a `push` grant for a latest `publish` or `empty` track.
+Keep the writer serialized and wait for the original run to finish.
+
+1. Retain the original artifacts. In the trusted `authority.json`, add a
+   `retirement` object to that grant. Copy `repo`, `tag` and `sha` from
+   the original plan. Set `previous` to the last immutable release tag,
+   `run` to the original run ID as a string, and `plan`, `binding` and
+   `policy` to the three original `sha256:` digests. Review the tag target
+   and the draft marker against those records before approving the change.
+2. Set `id` to the numeric draft ID, or `0` for a tag without a release.
+   Set `assets` to the uploaded entries in GitHub order, each with numeric
+   `id`, `name`, `state` (`uploaded`) and `digest` (`sha256:` plus hex).
+   Use `[]` for no uploads. Stop if an upload is incomplete or ambiguous.
+3. Pin the new owner policy independently in the trusted workflow. Give
+   the read-only planner `authority.json` and run
+   `wax plan-track stable project "$POLICY"`. Use the same pin in preparation,
+   publication and inspection. Keep the original policy for historical checks.
+
+Only later release-worthy commits trigger a successor. Its version starts
+from the reserved tag and its notes cover all changes since `previous`.
+The writer rechecks the predecessor, protected tag and draft inventory
+before creating the successor. A missing or changed draft, unexpected
+upload or another outstanding version blocks publication. Once a newer
+immutable release is latest, the reservation no longer affects planning.
+Remove the record in the next owner policy update.
+
 ## Install
 
 <details>

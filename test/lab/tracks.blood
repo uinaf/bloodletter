@@ -30,6 +30,7 @@ priv fn track_trial(repo: str, config: str) needs { Host } fails { std.sys.IoErr
         } else { assert notes == "Source $head" }
         let file = "${h.dir}/binding.json"
         let binding = std.sys.Fs.read_text(file)?
+        assert !binding.contains("\"recovery\"")
         assert binding.contains(digest(std.bytes.of_str(config))) && binding.contains(digest(std.bytes.of_str(notes)))
         let hash = digest(std.bytes.of_str(binding))
         assert std.sys.Fs.read_text("${h.dir}/output")?.ends_with("binding_digest=$hash\n")

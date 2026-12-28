@@ -42,7 +42,8 @@ priv fn planner_response(exe: str, args: Vec<str>, base: str) -> u8 needs { std.
         std.sys.Fs.write_all(fd, "latest\n")?
         std.sys.Stdio.write_out(r#"{"tag_name":"v1.2.3","immutable":true,"draft":false,"prerelease":false}"#)?
     } else if args[5] == "repos/$repo" {
-        std.sys.Stdio.write_out("{\"id\":123,\"full_name\":\"$repo\"}")?
+        let id = if repo == "coast/atlas" { 789u64 } else { 123u64 }
+        std.sys.Stdio.write_out("{\"id\":$id,\"full_name\":\"$repo\"}")?
     } else if args[5] == "repos/example/packages" {
         std.sys.Stdio.write_out(r#"{"id":987,"full_name":"example/packages"}"#)?
     } else if args[5] == "repos/$repo/commits/tags/v1.2.3" {
@@ -131,8 +132,9 @@ priv fn planner_command(h: History, head: str, binary: str, trace: bool = false,
         std.sys.write_text("$dir/git.trace", "")?
         env.push("GIT_TRACE=$dir/git.trace")
     }
+    let id = if repo == "coast/atlas" { 789u64 } else { 123u64 }
     for item in ["PLANNER_BASE=${h.base}", "GITHUB_REPOSITORY=$repo", "GITHUB_SHA=$head",
-        "GITHUB_ACTIONS=true", "GITHUB_REPOSITORY_ID=123", "GITHUB_WORKFLOW_REF=$repo/.github/workflows/build.yml@refs/heads/main",
+        "GITHUB_ACTIONS=true", "GITHUB_REPOSITORY_ID=$id", "GITHUB_WORKFLOW_REF=$repo/.github/workflows/build.yml@refs/heads/main",
         "GITHUB_RUN_ATTEMPT=1", "GITHUB_EVENT_NAME=$event", "GITHUB_REF=refs/heads/main", "GITHUB_OUTPUT=$dir/output"] {
         env.push(item.clone())
     }

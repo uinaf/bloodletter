@@ -8,7 +8,7 @@ priv layer Releases: std.sys.Process needs { std.sys.Process } {
             r#"{"draft":true,"immutable":true}"#
         } else if cmd.args[1] == "repos/org/mutable/releases/tags/v1.10.0" {
             r#"{"draft":false,"immutable":false}"#
-        } else if cmd.args[1] == "repos/org/done/releases/tags/v1.10.0" {
+        } else if cmd.args[1] == "repos/org/done/releases/tags/v1.10.0" || cmd.args[1] == "repos/org/draft/releases/tags/v1.9.0" {
             r#"{"draft":false,"immutable":true}"#
         } else {
             fail std.sys.io(.NotFound, cmd.program)
@@ -16,6 +16,29 @@ priv layer Releases: std.sys.Process needs { std.sys.Process } {
         std.sys.Output { status: .Code { code: 0 }, stdout: move text, stderr: "" }
     }
     ..
+}
+
+test "only an intact planning output can identify the reserved tag and immutable predecessor" {
+    let text = r#"{"repo":"org/draft","sha":"abc","tag":"v1.10.1","recovery":{"tag":"v1.10.0","previous":"v1.9.0"}}"#
+    let pin = "sha256:${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text)))}"
+    let recovery = checked_binding(text, pin, "org/draft", "abc", "1.10.1")?
+    assert recovery.is_some()
+    let changed: Option<Option<Recovery>> = try checked_binding("$text\n", pin, "org/draft", "abc", "1.10.1")
+    let swapped: Option<Option<Recovery>> = try checked_binding(text, pin, "org/draft", "other", "1.10.1")
+    assert changed.is_none() && swapped.is_none()
+    let old = r#"{"repo":"org/done","sha":"abc","tag":"v1.10.1"}"#
+    let original = "sha256:${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(old)))}"
+    assert checked_binding(old, original, "org/done", "abc", "1.10.1")?.is_none()
+    provide { std.sys.Process.Test, Releases } {
+        ready("org/draft", recovery)?
+        for tag in ["v1.9.0", "v1.11.0"] {
+            let pending = try { ready("org/draft", .Some(Recovery { tag: tag.clone(), previous: "v1.9.0" }))?; false } catch {
+                Rejected { reason } => reason.contains("history"),
+                _ => ?,
+            }
+            assert pending
+        }
+    }
 }
 
 test "collection checks the latest tag without deciding which commit can publish" {

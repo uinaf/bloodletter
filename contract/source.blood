@@ -1,6 +1,13 @@
 namespace wax
 
 @derive(std.Json)
+priv struct Recovery {
+    priv policy: str
+    priv tag: str
+    priv previous: str
+}
+
+@derive(std.Json)
 priv struct Binding {
     priv repo: str
     priv sha: str
@@ -8,6 +15,15 @@ priv struct Binding {
     priv track: str
     priv configuration: str
     priv notes: str
+    priv recovery: Option<Recovery> = .None
+}
+
+priv fn encode_binding(b: Binding) -> str {
+    let raw = std.json.encode(b)
+    // Earlier v1 readers require exactly six fields. Keep those bytes for
+    // ordinary releases; an actual recovery must fail on those readers.
+    if b.recovery.is_none() { return raw.replace(",\"recovery\":null", "") }
+    raw
 }
 
 priv fn text_digest(text: str) -> str {
@@ -48,8 +64,14 @@ priv struct BoundTrack { priv track: Track, priv binding: Binding, priv notes: s
 priv fn bound_track(expected: str, prefix: str = "") -> Option<BoundTrack> needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
     let raw = std.sys.Fs.read_text("${prefix}binding.json")?
     if !sha256_digest(expected) || text_digest(raw) != expected { return .None }
-    if !exact_keys(std.json.Cursor.new(raw), ["repo", "sha", "tag", "track", "configuration", "notes"])? { return .None }
+    let object = std.json.Cursor.new(raw)
+    let keys: Vec<str> = ["repo", "sha", "tag", "track", "configuration", "notes"]
+    if object.get_field("recovery")?.is_some() { keys.push("recovery") }
+    if !exact_keys(object, keys)? { return .None }
     let b = std.json.decode<Binding>(raw)?
+    if b.recovery is .Some(r) {
+        if !exact_keys(object.field("recovery")?, ["policy", "tag", "previous"])? || !sha256_digest(r.policy) { return .None }
+    } else if keys.len() != 6 { return .None }
     if b.repo != (std.sys.Env.var("GITHUB_REPOSITORY") ?? "") || b.sha != (std.sys.Env.var("GITHUB_SHA") ?? "") ||
         !repository_name(b.repo) || b.sha.len() != 40 || !in_alphabet(b.sha, "0123456789abcdef") { return .None }
     let config = source_config(b.repo, b.sha)?
@@ -73,7 +95,7 @@ priv fn bind_version(name: str, version: str) -> Outcome needs { std.sys.Env, st
     let binding = Binding { repo, sha, tag: "${t.prefix}$version", track: t.name.clone(),
         configuration: text_digest(config), notes: text_digest(notes) }
     if !binding_valid(binding, config, notes) { return .Conflict }
-    let raw = std.json.encode(binding)
+    let raw = encode_binding(binding)
     std.sys.write_text("notes.md", notes)?
     std.sys.write_text("binding.json", raw)?
     let fd = std.sys.Fs.open(output, .Append)?

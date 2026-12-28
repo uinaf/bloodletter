@@ -8,6 +8,7 @@ priv struct Grant {
     priv workflow: str
     priv event: str
     priv manualBranch: Option<str> = .None
+    priv retirement: Option<Retirement> = .None
     priv signer: str
     priv operation: str
     priv package: str
@@ -30,6 +31,10 @@ priv fn valid_grant(g: Grant) -> bool {
         if g.event != "workflow_dispatch" || (g.operation != "publish" && g.operation != "empty") ||
             !leaf(branch) || branch == "main" || branch == "HEAD" || branch.contains("..") ||
             branch.ends_with(".") || branch.ends_with(".lock") { return false }
+    }
+    if g.retirement is .Some(r) {
+        if g.event != "push" || (g.operation != "publish" && g.operation != "empty") ||
+            !valid_retirement(g.repo, r) || !configured_retirement(r, g.operation) { return false }
     }
     if !g.signer.is_empty() {
         let parts = g.signer.split("/")
@@ -61,6 +66,14 @@ priv fn owner_policy(raw: str, pin: str) -> Option<OwnerPolicy> fails { std.json
             let _ = value.as_str()?
             keys.push("manualBranch")
         }
+        if item.get_field("retirement")? is .Some(r) {
+            if !exact_keys(r, ["repo", "previous", "tag", "sha", "run", "plan", "binding", "policy", "id", "assets"])? { return .None }
+            let assets = r.field("assets")?
+            while assets.next_elem()? is .Some(a) {
+                if !exact_keys(a, ["id", "name", "state", "digest"])? { return .None }
+            }
+            keys.push("retirement")
+        }
         if !exact_keys(item, keys)? { return .None }
     }
     let policy = std.json.decode<OwnerPolicy>(raw)?
@@ -78,6 +91,7 @@ priv fn permission(policy: OwnerPolicy, track: Track, context: Context, id: str,
         if g.operation != operation || g.repo != context.repo || "${g.repositoryId}" != id || g.track != track.name { continue }
         if context.event != g.event || context.workflow != "${g.repo}/.github/workflows/${g.workflow}@refs/heads/main" { return .None }
         if g.package != track.package { return .None }
+        if g.retirement.is_some() && !track.latest { return .None }
         if operation == "empty" && !track.assets.is_empty() { return .None }
         if operation != "empty" && operation != "npm" && track.assets.is_empty() { return .None }
         if (operation == "formula" || operation == "cask") && g.destination != track.destination { return .None }
