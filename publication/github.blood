@@ -103,11 +103,19 @@ priv fn command(program: str, move args: Vec<str>, seconds: u64 = 15) -> str nee
 @derive(Copy)
 priv enum RequestKind { Read, Write, Upload }
 
-priv fn request(source: Source, path: str, options: Vec<str>, kind: RequestKind) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+@derive(Copy)
+priv struct RequestLimits { priv transfer: u64, priv retries: u64, priv timeout: u64 }
+
+priv fn request_limits(source: Source, options: Vec<str>, kind: RequestKind) -> RequestLimits {
     let transfer = kind is .Upload || options.contains("Accept: application/octet-stream")
     let limit = if transfer { 60u64 } else { 12u64 }
     let retries = if source is .GitHub && kind is .Read { 5u64 } else { 0u64 }
-    let args: Vec<str> = ["--disable", "--silent", "--show-error", "--noproxy", "*", "--max-time", "$limit", "--globoff"]
+    RequestLimits { transfer: limit, retries: retries, timeout: limit + retries + 5 }
+}
+
+priv fn request(source: Source, path: str, options: Vec<str>, kind: RequestKind) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let limits = request_limits(source, options, kind)
+    let args: Vec<str> = ["--disable", "--silent", "--show-error", "--noproxy", "*", "--max-time", "${limits.transfer}", "--globoff"]
     let origin = match source {
         .Simulator => {
             args.push("--unix-socket")
@@ -124,12 +132,12 @@ priv fn request(source: Source, path: str, options: Vec<str>, kind: RequestKind)
             if kind is .Upload { "https://uploads.github.com" } else { "https://api.github.com" }
         },
     }
-    if retries > 0 {
-        for arg in ["--retry", "2", "--retry-max-time", "$retries"] { args.push(arg.clone()) }
+    if limits.retries > 0 {
+        for arg in ["--retry", "2", "--retry-max-time", "${limits.retries}"] { args.push(arg.clone()) }
     }
     for option in options { args.push(option.clone()) }
     args.push("$origin/$path")
-    command("curl", move args, limit + retries + 5)?
+    command("curl", move args, limits.timeout)?
 }
 
 priv fn digest(path: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
@@ -233,10 +241,21 @@ test "a rescan cannot reset the read allowance or extend the deadline" {
 }
 
 priv fn read_release(mut budget: PublicationBudget, source: Source, path: str, options: Vec<str>) -> str needs { Publisher } fails { std.sys.IoError, std.sys.Nonzero } {
-    // Charge the worst case before curl starts: three tries, up to three redirects per download.
-    if options.contains("--location") { reserve(mut budget, 12, 70)? }
-    else { reserve(mut budget, 3, 22)? }
+    let limits = request_limits(source, options, .Read)
+    let tries = if limits.retries > 0 { 3u64 } else { 1u64 }
+    let hops = if options.contains("--location") { 4u64 } else { 1u64 }
+    reserve(mut budget, tries * hops, limits.timeout)?
     request(source, path, options, .Read)?
+}
+
+test "downloads reserve the curl process timeout even without redirects" {
+    let options: Vec<str> = ["--fail", "-H", "Accept: application/octet-stream", "-o", "download"]
+    let limits = request_limits(.Simulator, options, .Read)
+    assert limits.timeout == 65
+    let budget = PublicationBudget { started: 0, remaining: 15, attempt: "1" }
+    assert (try charge(mut budget, 1, limits.timeout, 277000000000)).is_err()
+    assert request_limits(.GitHub, options, .Read).timeout == 70
+    assert request_limits(.GitHub, ["--fail"], .Read).timeout == 22
 }
 
 priv fn start(p: Plan, base: str, owner: str, source: Source, mut budget: PublicationBudget) -> Progress needs { Publisher } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
