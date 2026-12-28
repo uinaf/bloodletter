@@ -30,7 +30,7 @@ priv fn plan_release(kind: str, dir: str, track_name: str = "") -> Outcome needs
                 if t.preset == "angular" { .Angular } else { .Conventional }
             } else { release_preset(c) }
             let policy: Policy = if track is .Some(t) {
-                .Configured { patch: t.patch.clone(), pre_one: t.preOne }
+                .Configured { patch: t.patch.clone(), pre_one: t.preOne, literal: false }
             } else { release_policy(c) }
             match next_version(tag[1..], commits, preset, policy) {
                 .Skip => .Skip,

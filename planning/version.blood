@@ -19,7 +19,7 @@ priv struct Commit { priv hash: str, priv message: str }
 
 @derive(Copy)
 priv enum Preset { Angular, Conventional }
-priv enum Policy { Semver, Cli, App, Configured { patch: Vec<str>, pre_one: bool } }
+priv enum Policy { Semver, Cli, App, Configured { patch: Vec<str>, pre_one: bool, literal: bool } }
 @derive(Copy, std.Eq)
 priv enum Bump { None, Patch, Minor, Major }
 
@@ -83,7 +83,10 @@ priv fn change(message: str, preset: Preset, policy: Policy) -> Bump {
     if prefix.ends_with("!") { return .Major }
     let kind = prefix.split("(")[0].clone()
     if kind == "feat" || kind == "FEAT" { return .Minor }
-    if policy is .Configured { patch, .. } && patch.contains(kind) { return .Patch }
+    if policy is .Configured { patch, literal, .. } {
+        let category = if !literal && preset is .Conventional { std.text.ascii_lower_str(kind) } else { kind.clone() }
+        if patch.contains(category) { return .Patch }
+    }
     if kind == "fix" || kind == "FIX" || kind == "perf" ||
         (policy is .App && kind == "refactor") { return .Patch }
     .None

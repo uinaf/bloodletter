@@ -43,15 +43,16 @@ priv fn expand_template(track: Track, version: str, sha: str) -> str {
     track.notes.replace("{tag}", "${track.prefix}$version").replace("{version}", version).replace("{sha}", sha)
 }
 
-priv fn check_binding(expected: str) -> Outcome needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+priv fn bound_track(expected: str) -> Option<Track> needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
     let raw = std.sys.Fs.read_text("binding.json")?
-    if !sha256_digest(expected) || text_digest(raw) != expected { return .Conflict }
-    if !exact_keys(std.json.Cursor.new(raw), ["repo", "sha", "tag", "track", "configuration", "notes"])? { return .Conflict }
+    if !sha256_digest(expected) || text_digest(raw) != expected { return .None }
+    if !exact_keys(std.json.Cursor.new(raw), ["repo", "sha", "tag", "track", "configuration", "notes"])? { return .None }
     let b = std.json.decode<Binding>(raw)?
     if b.repo != (std.sys.Env.var("GITHUB_REPOSITORY") ?? "") || b.sha != (std.sys.Env.var("GITHUB_SHA") ?? "") ||
-        !repository_name(b.repo) || b.sha.len() != 40 || !in_alphabet(b.sha, "0123456789abcdef") { return .Conflict }
-    if !binding_valid(b, source_config(b.repo, b.sha)?, std.sys.Fs.read_text("notes.md")?) { return .Conflict }
-    .Complete
+        !repository_name(b.repo) || b.sha.len() != 40 || !in_alphabet(b.sha, "0123456789abcdef") { return .None }
+    let config = source_config(b.repo, b.sha)?
+    if !binding_valid(b, config, std.sys.Fs.read_text("notes.md")?) { return .None }
+    selected(config, b.track)
 }
 
 priv fn bind_version(name: str, version: str) -> Outcome needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {

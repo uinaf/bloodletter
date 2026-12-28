@@ -23,7 +23,7 @@ priv enum HistoryDecision {
 
 priv fn release_policy(c: Candidate) -> Policy {
     if !c.cli { return .Semver }
-    if c.repo == "altaywtf/dotfiles" { return .Configured { patch: ["chore", "build", "refactor", "revert"], pre_one: false } }
+    if c.repo == "altaywtf/dotfiles" { return .Configured { patch: ["chore", "build", "refactor", "revert"], pre_one: false, literal: true } }
     if c.repo == "uinaf/slopwake" { .App } else { .Cli }
 }
 

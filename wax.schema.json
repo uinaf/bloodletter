@@ -14,6 +14,17 @@
         "if": { "properties": { "latest": { "const": true } } },
         "then": { "properties": { "prefix": { "const": "v" } } },
         "else": { "properties": { "prefix": { "not": { "const": "v" } }, "notes": { "pattern": "\\{sha\\}" } } },
+        "allOf": [{
+          "if": { "properties": { "assets": { "minItems": 1 } } },
+          "then": {
+            "properties": {
+              "manifest": { "$ref": "#/$defs/name" },
+              "package": { "const": "" },
+              "assets": { "contains": { "pattern": "\\.(tar\\.gz|zip)$" } }
+            }
+          },
+          "else": { "properties": { "manifest": { "const": "" }, "destination": { "const": "" } } }
+        }],
         "required": ["name", "prefix", "preset", "patch", "preOne", "latest", "title", "notes", "manifest", "assets", "package", "destination"],
         "properties": {
           "name": { "$ref": "#/$defs/name" },

@@ -1,0 +1,21 @@
+namespace wax
+
+test "project changes cannot select another owner, destination or operation" {
+    let raw = r#"{"version":1,"grants":[{"repo":"example/project","repositoryId":42,"track":"stable","event":"push","workflow":"build.yml","signer":"example/project/.github/workflows/build.yml","operation":"formula","package":"","destination":"public","target":"example/tap","targetId":57,"path":"Formula/app.rb"}]}"#
+    let .Some(policy) = owner_policy(raw, text_digest(raw))? else { assert false; return }
+    let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"{tag}","notes":"commits","manifest":"SUMS","assets":["tool.zip"],"package":"","destination":"public"}]}"#
+    let .Some(t) = selected(config, "stable") else { assert false; return }
+    let ctx = Context { actions: "true", repo: "example/project", sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        branch: "refs/heads/main", workflow: "example/project/.github/workflows/build.yml@refs/heads/main", event: "push" }
+    assert permission(policy, t, ctx, "42", "formula").is_some()
+    let .Some(peer) = selected(config.replace("public", "peer"), "stable") else { assert false; return }
+    assert permission(policy, peer, ctx, "42", "formula").is_none()
+    assert permission(policy, t, ctx, "57", "formula").is_none()
+    for op in ["sign", "empty", "publish", "cask", "npm"] { assert permission(policy, t, ctx, "42", op).is_none() }
+    ctx.branch = "refs/heads/other"
+    assert permission(policy, t, ctx, "42", "formula").is_none()
+    for changed in [raw.replace("Formula/app.rb", "Formula/../app.rb"), raw.replace("Formula/", "Casks/"),
+        raw.replace("build.yml", "../build.yml"), raw.replace("57", "0")] {
+        assert owner_policy(changed, text_digest(changed))?.is_none()
+    }
+}
