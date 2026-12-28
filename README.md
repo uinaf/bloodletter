@@ -50,7 +50,10 @@ Wax validates the committed file before reading release history.
 `wax plan-track stable CHECKOUT` compares GitHub's `wax.json` at the push
 SHA with the Git object in the checkout. It requires a previous immutable
 release. One track may own `latest` and uses `v`. `patch` adds commit types
-to the usual fixes and performance changes. `preOne` turns breaking changes
+to the usual fixes and performance changes. Set `literalPatch: true` for
+case-sensitive extra types. `noteTypes` defaults to `patch`; use `[]` to
+keep the preset’s sections even when an extra type triggers a release.
+Breaking notes remain visible. `preOne` turns breaking changes
 into minor releases before 1.0.
 
 Secondary tracks use distinct prefixes such as `tools/v`, `latest: false`

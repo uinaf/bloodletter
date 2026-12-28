@@ -30,7 +30,7 @@ priv fn plan_release(kind: str, dir: str, track_name: str = "") -> Outcome needs
                 if t.preset == "angular" { .Angular } else { .Conventional }
             } else { release_preset(c) }
             let policy: Policy = if track is .Some(t) {
-                .Configured { patch: t.patch.clone(), pre_one: t.preOne, literal: false }
+                .Configured { patch: t.patch.clone(), pre_one: t.preOne, literal: t.literalPatch ?? false }
             } else { release_policy(c) }
             match next_version(tag[1..], commits, preset, policy) {
                 .Skip => .Skip,
@@ -44,7 +44,7 @@ priv fn plan_release(kind: str, dir: str, track_name: str = "") -> Outcome needs
                     let version = "$major.$minor.$patch"
                     let ctx = NotesContext { tag: tag.clone(), version: version.clone(), repo: c.repo.clone(), date }
                     let notes = if track is .Some(t) {
-                        if t.notes == "commits" { configured_notes(commits, preset, ctx, t.prefix, t.patch) }
+                        if t.notes == "commits" { configured_notes(commits, preset, ctx, t.prefix, t.noteTypes ?? t.patch) }
                         else { expand_template(t, version, c.sha) }
                     } else { release_notes(commits, preset, ctx) }
                     let bound = ""
