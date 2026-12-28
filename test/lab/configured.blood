@@ -1,7 +1,39 @@
 namespace lab
 
 priv fn configured_writer() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    configured_dispatch()?
     for fault in ["old first", "nested", "rejected", "loss", "before patch"] { configured_attempt(fault)? }
+}
+
+priv fn configured_dispatch() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let s = profile(temp.path(), true)?
+    s.plan.repo = "coast/atlas"
+    s.workflow = "bootstrap.yml"
+    s.existing = 876
+    let config = r#"{"version":1,"tracks":[{"name":"bootstrap","prefix":"native/v","preset":"conventionalcommits","patch":[],"preOne":false,"latest":false,"title":"Native bootstrap {version}","notes":"Native bootstrap from {sha}. Checkout pins advance separately.","manifest":"SHA256SUMS","assets":["dotfiles-Darwin-arm64.tar.gz","dotfiles-Linux-aarch64.tar.gz","dotfiles-Linux-x86_64.tar.gz"],"pins":[{"file":"Darwin-arm64.pin","archive":"dotfiles-Darwin-arm64.tar.gz"},{"file":"Linux-aarch64.pin","archive":"dotfiles-Linux-aarch64.tar.gz"},{"file":"Linux-x86_64.pin","archive":"dotfiles-Linux-x86_64.tar.gz"}],"package":"","destination":""}]}"#
+    let policy = r#"{"version":1,"grants":[{"repo":"coast/atlas","repositoryId":789,"track":"bootstrap","event":"workflow_dispatch","workflow":"bootstrap.yml","signer":"coast/atlas/.github/workflows/bootstrap.yml","operation":"publish","package":"","destination":"","target":"","targetId":0,"path":""}]}"#
+    let config_hash = digest(std.bytes.of_str(config))
+    let notes_hash = digest(std.bytes.of_str(s.notes))
+    let binding = "{\"repo\":\"coast/atlas\",\"sha\":\"${s.plan.sha}\",\"track\":\"bootstrap\",\"tag\":\"native/v1.2.3\",\"configuration\":\"$config_hash\",\"notes\":\"$notes_hash\"}"
+    std.sys.write_text("${s.dir}/authority.json", policy)?
+    std.sys.write_text("${s.dir}/remote.json", config)?
+    std.sys.write_text("${s.dir}/binding.json", binding)?
+    std.sys.Fs.remove("${s.dir}/verified.json")?
+    let run = Run { mode: "prepare-track", owner: "123", attempt: "1" }
+    act(mut s, run, "complete")?
+    run.mode = "publish-track"
+    s.fault = "upload lag"
+    act(mut s, run, "complete")?
+    assert s.injected && s.details == 13 && s.tag_requests == 1 && s.requests.len() == 9
+    assert s.release.immutable && s.release.assets.len() == 7 && s.release.body == s.notes
+    attestations(s)?
+    let start = s.traffic.len()
+    seed(mut s, 1, "writer failed")
+    run.attempt = "2"
+    act(mut s, run, "complete")?
+    inspection(s, start, "failed")
 }
 
 priv fn configured_attempt(fault: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {

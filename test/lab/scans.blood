@@ -18,7 +18,7 @@ priv fn inventory_counts(s: Lab, allowed: bool, start: u64 = 0) needs { Host } f
         for page in 2..count + 1 { expected.push("$list&page=$page") }
         if !allowed { break }
         if scan == 0 {
-            if s.workflow == "native.yml" { expected.push("GET $base/git/ref/heads/verified") }
+            if s.event == "workflow_dispatch" { expected.push("GET $base/git/ref/heads/verified") }
             if s.workflow != "release.yml" { expected.push("GET $base/git/ref/heads/main") }
             expected.push("POST $base/git/refs")
             expected.push(tag.clone())
@@ -59,6 +59,14 @@ priv fn inventory_counts(s: Lab, allowed: bool, start: u64 = 0) needs { Host } f
 }
 
 priv fn scans() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    // The same inventory fits an empty release but cannot cover seven
+    // assets and three final-detail retries with redirected downloads.
+    let large = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move large)?
+    let native = profile(large.path(), true)?
+    native.existing = 4998
+    act(mut native, writer("1"), "conflict")?
+    assert native.tag_requests == 0 && native.changes.is_empty() && native.traffic.len() == 50
     for n in [875u64, 999u64, 4998u64, 4999u64, 5000u64] {
         let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
         defer std.r#test.TempDir.close(move temp)?
