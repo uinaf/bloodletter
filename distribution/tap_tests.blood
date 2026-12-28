@@ -1,5 +1,53 @@
 namespace wax
 
+test "configured cask stages only the granted ZIP and file" {
+    let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"conventionalcommits","patch":[],"preOne":false,"latest":true,"title":"{tag}","notes":"commits","manifest":"SUMS","assets":["Desk-{version}.zip"],"package":"","destination":"apps"}]}"#
+    let .Some(track) = selected(config, "stable") else { assert false; return }
+    let grant = Grant { repo: "forge/desk", repositoryId: 12, track: "stable", workflow: "build.yml", event: "push",
+        signer: "forge/desk/.github/workflows/build.yml", operation: "cask", package: "", destination: "apps",
+        target: "coast/homebrew-apps", targetId: 34, path: "Casks/desk.rb" }
+    let rules = Rules { track, grant, binding: text_digest("binding"), policy: text_digest("policy") }
+    let .Some(route) = granted_formula(rules) else { assert false; return }
+    let p = example()
+    p.repo = "forge/desk"
+    p.tag = "v1.4.0"
+    p.assets[0].name = "Desk-1.4.0.zip"
+    p.assets.push(Asset { name: "SUMS", digest: text_digest("manifest") })
+    p.rules = .Some(rules.clone())
+    let current = r#"cask "desk" do
+  version "1.3.0"
+  sha256 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+  url "https://github.com/forge/desk/releases/download/v#{version}/Desk-#{version}.zip"
+  app "desk.app"
+end
+"#
+    assert cask_plan(p)
+    assert tap(p, current.replace("\n\n  url", "\n  url")) == .Conflict
+    let .Update { formula } = tap(p, current) else { assert false; return }
+    assert tap(p, formula) == .Current
+    assert tap(p, current.replace("Desk-", "Peer-")) == .Conflict
+    rules.grant.path = "Casks/peer.rb"
+    assert granted_formula(rules).is_none()
+    provide { std.sys.Host } {
+        let work = std.r#test.TempDir.new()?
+        defer work.close()?
+        let dir = work.join("checkout")?
+        let output = work.join("output")?
+        std.sys.Fs.make_dir_all("$dir/Casks")?
+        std.sys.write_text(output, "")?
+        std.sys.write_text("$dir/Casks/desk.rb", current)?
+        let _ = git(dir, ["init", "-q"])?
+        let _ = git(dir, ["add", "Casks/desk.rb"])?
+        fixture_commit(dir)?
+        let _ = git(dir, ["remote", "add", "origin", "https://github.com/coast/homebrew-apps.git"])?
+        let original = git(dir, ["rev-parse", "HEAD:Casks/desk.rb"])?.trim()
+        let audit = FormulaAudit { original, proposal: std.enc.base64_str(formula, .Standard) }
+        assert formula_stage(p, route, audit, output, dir)? == .Complete
+        assert git(dir, ["diff", "--cached", "--name-only"])? == "Casks/desk.rb\n"
+    }
+}
+
 test "tap binds the universal app cask to one ZIP and never downgrades" {
     let p = example()
     p.repo = "uinaf/slopwake"
