@@ -344,13 +344,17 @@ After the signed push, `wax formula readback` checks the parent, path and
 blob. If the reply is lost, re-run failed jobs. Wax checks the signed history
 for an existing update before the workflow installs from the tap.
 
-The [isolated tap](https://github.com/uinaf/homebrew-wax-canary) can dispatch
-`formula.yml` on main to check the latest immutable `uinaf/wax-canary` release.
+The [primary](https://github.com/uinaf/homebrew-wax-canary) and
+[secondary](https://github.com/uinaf/homebrew-wax-canary-secondary) canary taps
+can dispatch `formula.yml` on main to check the latest immutable `uinaf/wax-canary` release.
 The tap and CLI have different commits. Wax resolves the CLI tag before
 verifying the archives and reads signed history only from the isolated tap.
 
-[Formula routes](distribution/formula.blood) bind each allowed source to its
-tap. The checkout must have one HTTPS `origin` for that destination and the
+Run `wax formula route` before checkout. It writes `destination`, `tap` and
+`writer` to `GITHUB_OUTPUT`. [Formula routes](distribution/formula.blood)
+check the caller's repository ID, event and workflow. Every step verifies
+the destination name and repository ID against GitHub.
+The checkout must have one HTTPS `origin` for that destination and the
 same push URL. Callers cannot select a destination. [The delivery test](distribution/formula_tests.blood)
 uses separate local taps for two synthetic owners. It requires Git with SSH
 signing support and `ssh-keygen`. Each tap accepts its own disposable test

@@ -34,29 +34,37 @@ priv fn formula_file(dir: str, file: str) -> bool needs { std.sys.Fs } fails { s
 priv struct FormulaAudit { priv proposal: str, priv original: str }
 priv struct TapCommit { priv path: str, priv oid: str, priv base: str, priv blob: str }
 
-priv struct FormulaRoute { priv source: str, priv destination: str }
+priv struct FormulaRoute { priv source: str, priv destination: str, priv caller_id: str, priv destination_id: u64 }
 priv struct FormulaCaller { priv repo: str, priv event: str, priv workflow: str, priv id: str }
 
 priv fn formula_routes() -> Vec<FormulaRoute> {
     [
-        FormulaRoute { source: "uinaf/recall", destination: "uinaf/homebrew-tap" },
-        FormulaRoute { source: "uinaf/git-ship", destination: "uinaf/homebrew-tap" }
+        FormulaRoute { source: "uinaf/recall", destination: "uinaf/homebrew-tap", caller_id: "1504695109", destination_id: 1162945096 },
+        FormulaRoute { source: "uinaf/git-ship", destination: "uinaf/homebrew-tap", caller_id: "1504674175", destination_id: 1162945096 },
+        FormulaRoute { source: "uinaf/wax-canary", destination: "uinaf/homebrew-wax-canary", caller_id: "1514157212", destination_id: 1514157212 },
+        FormulaRoute { source: "uinaf/wax-canary", destination: "uinaf/homebrew-wax-canary-secondary", caller_id: "1514482893", destination_id: 1514482893 }
     ]
 }
 
 priv fn formula_route(routes: [FormulaRoute], caller: FormulaCaller) -> Option<FormulaRoute> {
-    if caller.repo == "uinaf/homebrew-wax-canary" && caller.id == "1514157212" && caller.event == "workflow_dispatch" &&
-        caller.workflow == "${caller.repo}/.github/workflows/formula.yml@refs/heads/main" {
-        return .Some(FormulaRoute { source: "uinaf/wax-canary", destination: caller.repo.clone() })
-    }
-    if caller.event != "push" || caller.workflow != "${caller.repo}/.github/workflows/release.yml@refs/heads/main" { return .None }
+    let dispatch = caller.event == "workflow_dispatch"
+    let file = if dispatch { "formula" } else { "release" }
+    if (!dispatch && caller.event != "push") || caller.id.is_empty() ||
+        caller.workflow != "${caller.repo}/.github/workflows/$file.yml@refs/heads/main" { return .None }
     let selected: Option<FormulaRoute> = .None
     for route in routes {
-        if route.source != caller.repo { continue }
+        if dispatch != (route.source == "uinaf/wax-canary") { continue }
+        let repo = if dispatch { route.destination.clone() } else { route.source.clone() }
+        if repo != caller.repo || route.caller_id != caller.id { continue }
         if selected.is_some() { return .None }
         selected = .Some(route.clone())
     }
     selected
+}
+
+priv fn formula_target(route: FormulaRoute, text: str) -> bool fails { std.json.Bad } {
+    let repo = std.json.Cursor.new(text)
+    repo.field("full_name")?.as_str()? == route.destination && repo.field("id")?.as_u64()? == route.destination_id
 }
 
 priv fn formula_checkout(dir: str, route: FormulaRoute) -> bool needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
@@ -158,13 +166,22 @@ priv fn formula_delivery(mode: str) -> Outcome needs { std.sys.Env, std.sys.Proc
     }
     let .Some(route) = formula_route(formula_routes(), caller) else { return .Usage }
     let repo = route.source.clone()
+    let .Some(output) = std.sys.Env.var("GITHUB_OUTPUT") else { return .Usage }
+    if (std.sys.Env.var("GITHUB_ACTIONS") ?? "") != "true" ||
+        (std.sys.Env.var("GITHUB_REF") ?? "") != "refs/heads/main" { return .Usage }
+    if !formula_target(route, get("repos/${route.destination}")?)? { return .Conflict }
+    if mode == "route" {
+        let tap = route.destination.replace("/homebrew-", "/")
+        let writer = if caller.event == "workflow_dispatch" { "review" } else { "app" }
+        let fd = std.sys.Fs.open(output, .Append)?
+        defer std.sys.Fs.close(move fd)?
+        std.sys.Fs.write_all(fd, "destination=${route.destination}\ntap=$tap\nwriter=$writer\n")?
+        return .Complete
+    }
     let sha = std.sys.Env.var("GITHUB_SHA") ?? ""
     let version = std.sys.Env.var("VERSION") ?? ""
-    let .Some(output) = std.sys.Env.var("GITHUB_OUTPUT") else { return .Usage }
     let p = Plan { repo: repo.clone(), tag: "v$version", sha, assets: [] }
-    if !valid_source(p) ||
-        stable_version(version).len() != 3 || (std.sys.Env.var("GITHUB_ACTIONS") ?? "") != "true" ||
-        (std.sys.Env.var("GITHUB_REF") ?? "") != "refs/heads/main" { return .Usage }
+    if !valid_source(p) || stable_version(version).len() != 3 { return .Usage }
     let audited = std.sys.Env.var("PROPOSAL") ?? ""
     if mode == "readback" { return formula_readback(route, audited)? }
     if mode == "prepare" {
