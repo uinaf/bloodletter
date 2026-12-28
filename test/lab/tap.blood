@@ -1,0 +1,212 @@
+namespace lab
+
+priv fn tap_response(args: Vec<str>, sha: str) -> u8 needs { Host } fails { std.sys.IoError, std.Malformed } {
+    let repo = "forge/mill"
+    let remote = "repos/example/packages"
+    let fd = std.sys.Fs.open("traffic", .Append)?
+    defer std.sys.Fs.close(move fd)?
+    let body = ""
+    if args == ["release", "verify", "v1.2.4", "-R", "github.com/$repo", "--format", "json"] {
+        body = std.sys.Fs.read_text("proof.json")?
+        std.sys.Fs.write_all(fd, "proof\n")?
+    } else if args.len() == 7 && args.slice(0, 6) == ["release", "download", "v1.2.4", "-R", "github.com/$repo", "--dir"] {
+        let dest = args[6]
+        let root = std.sys.Env.var("HOME") ?? ""
+        assert dest.starts_with("$root/") && !dest.contains("/../") && dest.ends_with("/received")
+        std.sys.Fs.make_dir_all(dest)?
+        for file in std.sys.Fs.list("assets")? {
+            std.sys.write_text("$dest/${file.name}", std.sys.Fs.read_text("assets/${file.name}")?)?
+        }
+    } else if args[0] == "attestation" {
+        assert args == ["attestation", "verify", args[2].clone(), "-R", repo.clone(), "--source-digest", sha.clone(),
+            "--source-ref", "refs/heads/main", "--signer-workflow", "$repo/.github/workflows/build.yml"]
+        let parts = args[2].split("/received/")
+        assert parts.len() == 2 && std.sys.Fs.read(args[2])? == std.sys.Fs.read("assets/${parts[1]}")?
+        std.sys.Fs.write_all(fd, "verified ${parts[1]}\n")?
+    } else {
+        assert args.slice(0, 5) == ["api", "--hostname", "github.com", "--method", "GET"]
+        let path = args[args.len() - 1]
+        std.sys.Fs.write_all(fd, "$path\n")?
+        if path == "repos/$repo/releases?per_page=100" {
+            assert args.slice(5, args.len()) == ["--paginate", "--slurp", path.clone()]
+            body = r#"[[{"id":42,"tag_name":"v1.2.4"}]]"#
+        } else if path == "repos/$repo/contents/wax.json?ref=$sha" || path == "repos/$repo" || path == remote {
+            return planner_response("gh", args, sha)?
+        } else {
+            assert args.len() == 6
+            if path == "repos/$repo/releases/latest" || path == "repos/$repo/releases/42" {
+                body = std.sys.Fs.read_text("release.json")?
+            } else if path == "repos/$repo/git/ref/tags/v1.2.4" {
+                body = "{\"object\":{\"sha\":\"$sha\"}}"
+            } else if path == "$remote/git/ref/heads/main" {
+                body = std.sys.Fs.read_text("main.json")?
+            } else if path == "$remote/commits/${std.sys.Fs.read_text("oid")?}" {
+                body = std.sys.Fs.read_text("commit.json")?
+            } else if path == "$remote/compare/${std.sys.Fs.read_text("oid")?}...${std.sys.Fs.read_text("head")?}?per_page=1" {
+                body = std.sys.Fs.read_text("compare.json")?
+            } else { return 2 }
+        }
+    }
+    std.sys.Stdio.write_out(body)?
+    0
+}
+
+priv fn mill_archives(zip: bool) -> Vec<str> {
+    if zip { ["mill-1.2.4.zip"] }
+    else { ["mill-1.2.4-linux-x64.tar.gz", "mill-1.2.4-macos-arm64.tar.gz", "mill-1.2.4-linux-arm64.tar.gz"] }
+}
+
+priv fn tap_release(dir: str, sha: str, zip: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let release = Release { id: 42, tag_name: "v1.2.4", target_commitish: sha.clone(), draft: false, immutable: true,
+        prerelease: false, author: Author { login: "github-actions[bot]" }, body: "Notes", assets: [] }
+    let subjects = "{\"uri\":\"pkg:github/forge/mill@v1.2.4\",\"digest\":{\"sha1\":\"$sha\"}}"
+    let sums = ""
+    std.sys.Fs.make_dir_all("$dir/assets")?
+    let files = mill_archives(zip)
+    files.push("SUMS")
+    for name in files {
+        let bytes = if name == "SUMS" { sums.clone() } else { name.clone() }
+        let hash = digest(std.bytes.of_str(bytes))
+        std.sys.write_text("$dir/assets/$name", bytes)?
+        if name != "SUMS" { sums = "$sums${hash[7..]}  $name\n" }
+        subjects = "$subjects,{\"name\":\"$name\",\"digest\":{\"sha256\":\"${hash[7..]}\"}}"
+        let id = release.assets.len() + 1
+        release.assets.push(Asset { name: name.clone(), digest: hash, id, state: "uploaded" })
+    }
+    std.sys.write_text("$dir/proof.json", "{\"verificationResult\":{\"statement\":{\"subject\":[$subjects]}}}")?
+    std.sys.write_text("$dir/release.json", std.json.encode(release).replace("\"body\":", "\"name\":\"v1.2.4\",\"body\":"))?
+}
+
+priv fn mill_file(zip: bool, version: str) -> str {
+    let home = "https://github.com/forge/mill"
+    if zip {
+        let hash = digest(std.bytes.of_str("mill-$version.zip"))
+        return "cask \"mill\" do\n  version \"$version\"\n  sha256 \"${hash[7..]}\"\n\n  url \"$home/releases/download/v#{version}/mill-#{version}.zip\"\n  app \"mill.app\"\nend\n"
+    }
+    let text = "class Mill < Formula\n  homepage \"$home\"\n"
+    for platform in ["macos-arm64", "linux-arm64", "linux-x64"] {
+        if platform == "linux-arm64" { text = "${text}  on_linux do\n    on_arm do\n" }
+        if platform == "linux-x64" { text = "${text}    end\n    on_intel do\n" }
+        let indent = if platform == "macos-arm64" { "  " } else { "      " }
+        let file = "mill-$version-$platform.tar.gz"
+        let hash = digest(std.bytes.of_str(file))
+        text = "$text${indent}url \"$home/releases/download/v$version/$file\"\n${indent}sha256 \"${hash[7..]}\"\n"
+    }
+    "${text}    end\n  end\nend\n"
+}
+
+priv fn tap_run(cmd: std.sys.Command, mode: str, extra: Vec<str>, want: str, output: str = "") needs { Host } fails { std.sys.IoError, std.Malformed } {
+    let trial = cmd.clone()
+    trial.args[1] = mode.clone()
+    let env = trial.env.clone() ?? []
+    for item in extra { env.push(item.clone()) }
+    trial.env = .Some(move env)
+    std.sys.write_text("${cmd.cwd}/output", "")?
+    std.sys.write_text("${cmd.cwd}/traffic", "")?
+    let result = std.sys.Process.run_status(trial)?
+    let traffic = std.sys.Fs.read_text("${cmd.cwd}/traffic")?
+    if result.stdout != "{\"state\":\"$want\"}\n" { std.sys.Stdio.eprintln("$traffic${result.stderr}") }
+    exact("${cmd.args[0]} $mode", "{\"state\":\"$want\"}\n", result.stdout)?
+    assert result.status == .Code { code: if want == "complete" { 0 } else { 1 } }
+    exact("$mode output", output, std.sys.Fs.read_text("${cmd.cwd}/output")?)?
+    if want == "complete" && (mode == "prepare" || mode == "stage") {
+        assert traffic.contains("proof\n")
+        for name in mill_archives(cmd.args[0] == "cask") { assert traffic.contains("verified $name\n") }
+    }
+}
+
+priv fn tap_trials() needs { Host } fails { std.sys.IoError, std.Malformed } {
+    for zip in [false, true] {
+        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let dir = temp.path()
+        let tap = "$dir/homebrew-tap"
+        let op = if zip { "cask" } else { "formula" }
+        let folder = if zip { "Casks" } else { "Formula" }
+        let path = "$folder/mill.rb"
+        let config = mill_config(zip)
+        let policy = "{\"version\":1,\"grants\":[${mill_grant(zip)}]}"
+        let sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let binding = "{\"repo\":\"forge/mill\",\"sha\":\"$sha\",\"track\":\"stable\",\"tag\":\"v1.2.4\",\"configuration\":\"${digest(std.bytes.of_str(config))}\",\"notes\":\"${digest(std.bytes.of_str("Notes"))}\"}"
+        std.sys.write_text("$dir/remote.json", config)?
+        std.sys.write_text("$dir/authority.json", policy)?
+        std.sys.write_text("$dir/binding.json", binding)?
+        std.sys.write_text("$dir/notes.md", "Notes")?
+        std.sys.write_text("$dir/requests", "")?
+        std.sys.Fs.make_dir_all("$dir/bin")?
+        std.sys.Fs.symlink(std.sys.Process.self_path()?, "$dir/bin/gh")?
+        let cmd = std.sys.command(std.sys.Fs.resolve("../../wax")?)
+        cmd.cwd = dir.clone()
+        cmd.timeout_ns = 30000000000
+        cmd.args = [op.clone(), "", digest(std.bytes.of_str(policy)), digest(std.bytes.of_str(binding))]
+        let env = git_env(dir)
+        for item in ["TAP_LAB=$sha", "GITHUB_SHA=$sha", "GITHUB_REPOSITORY=forge/mill", "GITHUB_REPOSITORY_ID=123",
+            "GITHUB_ACTIONS=true", "GITHUB_REF=refs/heads/main", "GITHUB_EVENT_NAME=push", "GITHUB_OUTPUT=$dir/output",
+            "GITHUB_WORKFLOW_REF=forge/mill/.github/workflows/build.yml@refs/heads/main", "VERSION=1.2.4"] { env.push(item.clone()) }
+        cmd.env = .Some(move env)
+        for mode in ["route", "prepare", "stage", "readback"] {
+            let swapped = cmd.clone()
+            swapped.args[2] = cmd.args[3].clone()
+            swapped.args[3] = cmd.args[2].clone()
+            tap_run(swapped, mode, [], "conflict")?
+            let wrong = cmd.clone()
+            wrong.args[3] = cmd.args[2].clone()
+            tap_run(wrong, mode, [], "conflict")?
+            wrong = cmd.clone()
+            wrong.args[0] = if zip { "formula" } else { "cask" }
+            tap_run(wrong, mode, [], "conflict")?
+        }
+        tap_run(cmd, "route", [], "complete", "destination=example/packages\ntap=example/packages\nwriter=app\n")?
+        tap_release(dir, sha, zip)?
+        std.sys.Fs.make_dir_all("$tap/$folder")?
+        let _ = git(tap, ["init", "-q", "-b", "main"])?
+        let _ = git(tap, ["remote", "add", "origin", "https://github.com/example/packages.git"])?
+        std.sys.write_text("$tap/$path", mill_file(zip, "1.2.3"))?
+        let _ = git(tap, ["add", path.clone()])?
+        let _ = git(tap, ["commit", "-qm", "Previous release"])?
+        let base = git(tap, ["rev-parse", "HEAD"])?
+        let original = git(tap, ["rev-parse", "HEAD:$path"])?
+        let expected = mill_file(zip, "1.2.4")
+        let proposal = std.enc.base64_str(expected, .Standard)
+        let output = "state=changed\nbase=$base\noriginal=$original\nproposal=$proposal\ntool=mill\n"
+        let _ = git(tap, ["config", "remote.origin.pushurl", "https://github.com/example/other.git"])?
+        tap_run(cmd, "prepare", [], "conflict")?
+        let _ = git(tap, ["config", "--unset", "remote.origin.pushurl"])?
+        tap_run(cmd, "prepare", [], "complete", output)?
+        assert git(tap, ["status", "--porcelain"])?.is_empty()
+        tap_run(cmd, "stage", ["ORIGINAL=$base", "PROPOSAL=$proposal"], "conflict")?
+        tap_run(cmd, "stage", ["ORIGINAL=$original", "PROPOSAL=YmFk"], "conflict")?
+        assert git(tap, ["status", "--porcelain"])?.is_empty()
+        tap_run(cmd, "stage", ["ORIGINAL=$original", "PROPOSAL=$proposal"], "complete", output)?
+        assert git(tap, ["diff", "--cached", "--name-only"])? == path
+        assert git(tap, ["show", ":$path"])? == expected.trim()
+        let _ = git(tap, ["commit", "-qm", "Update mill"])?
+        let oid = git(tap, ["rev-parse", "HEAD"])?
+        let blob = git(tap, ["rev-parse", "HEAD:$path"])?
+        let tree = git(tap, ["write-tree"])?
+        let head = git(tap, ["commit-tree", tree, "-p", oid.clone(), "-m", "Later change"])?
+        std.sys.write_text("$dir/oid", oid)?
+        std.sys.write_text("$dir/head", head)?
+        let signed = "{\"sha\":\"$oid\",\"commit\":{\"verification\":{\"verified\":true,\"reason\":\"valid\"}},\"parents\":[{\"sha\":\"$base\"}],\"files\":[{\"filename\":\"$path\",\"status\":\"modified\",\"sha\":\"$blob\"}]}"
+        let readback: Vec<str> = ["TAP_OID=$oid", "BASE=$base", "PROPOSAL=$proposal"]
+        let branch = "{\"ref\":\"refs/heads/main\",\"object\":{\"type\":\"commit\",\"sha\":\"$oid\"}}"
+        std.sys.write_text("$dir/main.json", branch)?
+        for bad in [signed.replace("true", "false"), signed.replace(path, "other.rb"), signed.replace(blob, original), signed.replace(base, head)] {
+            std.sys.write_text("$dir/commit.json", bad)?
+            tap_run(cmd, "readback", readback, "conflict")?
+        }
+        std.sys.write_text("$dir/commit.json", signed)?
+        tap_run(cmd, "readback", ["TAP_OID=$oid", "BASE=$base", "PROPOSAL=YmFk"], "conflict")?
+        tap_run(cmd, "readback", readback, "complete")?
+        std.sys.write_text("$dir/main.json", branch.replace(oid, head))?
+        let ahead = "{\"status\":\"ahead\",\"base_commit\":{\"sha\":\"$oid\"},\"merge_base_commit\":{\"sha\":\"$oid\"}}"
+        for bad in [ahead.replace("ahead", "diverged"), ahead.replace("merge_base_commit\":{\"sha\":\"$oid", "merge_base_commit\":{\"sha\":\"$base")] {
+            std.sys.write_text("$dir/compare.json", bad)?
+            tap_run(cmd, "readback", readback, "conflict")?
+        }
+        std.sys.write_text("$dir/compare.json", ahead)?
+        tap_run(cmd, "readback", readback, "complete")?
+        assert std.sys.Fs.read_text("$dir/traffic")?.ends_with("repos/example/packages/commits/$oid\nrepos/example/packages/git/ref/heads/main\nrepos/example/packages/compare/$oid...$head?per_page=1\n")
+        std.sys.Stdio.eprintln("$op: configured tap lifecycle passed")
+    }
+}

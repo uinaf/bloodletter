@@ -1,9 +1,13 @@
 namespace lab
 
-priv fn authority_trial(dir: str, repo: str, check: std.sys.Command, zip: bool) needs { Host } fails { std.sys.IoError, std.Malformed } {
+priv fn mill_grant(zip: bool) -> str {
     let formula = r#"{"repo":"forge/mill","repositoryId":123,"track":"stable","event":"push","workflow":"build.yml","signer":"forge/mill/.github/workflows/build.yml","operation":"formula","package":"","destination":"apps","target":"example/packages","targetId":987,"path":"Formula/mill.rb"}"#
+    if zip { formula.replace("formula", "cask").replace("Formula/", "Casks/") } else { formula }
+}
+
+priv fn authority_trial(dir: str, repo: str, check: std.sys.Command, zip: bool) needs { Host } fails { std.sys.IoError, std.Malformed } {
     let npm = r#"{"repo":"grove/fern","repositoryId":123,"track":"stable","event":"push","workflow":"build.yml","signer":"grove/fern/.github/workflows/build.yml","operation":"npm","package":"@grove/fern","destination":"","target":"","targetId":0,"path":""}"#
-    let grant = if repo == "forge/mill" { formula } else { npm }
+    let grant = if repo == "forge/mill" { mill_grant(false) } else { npm }
     let operation = if repo == "forge/mill" { "formula" } else { "npm" }
     let good = "{\"version\":1,\"grants\":[$grant]}"
     let cmd = check.clone()
@@ -14,7 +18,7 @@ priv fn authority_trial(dir: str, repo: str, check: std.sys.Command, zip: bool) 
         let before = std.sys.Fs.read_text("$dir/output")?
         assert std.sys.Process.run_status(cmd)?.stdout == "{\"state\":\"conflict\"}\n"
         assert std.sys.Fs.read_text("$dir/output")? == before
-        let cask = good.replace("formula", "cask").replace("Formula/", "Casks/")
+        let cask = good.replace(grant, mill_grant(true))
         std.sys.write_text(policy, cask)?
         cmd.args[1] = "cask"
         cmd.args[2] = digest(std.bytes.of_str(cask))
