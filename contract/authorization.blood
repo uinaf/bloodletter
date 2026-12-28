@@ -7,6 +7,7 @@ priv struct Grant {
     priv track: str
     priv workflow: str
     priv event: str
+    priv manualBranch: Option<str> = .None
     priv signer: str
     priv operation: str
     priv package: str
@@ -25,6 +26,11 @@ priv struct OwnerPolicy {
 priv fn valid_grant(g: Grant) -> bool {
     if !repository_name(g.repo) || g.repositoryId == 0 || !leaf(g.track) || !leaf(g.workflow) ||
         !g.workflow.ends_with(".yml") || (g.event != "push" && g.event != "workflow_dispatch") { return false }
+    if g.manualBranch is .Some(branch) {
+        if g.event != "workflow_dispatch" || (g.operation != "publish" && g.operation != "empty") ||
+            !leaf(branch) || branch == "main" || branch == "HEAD" || branch.contains("..") ||
+            branch.ends_with(".") || branch.ends_with(".lock") { return false }
+    }
     if !g.signer.is_empty() {
         let parts = g.signer.split("/")
         if parts.len() != 5 || !repository_name("${parts[0]}/${parts[1]}") || parts[2] != ".github" ||
@@ -49,8 +55,13 @@ priv fn owner_policy(raw: str, pin: str) -> Option<OwnerPolicy> fails { std.json
     if !exact_keys(root, ["version", "grants"])? { return .None }
     let items = root.field("grants")?
     while items.next_elem()? is .Some(item) {
-        if !exact_keys(item, ["repo", "repositoryId", "track", "workflow", "event", "signer", "operation",
-            "package", "destination", "target", "targetId", "path"])? { return .None }
+        let keys: Vec<str> = ["repo", "repositoryId", "track", "workflow", "event", "signer", "operation",
+            "package", "destination", "target", "targetId", "path"]
+        if item.get_field("manualBranch")? is .Some(value) {
+            let _ = value.as_str()?
+            keys.push("manualBranch")
+        }
+        if !exact_keys(item, keys)? { return .None }
     }
     let policy = std.json.decode<OwnerPolicy>(raw)?
     if policy.version != 1 || policy.grants.is_empty() { return .None }

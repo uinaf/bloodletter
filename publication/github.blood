@@ -296,6 +296,13 @@ test "downloads reserve the curl process timeout even without redirects" {
     assert request_limits(.GitHub, ["--fail"], .Read).timeout == 22
 }
 
+priv fn manual_branch(p: Plan) -> str {
+    if p.rules is .Some(r) {
+        if r.grant.manualBranch is .Some(branch) { return branch.clone() }
+    }
+    "verified"
+}
+
 priv fn start(p: Plan, base: str, owner: str, source: Source, mut budget: PublicationBudget) -> Progress needs { Publisher } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     for a in p.assets {
         if digest("input/${a.name}")? != a.digest { return .Conflict }
@@ -304,7 +311,7 @@ priv fn start(p: Plan, base: str, owner: str, source: Source, mut budget: Public
     if source is .GitHub {
         reserve(mut budget, 2, 30)?
         let manual = publication_event(p) == "workflow_dispatch"
-        if manual && std.json.decode<TagRef>(get("$base/git/ref/heads/verified")?)?.object.sha != p.sha { return .Conflict }
+        if manual && std.json.decode<TagRef>(get("$base/git/ref/heads/${manual_branch(p)}")?)?.object.sha != p.sha { return .Conflict }
         let head = std.json.decode<TagRef>(get("$base/git/ref/heads/main")?)?
         if head.object.sha.len() != 40 || !in_alphabet(head.object.sha, "0123456789abcdef") { return .Conflict }
         if head.object.sha != p.sha {

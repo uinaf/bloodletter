@@ -128,8 +128,13 @@ credential owner. Keep its digest pinned in the trusted workflow.
    restricts reruns to inspection. Restore the original inputs and run
    `wax publish-track "$POLICY" "$BINDING" "$PLAN"`. Only this job needs
    write access. Use the repository token. Keep the planning and preparation
-   digests in separate job outputs. Manual publication checks `verified`
-   and `main` before creating the tag.
+   digests in separate job outputs. Before creating a tag on manual dispatch,
+   Wax requires both `main` and `verified` to point to the bound source commit.
+   The credential owner can replace `verified` by setting `"manualBranch":
+   "release-ready"` on a `workflow_dispatch` grant for `publish` or `empty`
+   in the pinned `authority.json`. Use a single branch name without slashes,
+   distinct from `main`. Neither check can be disabled. Legacy publication
+   always uses `verified` on manual dispatch.
 3. After `complete`, run `wax inspect-track "$POLICY" "$BINDING" "$PLAN"`
    with read access. It checks the original plan, notes and signed subjects.
 
