@@ -62,12 +62,22 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.s
         (args.len() == 4 && (args[0] == "publish-track" || args[0] == "inspect-track")) { return track_operation(args)? }
     if args.len() == 3 && args[0] == "bind-version" { return bind_version(args[1], args[2])? }
     if !args.is_empty() && (args[0] == "plan-version" || args[0] == "plan-notes") { return version_plan(args)? }
-    if args.len() == 1 && args[0] == "inspect-npm" { return inspect_npm()? }
-    if args.len() == 1 && (args[0] == "reserve-npm" || args[0] == "finalize-npm") {
-        return npm_writer(args[0] == "reserve-npm")?
-    }
-    if args.len() == 1 && args[0] == "decide-npm" {
-        let state = inspect_npm(true)?
+    if (args.len() == 1 || args.len() == 3) && (args[0] == "inspect-npm" || args[0] == "reserve-npm" ||
+        args[0] == "finalize-npm" || args[0] == "decide-npm") {
+        let p = npm_inputs()
+        if args.len() == 3 {
+            let .Some(policy) = owner_policy(std.sys.Fs.read_text("authority.json")?, args[1])? else { return .Conflict }
+            let .Some(b) = bound_track(args[2], "payload/")? else { return .Conflict }
+            let id = std.sys.Env.var("GITHUB_REPOSITORY_ID") ?? ""
+            let .Some(g) = permission(policy, b.track, workflow_context(), id, "npm") else { return .Conflict }
+            if !b.track.latest || b.binding.tag != "v${p.version}" || b.binding.notes != (std.sys.Env.var("NOTES_DIGEST") ?? "") ||
+                !identity(g.repo, g.repositoryId)? { return .Conflict }
+            p.title = .Some(b.track.title.replace("{tag}", b.binding.tag).replace("{version}", p.version).replace("{sha}", p.sha))
+            p.grant = .Some(g)
+        }
+        if args[0] == "inspect-npm" { return npm_inspection(p, false)? }
+        if args[0] != "decide-npm" { return npm_writer(p, args[0] == "reserve-npm")? }
+        let state = npm_inspection(p, true)?
         if (state == .Eligible || state == .Complete) && std.sys.Env.var("GITHUB_OUTPUT") is .Some(path) {
             let fd = std.sys.Fs.open(path, .Append)?
             defer std.sys.Fs.close(move fd)?
@@ -176,6 +186,7 @@ Check a release:
   verify OWNER/REPO TAG COMMIT CHECKSUMS ARCHIVE...
   inspect                       Compare with verified.json in this directory
   inspect-npm                   Check payload/package.tgz and provenance
+  Add POLICY BINDING to each npm command for a configured package.
   reserve-npm                   Reserve the npm tag on a signed main push
   decide-npm                    Check whether the reserved npm version can be uploaded
   finalize-npm                  Publish GitHub notes after verifying npm provenance

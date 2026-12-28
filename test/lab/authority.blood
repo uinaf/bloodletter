@@ -15,6 +15,24 @@ priv fn authority_trial(dir: str, repo: str, check: std.sys.Command) needs { Hos
     let success = std.sys.Fs.read_text("$dir/output")?
     if repo == "forge/mill" { assert success.contains("target=example/packages\ntarget_id=987\npath=Formula/mill.rb\n") }
     else { assert success.contains("package=@grove/fern\n") }
+    if operation == "npm" {
+        std.sys.Fs.make_dir_all("$dir/payload")?
+        std.sys.write_text("$dir/payload/binding.json", std.sys.Fs.read_text("$dir/binding.json")?)?
+        let notes = std.sys.Fs.read_text("$dir/notes.md")?
+        std.sys.write_text("$dir/payload/notes.md", notes)?
+        let trial = cmd.clone()
+        let env = trial.env.clone() ?? []
+        env.push("VERSION=1.3.0")
+        env.push("NOTES_DIGEST=${digest(std.bytes.of_str(notes))}")
+        trial.env = .Some(move env)
+        for op in ["reserve-npm", "decide-npm", "inspect-npm", "finalize-npm"] {
+            trial.args = [op.clone(), cmd.args[2].clone(), check.args[1].clone()]
+            // A valid binding reaches the missing package inputs; a swapped one stops earlier.
+            assert std.sys.Process.run_status(trial)?.stdout == "{\"state\":\"usage\"}\n"
+            trial.args[2] = cmd.args[2].clone()
+            assert std.sys.Process.run_status(trial)?.stdout == "{\"state\":\"conflict\"}\n"
+        }
+    }
     std.sys.write_text(policy, "$good\n")?
     assert std.sys.Process.run_status(cmd)?.stdout == "{\"state\":\"conflict\"}\n"
     for invalid in [

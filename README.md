@@ -238,6 +238,13 @@ Keep the tag, npm upload, inspection and GitHub release in separate jobs.
 Give only the tag and GitHub release jobs `contents: write`. Both require
 the original Actions push context and the `inspect-npm` environment.
 
+For a configured package, pass `"$POLICY" "$BINDING"` to `reserve-npm`,
+`decide-npm`, `inspect-npm` and `finalize-npm`. Restore `binding.json` and
+`notes.md` under `payload/` in every job and supply `authority.json` from
+the trusted workflow revision. Keep the original `NOTES_DIGEST` and
+`SIGNER_SHA` job inputs. The owner grant binds the package, caller workflow
+and provenance signer. The project supplies the release title.
+
 Run `wax reserve-npm` before uploading. It checks the previous release,
 commit signature, registry and main branch. A newer main returns `superseded`.
 Only `reserved` permits the next job. Wax appends `attempt` to `GITHUB_OUTPUT`
