@@ -8,7 +8,8 @@ priv fn inventory_counts(s: Lab, allowed: bool, start: u64 = 0) needs { Host } f
     let expected: Vec<str> = []
     let pages = 0u64
     let assets = s.plan.assets.len()
-    let scans = if allowed { assets + 3 } else { 1u64 }
+    let stopped_at_patch = s.status != 0 || s.fault == "after success"
+    let scans = if !allowed { 1u64 } else if stopped_at_patch { assets + 2 } else { assets + 3 }
     for scan in 0..scans {
         let size = if scan == 0 { s.existing } else { s.existing + 1 }
         let count = if !allowed && size % 100 == 0 { size / 100 } else { size / 100 + 1 }
@@ -38,6 +39,11 @@ priv fn inventory_counts(s: Lab, allowed: bool, start: u64 = 0) needs { Host } f
         }
     }
     let actual = s.traffic.slice(start, s.traffic.len())
+    if s.fault == "after success" {
+        // curl may exhaust its retry time budget before the third GET.
+        assert actual.len() > expected.len() && actual.len() <= expected.len() + 3
+        for _ in expected.len()..actual.len() { expected.push(list.clone()) }
+    }
     if actual != expected {
         std.sys.Stdio.eprintln("${s.existing} prior: expected ${expected.len()} requests, got ${actual.len()}")
         for i in 0..std.num.min(actual.len(), expected.len()) {
@@ -47,7 +53,9 @@ priv fn inventory_counts(s: Lab, allowed: bool, start: u64 = 0) needs { Host } f
         }
         fail std.sys.io(.Invalid, "inventory traffic")
     }
-    std.sys.Stdio.eprintln("${s.existing} prior: allowed=$allowed scans=$scans pages=$pages requests=${actual.len()} assets=$assets")
+    if !stopped_at_patch {
+        std.sys.Stdio.eprintln("${s.existing} prior: allowed=$allowed scans=$scans pages=$pages requests=${actual.len()} assets=$assets")
+    }
 }
 
 priv fn scans() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {

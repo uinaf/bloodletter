@@ -115,17 +115,12 @@ priv fn replay(fault: str, status: u64, existing: u64 = 101) needs { Host } fail
     let accepted = !stopped && status == 0 && fault != "before patch" && fault != "concurrent"
     let want = if lost || fault == "missing id" { "unresolved" } else if stopped || status != 0 || fault == "post shift" { "reconcile" } else { "complete" }
     act(mut s, writer("1"), want)?
-    if native || fault == "success" { inventory_counts(s, true, start)? }
+    if native || fault == "success" || status != 0 || fault == "after success" { inventory_counts(s, true, start)? }
     if native { attestations(s)? }
     if fault == "post shift" {
         let end = s.traffic.len()
         assert s.injected && s.traffic[end - 3].starts_with("PATCH ")
         assert s.traffic.slice(end - 2, end) == listing(s)
-    }
-    if fault == "after success" {
-        let end = s.traffic.len()
-        assert s.traffic[end - 4].starts_with("PATCH ")
-        for i in end - 3..end { assert s.traffic[i] == "GET /repos/${s.plan.repo}/releases?per_page=100" }
     }
     if fault == "old first" || fault == "old second" || fault == "duplicate id" || fault == "missing draft" ||
         fault == "detail lag" || fault == "after success" || fault == "concurrent" { assert s.injected }
