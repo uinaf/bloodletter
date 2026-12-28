@@ -18,6 +18,9 @@
         "then": { "properties": { "prefix": { "const": "v" } } },
         "else": { "properties": { "prefix": { "not": { "const": "v" } }, "notes": { "pattern": "\\{sha\\}" } } },
         "allOf": [{
+          "if": { "required": ["initialVersion"] },
+          "then": { "properties": { "latest": { "const": true }, "package": { "const": "" } } }
+        }, {
           "if": { "required": ["packageDirectory"] },
           "then": { "properties": { "package": { "minLength": 1 } } }
         }, {
@@ -56,6 +59,7 @@
           },
           "preOne": { "type": "boolean", "description": "Treat breaking changes as minor while major is zero." },
           "latest": { "type": "boolean" },
+          "initialVersion": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,14})(\\.(0|[1-9][0-9]{0,14})){2}$" },
           "title": { "$ref": "#/$defs/presentation", "pattern": "\\{(tag|version)\\}" },
           "notes": { "$ref": "#/$defs/presentation", "pattern": "^commits$|\\{sha\\}" },
           "manifest": { "$ref": "#/$defs/optionalName" },

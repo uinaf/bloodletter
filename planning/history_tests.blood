@@ -13,7 +13,9 @@ priv layer PlanningHistory(move fault: str): std.sys.Process needs { std.sys.Pro
     fn run_status(cmd: std.sys.Command) -> std.sys.Output {
         let base = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         let head = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-        let text = if cmd.args.contains("repos/org/tool/releases/latest") {
+        let text = if cmd.args.contains("repos/org/tool/releases?per_page=2") {
+            "[{\"tag_name\":\"v1.0.0\"}]"
+        } else if cmd.args.contains("repos/org/tool/releases/latest") {
             let immutable = fault != "mutable"
             "{\"tag_name\":\"v1.0.0\",\"immutable\":$immutable,\"draft\":false,\"prerelease\":false}"
         } else if cmd.args.contains("repos/org/tool/commits/tags/v1.0.0") {
@@ -38,10 +40,11 @@ priv layer PlanningHistory(move fault: str): std.sys.Process needs { std.sys.Pro
 }
 
 test "planning requires a complete range rooted at the immutable release" {
-    let c = Candidate { repo: "org/tool", sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", attempt: "1", cli: true }
+    let c = Candidate { repo: "org/tool", sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", attempt: "1" }
     for fault in ["mutable", "shallow", "mismatch", "diverged", "reserved", "truncated", "normal", "tagged"] {
         provide { std.sys.Process.Test, PlanningHistory(fault.clone()) } {
             let decision = release_history(c, "project")?
+            if fault == "mutable" { assert release_history(c, "project", .None, true)? is .Blocked { .. } }
             if fault == "normal" {
                 let .Ready { tag, commits } = decision else { assert false; return }
                 assert tag == "v1.0.0" && commits.len() == 1 && commits[0].message == "fix: change"
@@ -64,17 +67,23 @@ test "only newer stable tags and malformed numeric tags block the predecessor" {
     }
 }
 
-test "planning exceptions belong to the repository and distribution channel" {
-    let c = Candidate { repo: "uinaf/slopwake", sha: "", attempt: "1", cli: true }
-    assert release_policy(c) is .App
-    c.cli = false
-    assert release_policy(c) is .Semver
-    for repo in ["uinaf/design", "uinaf/agent-plugin-stuff", "uinaf/workspace-kit"] {
-        c.repo = repo.clone()
-        c.cli = false
-        assert release_preset(c) is .Angular
-        c.cli = true
-        assert release_preset(c) is .Conventional
-        assert release_policy(c) is .Cli
+test "track settings reproduce app, semver, angular and pre-one CLI planning" {
+    let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"conventionalcommits","patch":[],"preOne":false,"latest":true,"title":"{tag}","notes":"commits","manifest":"","assets":[],"package":"","destination":""}]}"#
+    let .Some(track) = selected(config, "stable") else { assert false; return }
+    let commits: Vec<Commit> = [Commit { hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", message: "feat!: change API" }]
+    assert release_preset(track) is .Conventional
+    assert next_version("0.1.0", commits, release_preset(track), release_policy(track)) == next_version("0.1.0", commits, .Conventional, .Semver)
+    assert change("refactor: update", release_preset(track), release_policy(track)) == .None
+    track.patch = ["refactor"]
+    track.literalPatch = .Some(true)
+    for message in ["refactor: update", "REFACTOR: update", "fix: repair", "feat!: change API"] {
+        assert change(message, release_preset(track), release_policy(track)) == change(message, .Conventional, .App)
     }
+    track.patch = []
+    track.preOne = true
+    assert next_version("0.1.0", commits, release_preset(track), release_policy(track)) == next_version("0.1.0", commits, .Conventional, .Cli)
+    track.preset = "angular"
+    track.preOne = false
+    assert release_preset(track) is .Angular
+    assert next_version("0.1.0", commits, release_preset(track), release_policy(track)) == .Skip
 }

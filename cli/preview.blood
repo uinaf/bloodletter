@@ -2,7 +2,12 @@ namespace wax
 
 priv fn version_plan(args: Vec<str>) -> Outcome needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let notes = args[0] == "plan-notes"
-    if args.len() != (if notes { 6u64 } else { 4u64 }) || !args[3].starts_with("v") { return .Usage }
+    if notes {
+        if args.len() != 6 && args.len() != 7 { return .Usage }
+    } else if args.len() != 4 { return .Usage }
+    if !args[3].starts_with("v") { return .Usage }
+    let types: Vec<str> = if args.len() == 7 { args[6].split(",") } else { [] }
+    if !valid_note_types(types) { return .Usage }
     let preset: Preset = if args[1] == "angular" { .Angular }
         else if args[1] == "conventionalcommits" { .Conventional } else { return .Usage }
     let policy: Policy = if args[2] == "semver" { .Semver }
@@ -18,7 +23,7 @@ priv fn version_plan(args: Vec<str>) -> Outcome needs { std.sys.Stdio } fails { 
             if !notes_source(args[4], args[5]) { return .Usage }
             let version = "$major.$minor.$patch"
             let ctx = NotesContext { tag: args[3].clone(), version: version.clone(), repo: args[4].clone(), date: args[5].clone() }
-            let body = release_notes(commits, preset, ctx)
+            let body = configured_notes(commits, preset, ctx, "v", types)
             std.sys.Stdio.write_out("{\"state\":\"planned\",\"version\":\"$version\",\"notes\":${std.json.encode(body)}}\n")?
             .Rendered
         },

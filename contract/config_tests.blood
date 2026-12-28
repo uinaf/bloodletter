@@ -91,7 +91,7 @@ test "configured secondary preparation resolves versioned pins and checks the li
         let grant = Grant { repo: p.repo.clone(), repositoryId: 7, track: "portable", workflow: "build.yml",
             event: "workflow_dispatch", signer: "${p.repo}/.github/workflows/build.yml", operation: "publish",
             package: "", destination: "", target: "", targetId: 0, path: "" }
-        p.rules = .Some(Rules { track: t, grant, policy: text_digest("policy"), binding: text_digest("binding") })
+        p.rules = .Some(Rules { track: t.clone(), grant, policy: text_digest("policy"), binding: text_digest("binding") })
         std.sys.Fs.make_dir_all("input")?
         std.sys.write_text("input/tool-1.2.3.zip", "archive")?
         let hash = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("archive")))
@@ -101,7 +101,7 @@ test "configured secondary preparation resolves versioned pins and checks the li
         assert prepare(p.clone(), "SUMS", archives)? == .Conflict
         std.sys.write_text("input/tool-1.2.3.pin", "1.2.3 $hash $hash\n")?
         assert prepare(p.clone(), "SUMS", archives)? == .Complete
-        assert std.json.decode<NativePublication>(publication(p, "notes"))?.make_latest == "false"
+        assert std.json.decode<NativePublication>(publication(p, t, "notes"))?.make_latest == "false"
     }
 }
 

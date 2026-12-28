@@ -30,7 +30,7 @@ priv struct Work {
 }
 
 priv fn workload(dir: str, count: u64, planned: bool, name: str) -> Work needs { Host } fails { std.sys.IoError } {
-    let h = history(dir)?
+    let h = planner_history(dir)?
     let head = h.base.clone()
     for i in 1..count {
         head = commit(h, "docs: example $i", head)?
@@ -112,7 +112,7 @@ priv fn client_startup(w: Work) needs { Meter } fails { std.sys.IoError, std.Mal
 priv fn sample(w: Work, binary: str, label: str) -> Sample needs { Meter } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let dir = w.history.dir
     let cmd = planner_command(w.history, w.head, "/usr/bin/time", true)?
-    cmd.args = ["-l", "-o", "usage", binary.clone(), "plan", "cli", "."]
+    cmd.args = ["-l", "-o", "usage", binary.clone(), "plan-track", "stable", "."]
     std.sys.write_text("$dir/usage", "")?
     let reading = timed(cmd, label)?
     let usage = std.sys.Fs.read_text("$dir/usage")?.lines()
@@ -150,7 +150,7 @@ priv fn summarize(label: str, samples: Vec<Sample>) needs { std.sys.Stdio } fail
 @derive(Copy)
 priv struct Batch { priv delta: i64, priv lower: i64, priv extra: bool }
 
-priv fn count_changed(calls: u64) -> bool { calls != 6 }
+priv fn count_changed(calls: u64) -> bool { calls != 7 }
 
 priv fn noisy(delta: i64) -> bool { delta >= 10000000 || delta <= -10000000 }
 
@@ -238,7 +238,7 @@ test "noise at 10 ms withholds comparison and slowdown must strictly exceed both
     assert noisy(10000000) && noisy(-10000000)
     assert !slowdown(10000000, 0) && !slowdown(11000000, 11000000)
     assert slowdown(10000001, 9999999)
-    assert !count_changed(6) && count_changed(5) && count_changed(7)
+    assert !count_changed(7) && count_changed(6) && count_changed(8)
 }
 
 test "paired bootstrap preserves a constant shift and ignores a single spike" {

@@ -19,6 +19,7 @@ priv struct Track {
     priv noteTypes: Option<Vec<str>>
     priv preOne: bool
     priv latest: bool
+    priv initialVersion: Option<str> = .None
     priv title: str
     priv notes: str
     priv manifest: str
@@ -51,7 +52,19 @@ priv fn presentation(text: str, required: str) -> bool {
     true
 }
 
+priv fn valid_note_types(types: Vec<str>) -> bool {
+    let seen = Set.new<str>()
+    for kind in types {
+        if !in_alphabet(kind, "abcdefghijklmnopqrstuvwxyz") || !seen.insert(kind.clone()) { return false }
+    }
+    true
+}
+
 priv fn valid_track(t: Track) -> bool {
+    if t.initialVersion is .Some(version) {
+        if !t.latest || !t.package.is_empty() || stable_version(version).len() != 3 { return false }
+        for part in version.split(".") { if part.len() > 15 { return false } }
+    }
     if !leaf(t.name) || !t.prefix.ends_with("v") { return false }
     if (t.latest && t.prefix != "v") || (!t.latest && (t.prefix == "v" || t.notes == "commits")) { return false }
     for part in t.prefix.split("/") { if !leaf(part) || part.contains("..") || part.ends_with(".lock") || part.ends_with(".") { return false } }
@@ -61,11 +74,7 @@ priv fn valid_track(t: Track) -> bool {
         if !in_alphabet(kind, "abcdefghijklmnopqrstuvwxyz") || kind == "feat" || kind == "feature" || !kinds.insert(kind.clone()) { return false }
     }
     if t.noteTypes is .Some(types) {
-        if t.notes != "commits" { return false }
-        let seen = Set.new<str>()
-        for kind in types {
-            if !in_alphabet(kind, "abcdefghijklmnopqrstuvwxyz") || !seen.insert(kind.clone()) { return false }
-        }
+        if t.notes != "commits" || !valid_note_types(types) { return false }
     }
     if !presentation(t.title, "{version}") && !presentation(t.title, "{tag}") { return false }
     if t.notes != "commits" && !presentation(t.notes, "{sha}") { return false }
@@ -134,6 +143,10 @@ priv fn release_config(text: str) -> Option<ReleaseConfig> fails { std.json.Bad 
     while tracks.next_elem()? is .Some(item) {
         let keys: Vec<str> = ["name", "prefix", "preset", "patch", "preOne", "latest", "title",
             "notes", "manifest", "assets", "package", "destination"]
+        if item.get_field("initialVersion")? is .Some(value) {
+            let _ = value.as_str()?
+            keys.push("initialVersion")
+        }
         if item.get_field("packageDirectory")? is .Some(value) {
             let _ = value.as_str()?
             keys.push("packageDirectory")

@@ -20,8 +20,7 @@ priv fn formula_assets(p: Plan) -> Vec<str> {
     }
     let tool = p.repo.split("/")[1].clone()
     let prefix = "$tool-${p.tag[1..]}"
-    let intel = if tool == "git-ship" { "x86_64" } else { "x64" }
-    ["$prefix-macos-arm64.tar.gz", "$prefix-linux-arm64.tar.gz", "$prefix-linux-$intel.tar.gz"]
+    ["$prefix-macos-arm64.tar.gz", "$prefix-linux-arm64.tar.gz", "$prefix-linux-x64.tar.gz"]
 }
 
 priv fn formula_file(dir: str, file: str, folder: str = "Formula") -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -52,8 +51,11 @@ priv fn formula_routes() -> Vec<FormulaRoute> {
     ]
 }
 
-priv fn formula_route(routes: [FormulaRoute], caller: FormulaCaller) -> Option<FormulaRoute> {
+priv fn formula_route(routes: [FormulaRoute], caller: FormulaCaller, mode: str) -> Option<FormulaRoute> {
     let dispatch = caller.event == "workflow_dispatch"
+    // Shared workflow checks still inspect push routes. Only isolated reviews
+    // may prepare or stage without the owner policy and release binding.
+    if !dispatch && mode != "route" && mode != "readback" { return .None }
     let file = if dispatch { "formula" } else { "release" }
     if (!dispatch && caller.event != "push") || caller.id.is_empty() ||
         caller.workflow != "${caller.repo}/.github/workflows/$file.yml@refs/heads/main" { return .None }
@@ -217,7 +219,7 @@ priv fn formula_delivery(mode: str, rules: Option<Rules> = .None) -> Outcome nee
         workflow: std.sys.Env.var("GITHUB_WORKFLOW_REF") ?? ""
         id: std.sys.Env.var("GITHUB_REPOSITORY_ID") ?? ""
     }
-    let selected = if rules is .Some(r) { granted_formula(r) } else { formula_route(formula_routes(), caller) }
+    let selected = if rules is .Some(r) { granted_formula(r) } else { formula_route(formula_routes(), caller, mode) }
     let .Some(route) = selected else { return .Usage }
     let repo = route.source.clone()
     let .Some(output) = std.sys.Env.var("GITHUB_OUTPUT") else { return .Usage }
@@ -250,8 +252,7 @@ priv fn formula_delivery(mode: str, rules: Option<Rules> = .None) -> Outcome nee
         p.sha = std.json.decode<ObjectRef>(get("repos/$repo/commits/tags/${p.tag}")?)?.sha
         if !valid_source(p) { return .Conflict }
     }
-    let manifest = if rules is .Some(r) { r.track.manifest.clone() }
-        else if repo == "uinaf/git-ship" { "checksums.txt" } else { "SHA256SUMS" }
+    let manifest = if rules is .Some(r) { r.track.manifest.clone() } else { "SHA256SUMS" }
     let archives = formula_assets(p)
     let scratch = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "formula")?
     defer scratch.close()?

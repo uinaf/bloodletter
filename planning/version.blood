@@ -206,7 +206,7 @@ priv fn preview_commits(input: Vec<Commit>) -> Vec<Commit> {
     commits
 }
 
-priv fn next_version(base: str, commits: Vec<Commit>, preset: Preset, policy: Policy) -> VersionDecision {
+priv fn next_version(base: str, commits: Vec<Commit>, preset: Preset, policy: Policy, initial: bool = false) -> VersionDecision {
     let v = stable_version(base)
     if v.len() != 3 { return .Invalid }
     let seen = Set.new<str>()
@@ -216,6 +216,7 @@ priv fn next_version(base: str, commits: Vec<Commit>, preset: Preset, policy: Po
     for c in commits {
         if ambiguous_message(c.message) { return .Conflict }
     }
+    if initial { return .Planned { major: v[0], minor: v[1], patch: v[2] } }
     let bump = select_bump(commits, preset, policy)
     if bump == .None { return .Skip }
     let minor_break = if policy is .Configured { pre_one, .. } { pre_one } else { policy is .Cli }

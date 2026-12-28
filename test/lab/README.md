@@ -7,9 +7,11 @@ that records each delay. The lab checks the requested schedule without
 waiting for wall time. Run `blood run --release` here for a serial replay.
 
 Build with `mise run build`. From this directory run
-`mise exec -- blood run --release -- insertion`. The compiled `wax publish`
-uses synthetic plans, notes, assets and Actions history. The fake clients
-validate arguments and route HTTP to a local Unix socket. The regular case
+`mise exec -- blood run --release -- insertion`. The compiled `wax publish-track`
+uses synthetic plans, notes, assets and Actions history. Each trial pins the
+owner policy, binding and plan across retries. The fake `gh` reads source
+configuration and repository identity locally. Socket counts cover the same
+release and history requests as the original trials. The regular case
 uses a main push through `verify.yml` without assets; native uses a simulated
 `workflow_dispatch` through `native.yml` with seven assets and a literal
 `"make_latest":"false"`. No dispatch or live attestation takes place.
@@ -94,7 +96,7 @@ and restoration. From that checkout's `test/lab`, run the compiled lab with
    each step. Counts must still pass. Use `publisher-sample` separately
    to measure the three extra checksum processes.
 
-`publisher-sample` times one compiled `wax publish` at 875 prior releases,
+`publisher-sample` times one compiled `wax publish-track` at 875 prior releases,
 from socket setup through exit and output checks. Fixture creation and the
 request comparison are outside `wall_ns`. Use separate checkout paths for
 baseline, slowdown and restored binaries. On one idle host, record first
@@ -148,7 +150,7 @@ undo the edit, rebuild and repeat the same check. Require a clean pass.
 2. In the same function, insert
    `let _ = git(dir, ["rev-parse", fields[i * 2].clone()])?` immediately
    before `commits.push`. Measure against the untouched baseline. Expect
-   six plus one Git call per commit, unchanged provider counts and a slowdown.
+   seven plus one Git call per commit, unchanged provider counts and a slowdown.
 3. In [start](../../publication/github.blood), change `json: body` to
    `json: body.clone()` in the tag write. Immediately after it insert
    `if source is .Simulator { let _ = write(source, "$base/git/refs", .Create { json: body })? }`.

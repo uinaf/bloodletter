@@ -51,10 +51,9 @@ priv fn workflow_context() -> Context needs { std.sys.Env } {
 }
 
 priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
-    if args.len() == 3 && args[0] == "plan" { return plan_release(args[1], args[2])? }
-    if args.len() == 3 && args[0] == "plan-track" && leaf(args[1]) { return plan_release("cli", args[2], args[1])? }
+    if args.len() == 3 && args[0] == "plan-track" && leaf(args[1]) { return plan_release(args[2], args[1])? }
     if args.len() == 4 && args[0] == "plan-track" && leaf(args[1]) && sha256_digest(args[3]) {
-        return plan_release("cli", args[2], args[1], args[3])?
+        return plan_release(args[2], args[1], args[3])?
     }
     if args.len() == 2 && args[0] == "check-binding" {
         if bound_track(args[1])?.is_some() { return .Complete }
@@ -80,6 +79,8 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.s
                 !identity(g.repo, g.repositoryId)? { return .Conflict }
             p.title = .Some(b.track.title.replace("{tag}", b.binding.tag).replace("{version}", p.version).replace("{sha}", p.sha))
             p.grant = .Some(g)
+        } else if args[0] != "inspect-npm" && args[0] != "decide-npm" {
+            return .Usage
         }
         if args[0] == "inspect-npm" { return npm_inspection(p, false)? }
         if args[0] != "decide-npm" { return npm_writer(p, args[0] == "reserve-npm")? }
@@ -137,19 +138,11 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.s
         }
         return inspect(plan, notes)?
     }
-    if args.len() == 1 && (args[0] == "deliver" || args[0] == "publish") {
+    if args.len() == 1 && args[0] == "deliver" {
         let plan = decode_plan(std.sys.Fs.read_text("verified.json")?)?
         let run = std.sys.Env.var("GITHUB_RUN_ID") ?? ""
         let attempt = std.sys.Env.var("GITHUB_RUN_ATTEMPT") ?? ""
-        if args[0] == "publish" {
-            let context = workflow_context()
-            if !authorized(plan, context) || (std.sys.Env.var("GH_TOKEN") ?? "").is_empty() { return .Usage }
-            let notes = std.sys.Fs.read_text("notes.md")?
-            if notes.trim().is_empty() || (native_bootstrap(plan) && notes != native_notes(plan)) { return .Conflict }
-            std.sys.write_text("publication.json", publication(plan, notes))?
-        }
-        let source: Source = if args[0] == "publish" { .GitHub } else { .Simulator }
-        return publication_result(deliver(plan, run, attempt, source)?)
+        return publication_result(deliver(plan, run, attempt, .Simulator)?)
     }
     if args.len() != 2 || std.sys.Env.var("GITHUB_RUN_ID") is .Some(_) { return .Usage }
     let mode: Mode = if args[0] == "start" { .Start }
@@ -183,8 +176,7 @@ priv fn help() -> str {
     r#"Usage: wax COMMAND [ARGUMENTS]
 
 Plan a main push in GitHub Actions:
-  plan cli|npm CHECKOUT         Write notes.md and step outputs when due
-  plan-track TRACK CHECKOUT [POLICY]  Plan from wax.json; optional owner grant for recovery
+  plan-track TRACK CHECKOUT [POLICY]  Plan from wax.json; owner grant for first release or recovery
   bind-version TRACK VERSION    Bind a manual secondary track to its source
   check-binding DIGEST          Check binding.json against source and notes
   authorize OP POLICY BINDING   Check the owner's grant using pinned digests
@@ -194,28 +186,29 @@ Plan a main push in GitHub Actions:
 
 Preview a release from a JSON array of {hash, message} on stdin, newest first:
   plan-version PRESET POLICY TAG
-  plan-notes PRESET POLICY TAG OWNER/REPO YYYY-MM-DD
+  plan-notes PRESET POLICY TAG OWNER/REPO YYYY-MM-DD [TYPE,TYPE,...]
   PRESET: angular, conventionalcommits    POLICY: semver, cli, app
 
 Check a release:
   verify-track POLICY BINDING PLAN [--historical]   Verify outside Actions
   verify OWNER/REPO TAG COMMIT CHECKSUMS ARCHIVE...
   inspect                       Compare with verified.json in this directory
-  inspect-npm                   Check payload/package.tgz and provenance
-  Add POLICY BINDING to each npm command for a configured package.
-  reserve-npm                   Reserve the npm tag on a signed main push
-  decide-npm                    Check whether the reserved npm version can be uploaded
-  finalize-npm                  Publish GitHub notes after verifying npm provenance
+  inspect-npm [POLICY BINDING]  Check payload/package.tgz and provenance
+  reserve-npm POLICY BINDING    Reserve the npm tag on a signed main push
+  decide-npm POLICY BINDING     Check whether the reserved npm version can be uploaded
+  decide-npm                    Confirm an existing publication only
+  finalize-npm POLICY BINDING   Publish GitHub notes after verifying npm provenance
   inspect-ghcr OWNER/IMAGE DIGEST TAG...
 
 Prepare and publish:
   prepare OWNER/REPO TAG COMMIT CHECKSUMS ARCHIVE...
   prepare-workflow uinaf/.github|altaywtf/dotfiles TAG COMMIT
-  publish                       Run in the serialized GitHub Actions writer
   sign-macos BINARY IDENTIFIER QUILL_PATH
   verify-macos BINARY IDENTIFIER TEAM_ID
   tap FORMULA_PATH
-  formula route|prepare|stage|readback  Select the tap and verify the formula before and after push
+  formula route|prepare|stage|readback POLICY BINDING  Verify a configured formula
+  formula route|readback  Inspect an existing tap route or signed commit
+  formula prepare|stage  Isolated tap dispatch only
   cask route|prepare|stage|readback POLICY BINDING  Verify a configured app cask
 
 Use a stable tag such as v1.2.3. Keep the original artifacts for a retry.
@@ -239,13 +232,13 @@ priv fn diagnostic(args: Vec<str>, state: Outcome) -> str {
         if state == .Conflict { return "Compare the reserved tag, tested archive and registry metadata. Do not replace the package." }
         if state == .Unresolved { return "Restore access to the original artifact, GitHub and the npm registry. Re-run failed jobs." }
     }
-    if args[0] == "publish" || args[0] == "publish-track" {
+    if args[0] == "publish-track" {
         if state == .Reconcile || state == .Unresolved {
             return "Restore missing inputs from the original artifacts. If publication started, check the tag and any draft ID before further writes. Use Re-run failed jobs."
         }
         if state == .Conflict { return "Compare the release with verified.json and notes.md. Never move the tag or replace an upload." }
     }
-    if (args[0] == "plan" || args[0] == "plan-version" || args[0] == "plan-notes") && state == .Conflict {
+    if (args[0] == "plan-version" || args[0] == "plan-notes") && state == .Conflict {
         return "Check for GPG output, metadata fields or version overflow."
     }
     if args[0] == "inspect" && state == .Conflict { return "Compare the tag, signed subjects and files with verified.json. For workflow releases, check the exact notes.md bytes." }
@@ -288,11 +281,18 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
     std.sys.Stdio.write_out("{\"state\":\"${state_name(state)}\"$extra}\n") catch {
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("output failed"); return 2 }
     }
-    if ((args.len() == 1 && args[0] == "publish") || (args.len() == 4 && args[0] == "publish-track")) && std.sys.Env.var("GITHUB_OUTPUT") is .Some(path) {
+    if args.len() == 4 && args[0] == "publish-track" && std.sys.Env.var("GITHUB_OUTPUT") is .Some(path) {
         std.sys.write_text(path, "state=${state_name(state)}\n") catch {
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("GITHUB_OUTPUT write failed"); return 2 }
         }
     }
     if state == .Reserved || (state == .Eligible && (args[0] == "decide-npm" || args[0] == "authorize")) { return 0 }
     if state == .Complete || state == .Superseded || state == .Skip || state is .Planned { .. } { 0 } else { 1 }
+}
+
+test "retired publish command cannot read artifacts or invoke a writer" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.SystemStdio, std.sys.Clock.Live } {
+        assert run(["publish"])? == .Usage
+        assert !help().contains("\n  publish ")
+    }
 }

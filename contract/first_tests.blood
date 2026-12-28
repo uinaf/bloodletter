@@ -1,0 +1,239 @@
+namespace wax
+
+test "the committed first version and owner permission are independent and pinned" {
+    let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"initialVersion":"0.1.0","title":"{tag}","notes":"From {sha}","manifest":"","assets":[],"package":"","destination":""}]}"#
+    for bad in ["v0.1.0", "01.0.0", "1.2", "1.2.3-beta", ""] {
+        assert selected(config.replace("0.1.0", bad), "stable").is_none()
+    }
+    assert selected(config.replace("true", "false").replace("\"v\"", "\"tools/v\""), "stable").is_none()
+    assert selected(config.replace("\"package\":\"\"", "\"package\":\"tool\""), "stable").is_none()
+    let .Some(track) = selected(config, "stable") else { assert false; return }
+    let raw = r#"{"version":1,"grants":[{"repo":"org/tool","repositoryId":42,"track":"stable","event":"push","workflow":"build.yml","signer":"","operation":"empty","package":"","destination":"","target":"","targetId":0,"path":"","firstRelease":true}]}"#
+    let pin = text_digest(raw)
+    let .Some(policy) = owner_policy(raw, pin)? else { assert false; return }
+    let manual = raw.replace("push", "workflow_dispatch")
+    assert owner_policy(manual, text_digest(manual))?.is_none()
+    let binding = Binding { repo: "org/tool", sha: "abc", track: "stable", tag: "v0.1.0",
+        configuration: text_digest(config), notes: text_digest("From abc"), firstPolicy: .Some(pin.clone()) }
+    assert binding_valid(binding, config, "From abc")
+    let bound = BoundTrack { track, binding: binding.clone(), notes: "From abc" }
+    let grant = policy.grants[0].clone()
+    assert recovery_matches(bound, grant, pin)
+    assert !recovery_matches(bound, grant, text_digest("changed"))
+    grant.firstRelease = .None
+    assert !recovery_matches(bound, grant, pin)
+    binding.tag = "v0.2.0"
+    assert !binding_valid(binding, config, "From abc")
+}
+
+priv layer DraftClock(move instant: u64): std.sys.Clock needs { std.sys.Clock } {
+    let calls: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn now() -> u64 {
+        let n = calls.load(.Relaxed)
+        calls.store(n + 1, .Relaxed)
+        // Budget creation, three preflight reads, branch and tag reservations,
+        // tag readback, then the two post-tag inventories.
+        if n < 9 { 0 } else { instant }
+    }
+    ..
+}
+
+test "first draft POST must still fit after the post-tag inventory reads" {
+    let p = Plan { repo: "org/tool", tag: "v0.1.0", sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", assets: [], first: true }
+    for instant in [282999999999u64, 283000000000u64] {
+        provide { std.sys.Process.Test, FirstInventory("ok"), std.sys.Clock.Live, DraftClock(instant), std.sys.SystemStdio } {
+            let budget = publication_budget()
+            let result = start(p, "repos/org/tool", "42", .GitHub, mut budget) catch {
+                std.sys.IoError { path, .. } => { assert instant == 283000000000 && path == "publication deadline"; continue },
+                _ => ?,
+            }
+            assert instant == 282999999999 && result == .Inspect
+        }
+    }
+}
+
+priv layer FirstInventory(move fault: str): std.sys.Process needs { std.sys.Process } {
+    let tagged: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output {
+        let sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let path = cmd.args[cmd.args.len() - 1]
+        let reserved = tagged.load(.Relaxed) == 1
+        let text = if fault == "budget" {
+            if cmd.program == "shasum" { assert path == "verified.json"; text_digest("plan")[7..].clone() }
+            else { assert path.ends_with("/releases?per_page=100"); "[]" }
+        } else if cmd.program == "git" {
+            if cmd.args.contains("--list") { "" }
+            else if path == "--is-shallow-repository" { "false" }
+            else if path == "refs/remotes/origin/main" { sha.clone() }
+            else {
+                assert cmd.args[0] == "log" && path == sha
+                "$sha\0feat: initial tool\n\0"
+            }
+        } else if path.ends_with("/commits/$sha") {
+            let verified = fault != "unsigned"
+            "{\"sha\":\"$sha\",\"commit\":{\"verification\":{\"verified\":$verified,\"reason\":\"valid\"}}}"
+        } else if path.ends_with("/releases?per_page=2") || path.ends_with("/releases?per_page=3") {
+            if fault == "404" { return std.sys.Output { status: .Code { code: 1 }, stdout: "[]", stderr: "404" } }
+            if fault == "draft" || (reserved && fault == "race") { "[{\"draft\":true}]" } else { "[\n]" }
+        } else if path.ends_with("/tags?per_page=3") {
+            if reserved { "[{\"name\":\"v0.1.0\",\"commit\":{\"sha\":\"$sha\"}}]" }
+            else if fault == "tag" { "[{\"name\":\"old\"}]" } else { "[]" }
+        } else if path.ends_with("/git/refs") {
+            assert !reserved && (fault == "race" || fault == "ok")
+            tagged.store(1, .Relaxed)
+            "201"
+        } else if path.ends_with("/git/ref/tags/v0.1.0") || path.ends_with("/git/ref/heads/main") {
+            "{\"object\":{\"sha\":\"$sha\"}}"
+        } else {
+            assert path.ends_with("/releases") && reserved && fault == "ok"
+            "201"
+        }
+        std.sys.Output { status: .Code { code: 0 }, stdout: text, stderr: "" }
+    }
+    ..
+}
+
+test "33 first release assets stop before tag creation with three retries left" {
+    let p = example()
+    p.first = true
+    for i in 0..32 { p.assets.push(Asset { name: "tool-$i.zip", digest: text_digest("asset") }) }
+    provide { std.sys.Process.Test, FirstInventory("budget"), std.sys.Clock.Live, std.sys.SystemStdio, std.sys.MemFs } {
+        let budget = publication_budget()
+        assert valid(p) && p.assets.len() == 33
+        assert step(p, "42", .Fresh, .GitHub, mut budget, 3)? == .Conflict
+        assert budget.remaining == 2397
+    }
+}
+
+test "first planning uses the configured version and root history only on attempt one" {
+    let c = Candidate { repo: "org/tool", sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", attempt: "1" }
+    provide { std.sys.Process.Test, FirstInventory("ok") } {
+        let .Ready { tag, commits } = release_history(c, ".", .None, true)? else { assert false; return }
+        assert tag.is_empty() && commits.len() == 1 && commits[0].hash == c.sha
+        assert next_version("1.2.3", commits, .Angular, .Semver, true) == (.Planned { major: 1, minor: 2, patch: 3 })
+        c.attempt = "2"
+        assert release_history(c, ".", .None, true)? is .Blocked { .. }
+    }
+}
+
+test "first writer rejects unsigned source, private drafts, any tag, failed reads and a racing draft" {
+    let p = Plan { repo: "org/tool", tag: "v0.1.0", sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", assets: [], first: true }
+    for fault in ["unsigned", "draft", "tag", "404", "race", "ok"] {
+        provide { std.sys.Process.Test, FirstInventory(fault.clone()), std.sys.Clock.Live, std.sys.SystemStdio } {
+            assert !can_start(p, "42", "2", .GitHub)
+            let budget = publication_budget()
+            if fault == "404" {
+                let result: Option<Progress> = try start(p, "repos/org/tool", "42", .GitHub, mut budget)
+                assert result.is_none()
+            } else {
+                let result = start(p, "repos/org/tool", "42", .GitHub, mut budget)?
+                if fault == "ok" { assert result == .Inspect } else { assert result == .Conflict }
+            }
+        }
+    }
+}
+
+priv fn interrupted_first() -> Retirement {
+    Retirement { repo: "org/tool", previous: "", tag: "v0.1.0", sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        id: 0, run: "17", plan: text_digest("plan"), binding: text_digest("binding"), policy: text_digest("policy"), assets: [] }
+}
+
+priv layer FirstSuccessor(move fault: str): std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output {
+        let path = cmd.args[cmd.args.len() - 1]
+        let old = interrupted_first().sha
+        let head = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"initialVersion":"0.1.0","title":"{tag}","notes":"commits","manifest":"","assets":[],"package":"","destination":""}]}"#
+        let text = if cmd.program == "git" {
+            if cmd.args.contains("--list") { "v0.1.0" }
+            else if path == "--is-shallow-repository" { "false" }
+            else if path == "refs/remotes/origin/main" { head.clone() }
+            else if path == "refs/tags/v0.1.0" { old.clone() }
+            else if cmd.args[0] == "merge-base" { if fault == "diverged" { head.clone() } else { old.clone() } }
+            else if cmd.args[0] == "show" { config.clone() }
+            else {
+                assert cmd.args[0] == "log" && (path == head || path == "$old..$head")
+                let kind = if fault == "docs" { "docs" } else { "fix" }
+                let recent = "$head\0$kind: later change\n\0"
+                if path == head { "$recent$old\0feat: initial tool\n\0" } else { recent.clone() }
+            }
+        } else if path == "repos/org/tool" { r#"{"id":42,"full_name":"org/tool"}"# }
+        else if path.contains("/contents/wax.json?ref=") {
+            if fault == "changed" && path.ends_with(old) { config.replace("0.1.0", "0.2.0") } else { config.clone() }
+        } else if path.ends_with("/releases?per_page=2") { "[]" }
+        else if path.ends_with("/tags?per_page=3") { "[{\"name\":\"v0.1.0\",\"commit\":{\"sha\":\"$old\"}}]" }
+        else if path.ends_with("/git/ref/tags/v0.1.0") {
+            let target = if fault == "moved" { head.clone() } else { old.clone() }
+            "{\"object\":{\"sha\":\"$target\"}}"
+        } else if path.contains("/commits/") {
+            let sha = if path.ends_with(old) { old.clone() } else { head.clone() }
+            "{\"sha\":\"$sha\",\"commit\":{\"verification\":{\"verified\":true,\"reason\":\"valid\"}}}"
+        } else if cmd.program == "date" { "2026-12-28" }
+        else {
+            assert cmd.program == "shasum"
+            text_digest("notes")[7..].clone()
+        }
+        std.sys.Output { status: .Code { code: 0 }, stdout: text, stderr: "" }
+    }
+    ..
+}
+
+test "only a signed descendant with new eligible changes advances an owner-reserved first tag" {
+    let r = interrupted_first()
+    let raw = r#"{"version":1,"grants":[{"repo":"org/tool","repositoryId":42,"track":"stable","event":"push","workflow":"build.yml","signer":"","operation":"empty","package":"","destination":"","target":"","targetId":0,"path":"","firstRelease":true,"retirement":RECORD}]}"#.replace("RECORD", std.json.encode(r))
+    let pin = text_digest(raw)
+    let denied = raw.replace("\"firstRelease\":true,", "")
+    assert owner_policy(denied, text_digest(denied))?.is_none()
+    let .Some(policy) = owner_policy(raw, pin)? else { assert false; return }
+    for fault in ["ok", "docs", "diverged", "moved", "changed"] {
+        provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, FirstSuccessor(fault.clone()), std.sys.SystemStdio, std.sys.Clock.Live } {
+            std.sys.Env.Test.set("GITHUB_ACTIONS", "true")
+            std.sys.Env.Test.set("GITHUB_REF", "refs/heads/main")
+            std.sys.Env.Test.set("GITHUB_EVENT_NAME", "push")
+            std.sys.Env.Test.set("GITHUB_REPOSITORY", "org/tool")
+            std.sys.Env.Test.set("GITHUB_REPOSITORY_ID", "42")
+            std.sys.Env.Test.set("GITHUB_WORKFLOW_REF", "org/tool/.github/workflows/build.yml@refs/heads/main")
+            std.sys.Env.Test.set("GITHUB_SHA", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+            std.sys.Env.Test.set("GITHUB_RUN_ATTEMPT", "1")
+            std.sys.Env.Test.set("GITHUB_OUTPUT", "output")
+            std.sys.write_text("output", "")?
+            std.sys.write_text("authority.json", raw)?
+            let result = plan_release(".", "stable", pin)?
+            if fault == "docs" { assert result == .Skip; continue }
+            if fault == "changed" { assert result == .Conflict; continue }
+            if fault != "ok" { assert result == .Reconcile; continue }
+            assert result == (.Planned { major: 0, minor: 1, patch: 1 })
+            let .Some(bound) = bound_track(text_digest(std.sys.Fs.read_text("binding.json")?))? else { assert false; return }
+            assert bound.notes.contains("initial tool") && bound.notes.contains("later change")
+            assert recovery_matches(bound, policy.grants[0], pin)
+            assert !recovery_matches(bound, policy.grants[0], r.policy)
+            let p = Plan { repo: r.repo.clone(), tag: bound.binding.tag.clone(), sha: bound.binding.sha.clone(), assets: [], first: true, recovering: true }
+            let budget = publication_budget()
+            assert reservation_matches(p, r, .None, .GitHub, mut budget)?
+            p.sha = r.sha.clone()
+            assert !reservation_matches(p, r, .None, .GitHub, mut budget)?
+        }
+    }
+}
+
+test "first successor permits only the reviewed unpublished draft and exact tag pair" {
+    let r = interrupted_first()
+    r.id = 12
+    let draft = Release { id: 12, tag_name: r.tag.clone(), target_commitish: r.sha.clone(), draft: true, immutable: false,
+        prerelease: false, author: Author { login: "github-actions[bot]" }, assets: [],
+        body: "<!-- wax:1:org/tool:v0.1.0:${r.sha}:17:${r.plan}:${r.binding}:${r.policy} -->" }
+    let original = std.json.encode(draft)
+    assert initial_releases("[$original]", .Some(r.clone()), .None)?
+    assert !initial_releases("[]", .Some(r.clone()), .None)?
+    assert !initial_releases("[$original,$original]", .Some(r.clone()), .None)?
+    draft.draft = false
+    assert !reviewed_draft(r, draft)
+    draft.draft = true
+    draft.body = "changed"
+    assert !reviewed_draft(r, draft)
+    let old = "{\"name\":\"v0.1.0\",\"commit\":{\"sha\":\"${r.sha}\"}}"
+    let new = "{\"name\":\"v0.1.1\",\"commit\":{\"sha\":\"next\"}}"
+    assert initial_tags("[$new,$old]", .Some(r.clone()), "v0.1.1", "next")?
+    assert !initial_tags("[$old,$new,$old]", .Some(r.clone()), "v0.1.1", "next")?
+    assert !initial_tags("[$new]", .Some(r.clone()), "v0.1.1", "next")?
+}

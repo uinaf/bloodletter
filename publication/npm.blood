@@ -79,6 +79,8 @@ priv fn decide_npm(p: Npm, name: str) -> Outcome needs { std.sys.Process, std.sy
     }
     if state == .Wait { return .Unresolved }
     if state != .Eligible { return state }
+    // Historical verification can confirm published bytes but cannot authorize an upload.
+    if p.grant.is_none() { return .Conflict }
     let run = std.sys.Env.var("GITHUB_RUN_ID") ?? ""
     let attempt = std.sys.Env.var("GITHUB_RUN_ATTEMPT") ?? ""
     let reserved = std.sys.Env.var("RESERVED_ATTEMPT") ?? ""

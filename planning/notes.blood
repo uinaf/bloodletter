@@ -237,15 +237,11 @@ priv fn compare_entry(a: Entry, b: Entry) -> std.Ordering {
     if a.key < b.key { .Less } else if a.key > b.key { .Greater } else { .Equal }
 }
 
-priv fn release_notes(commits: Vec<Commit>, preset: Preset, ctx: NotesContext) -> str {
-    let extra: Vec<str> = if ctx.repo == "altaywtf/dotfiles" { ["chore", "build", "refactor"] } else { [] }
-    configured_notes(commits, preset, ctx, "v", extra)
-}
-
-priv fn configured_notes(commits: Vec<Commit>, preset: Preset, ctx: NotesContext, tag_prefix: str, extra: Vec<str>) -> str {
+priv fn configured_notes(commits: Vec<Commit>, preset: Preset, ctx: NotesContext, tag_prefix: str = "v", extra: Vec<str> = []) -> str {
     let url = "https://github.com/${ctx.repo}"
     let heading = if preset is .Angular && ctx.version.ends_with(".0") { "#" } else { "##" }
-    let out = "$heading [${ctx.version}]($url/compare/${ctx.tag}...$tag_prefix${ctx.version}) (${ctx.date})\n"
+    let link = if ctx.tag.is_empty() { "releases/tag/$tag_prefix${ctx.version}" } else { "compare/${ctx.tag}...$tag_prefix${ctx.version}" }
+    let out = "$heading [${ctx.version}]($url/$link) (${ctx.date})\n"
     let groups = Map.new<str, Vec<Entry>>()
     let sections: Vec<str> = []
     let pending = Map.new<str, str>()

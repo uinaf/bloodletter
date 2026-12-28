@@ -35,29 +35,41 @@ test "configured formula routes bind the declared manifest, target and exact fil
     assert granted_formula(rules).is_none()
 }
 
+priv fn formula_fixture(repo: str, id: u64, manifest: str, intel: str) -> Rules fails { std.json.Bad } {
+    let tool = repo.split("/")[1].clone()
+    let config = r#"{"name":"stable","prefix":"v","preset":"conventionalcommits","patch":[],"preOne":true,"latest":true,"title":"{tag}","notes":"commits","manifest":"SHA256SUMS","assets":["recall-{version}-macos-arm64.tar.gz","recall-{version}-linux-arm64.tar.gz","recall-{version}-linux-x64.tar.gz"],"package":"","destination":"tap"}"#
+    config = config.replace("recall", tool).replace("x64", intel).replace("SHA256SUMS", manifest)
+    let track = std.json.decode<Track>(config)?
+    let grant = Grant { repo: repo.clone(), repositoryId: id, track: "stable", workflow: "release.yml", event: "push",
+        signer: "$repo/.github/workflows/release.yml", operation: "formula", package: "", destination: "tap",
+        target: "uinaf/homebrew-tap", targetId: 1162945096, path: "Formula/$tool.rb" }
+    Rules { track, grant, binding: text_digest("binding"), policy: text_digest("policy") }
+}
+
 priv fn check_dispatch(routes: [FormulaRoute], tap: str, id: str) fails { std.json.Bad } {
     let workflow = "$tap/.github/workflows/formula.yml@refs/heads/main"
     let caller = FormulaCaller { repo: tap.clone(), event: "workflow_dispatch", workflow: workflow.clone(), id: id.clone() }
-    let .Some(route) = formula_route(routes, caller) else { assert false; return }
+    let .Some(route) = formula_route(routes, caller, "route") else { assert false; return }
+    for mode in ["prepare", "stage", "readback"] { assert formula_route(routes, caller, mode).is_some() }
     assert route.source == "uinaf/wax-canary" && route.destination == tap
     assert formula_target(route, "{\"full_name\":\"$tap\",\"id\":$id}")?
     assert !formula_target(route, "{\"full_name\":\"$tap\",\"id\":1}")?
     assert !formula_target(route, "{\"full_name\":\"uinaf/homebrew-tap\",\"id\":$id}")?
     caller.event = "push"
-    assert !formula_route(routes, caller).is_some()
+    assert !formula_route(routes, caller, "route").is_some()
     caller.event = "workflow_dispatch"
     for other in routes {
         if other.caller_id == id { continue }
         caller.id = other.caller_id.clone()
-        assert !formula_route(routes, caller).is_some()
+        assert !formula_route(routes, caller, "route").is_some()
         assert !formula_target(route, "{\"full_name\":\"${other.destination}\",\"id\":$id}")?
     }
     caller.id = id.clone()
     caller.repo = route.source.clone()
-    assert !formula_route(routes, caller).is_some()
+    assert !formula_route(routes, caller, "route").is_some()
     caller.repo = tap.clone()
     caller.workflow = workflow.replace("main", "other")
-    assert !formula_route(routes, caller).is_some()
+    assert !formula_route(routes, caller, "route").is_some()
 }
 
 test "only the isolated tap dispatch can select the canary release" {
@@ -69,12 +81,15 @@ test "only the isolated tap dispatch can select the canary release" {
         let release = "$repo/.github/workflows/release.yml@refs/heads/main"
         let id = if repo == "uinaf/recall" { "1504695109" } else { "1504674175" }
         let push = FormulaCaller { repo: repo.clone(), event: "push", workflow: release, id }
-        let .Some(target) = formula_route(routes, push) else { assert false; return }
+        let .Some(target) = formula_route(routes, push, "route") else { assert false; return }
         assert target.source == repo && target.destination == "uinaf/homebrew-tap"
+        assert formula_route(routes, push, "readback").is_some()
+        assert formula_route(routes, push, "prepare").is_none()
+        assert formula_route(routes, push, "stage").is_none()
         push.id = "1514157212"
-        assert !formula_route(routes, push).is_some()
+        assert !formula_route(routes, push, "route").is_some()
         push.event = "workflow_dispatch"
-        assert !formula_route(routes, push).is_some()
+        assert !formula_route(routes, push, "route").is_some()
     }
 }
 
@@ -142,13 +157,18 @@ test "independent formula callers deliver only to their own taps" {
             let workflow = "$caller/.github/workflows/release.yml@refs/heads/main"
             let other = routes[1 - i].clone()
             let push = FormulaCaller { repo: caller.clone(), event: "push", workflow, id: routes[i].caller_id.clone() }
-            let .Some(route) = formula_route(routes, push) else { assert false; return }
-            assert route.destination == routes[i].destination
-            assert !formula_route(formula_routes(), push).is_some()
+            let .Some(inspected) = formula_route(routes, push, "route") else { assert false; return }
+            assert inspected.destination == routes[i].destination
+            let rules = formula_fixture(caller, i + 1, "SHA256SUMS", "x64")?
+            rules.grant.target = inspected.destination.clone()
+            rules.grant.targetId = inspected.destination_id
+            let .Some(route) = granted_formula(rules) else { assert false; return }
+            assert route.destination == routes[i].destination && route.caller_id == push.id
+            assert !formula_route(formula_routes(), push, "route").is_some()
             let ambiguous = [route.clone(), FormulaRoute { source: caller.clone(), destination: other.destination.clone(), caller_id: route.caller_id.clone(), destination_id: other.destination_id }]
-            assert !formula_route(ambiguous, push).is_some()
+            assert !formula_route(ambiguous, push, "route").is_some()
             push.repo = other.source.clone()
-            assert !formula_route(routes, push).is_some()
+            assert !formula_route(routes, push, "route").is_some()
             let dir = work.join("checkout-$i")?
             let output = work.join("output-$i")?
             let dest = work.join("tap-$i")?
@@ -157,6 +177,8 @@ test "independent formula callers deliver only to their own taps" {
             std.sys.write_text(output, "")?
             let p = tap_plan()
             p.repo = caller.clone()
+            p.rules = .Some(rules.clone())
+            p.assets.push(Asset { name: "SHA256SUMS", digest: text_digest("manifest") })
             let current = recall_formula().replace("uinaf/recall", caller)
             std.sys.write_text("$dir/$path", current)?
             let _ = git(dir, ["init", "-q"])?
@@ -231,12 +253,15 @@ test "formula stage refuses an altered proposal or changed template before touch
         let file = "Formula/recall.rb"
         std.sys.write_text("$dir/$file", recall_formula())?
         let _ = git(dir, ["init", "-q"])?
-        let route = formula_routes()[0].clone()
+        let rules = formula_fixture("uinaf/recall", 1504695109, "SHA256SUMS", "x64")?
+        let .Some(route) = granted_formula(rules) else { assert false; return }
         let _ = git(dir, ["remote", "add", "origin", "https://github.com/uinaf/homebrew-tap"])?
         let _ = git(dir, ["add", file.clone()])?
         fixture_commit(dir)?
         let blob = git(dir, ["rev-parse", "HEAD:$file"])?.trim()
         let p = tap_plan()
+        p.rules = .Some(rules)
+        p.assets.push(Asset { name: "SHA256SUMS", digest: text_digest("manifest") })
         let .Update { formula } = tap(p, recall_formula()) else { assert false; return }
         let proposal = std.enc.base64_str(formula, .Standard)
         for audit in [FormulaAudit { proposal: "wrong", original: blob.clone() }, FormulaAudit { proposal: proposal.clone(), original: "wrong" }] {
@@ -298,7 +323,25 @@ test "a signed tap commit must be the remote main tip or its ancestor" {
 
 test "formula platforms match the two published CLI layouts" {
     let p = tap_plan()
+    p.repo = "uinaf/wax-canary"
+    assert formula_assets(p) == ["wax-canary-0.10.0-macos-arm64.tar.gz", "wax-canary-0.10.0-linux-arm64.tar.gz", "wax-canary-0.10.0-linux-x64.tar.gz"]
+    p.repo = "uinaf/recall"
+    let recall = formula_fixture("uinaf/recall", 1504695109, "SHA256SUMS", "x64")?
+    let ship = formula_fixture("uinaf/git-ship", 1504674175, "checksums.txt", "x86_64")?
+    for rules in [recall.clone(), ship.clone()] {
+        let g = rules.grant
+        let ctx = Context { actions: "true", repo: g.repo.clone(), sha: p.sha.clone(), branch: "refs/heads/main",
+            workflow: "${g.repo}/.github/workflows/release.yml@refs/heads/main", event: "push" }
+        let policy = OwnerPolicy { version: 1, grants: [g.clone()] }
+        assert permission(policy, rules.track, ctx, "${g.repositoryId}", "formula").is_some()
+        let .Some(route) = granted_formula(rules) else { assert false; return }
+        assert route.source == g.repo && route.destination == "uinaf/homebrew-tap" && route.destination_id == 1162945096
+    }
+    assert recall.track.manifest == "SHA256SUMS"
+    p.rules = .Some(recall)
     assert formula_assets(p) == ["recall-0.10.0-macos-arm64.tar.gz", "recall-0.10.0-linux-arm64.tar.gz", "recall-0.10.0-linux-x64.tar.gz"]
+    assert ship.track.manifest == "checksums.txt"
+    p.rules = .Some(ship)
     p.repo = "uinaf/git-ship"
     assert formula_assets(p) == ["git-ship-0.10.0-macos-arm64.tar.gz", "git-ship-0.10.0-linux-arm64.tar.gz", "git-ship-0.10.0-linux-x86_64.tar.gz"]
 }

@@ -4,13 +4,17 @@ test "dotfiles keeps its patch rules and limits ordinary publication to main pus
     let p = example()
     p.repo = "altaywtf/dotfiles"
     p.assets = []
-    let policy = release_policy(Candidate { repo: p.repo.clone(), sha: p.sha.clone(), attempt: "1", cli: true })
+    let config = r#"{"version":1,"tracks":[{"name":"main","prefix":"v","preset":"conventionalcommits","patch":["chore","build","refactor","revert"],"literalPatch":true,"noteTypes":["chore","build","refactor"],"preOne":false,"latest":true,"title":"{tag}","notes":"commits","manifest":"","assets":[],"package":"","destination":""}]}"#
+    let .Some(track) = selected(config, "main") else { assert false; return }
+    let policy = release_policy(track)
+    let types = track.noteTypes.clone() ?? track.patch.clone()
     for kind in ["chore", "build", "refactor", "revert", "fix", "perf"] {
         assert change("$kind: update", .Conventional, policy) == .Patch
         let ctx = notes_example()
         ctx.repo = p.repo.clone()
         let commits: Vec<Commit> = [Commit { hash: p.sha.clone(), message: "$kind: update" }]
-        assert release_notes(commits, .Conventional, ctx).contains("* update (")
+        assert configured_notes(commits, .Conventional, ctx, track.prefix, types).contains("* update (")
+        if types.contains(kind) { assert !configured_notes(commits, .Conventional, ctx).contains("* update (") }
     }
     for kind in ["docs", "test", "ci"] { assert change("$kind: update", .Conventional, policy) == .None }
     assert change("feat: update", .Conventional, policy) == .Minor
@@ -19,7 +23,11 @@ test "dotfiles keeps its patch rules and limits ordinary publication to main pus
         actions: "true", event: "push", repo: p.repo.clone(), sha: p.sha.clone(), branch: "refs/heads/main",
         workflow: "altaywtf/dotfiles/.github/workflows/verify.yml@refs/heads/main"
     }
-    assert authorized(p, ctx) && !publication(p, "notes").contains("make_latest")
+    assert !authorized(p, ctx)
+    let grant = Grant { repo: p.repo.clone(), repositoryId: 7, track: "main", workflow: "verify.yml",
+        event: "push", signer: "", operation: "empty", package: "", destination: "", target: "", targetId: 0, path: "" }
+    p.rules = .Some(Rules { track: track.clone(), grant, policy: text_digest("policy"), binding: text_digest("binding") })
+    assert authorized(p, ctx) && !publication(p, track, "notes").contains("make_latest")
     ctx.workflow = "altaywtf/dotfiles/.github/workflows/native.yml@refs/heads/main"
     assert !authorized(p, ctx)
     ctx.event = "workflow_dispatch"
@@ -54,15 +62,23 @@ test "native dispatch binds three archive pins and cannot take over latest" {
         std.sys.Fs.remove("verified.json")?
         assert prepare(p.clone(), "SHA256SUMS", files)? == .Complete
         let plan = decode_plan(std.sys.Fs.read_text("verified.json")?)?
-        assert authorized(plan, ctx)
-        let release = std.json.decode<NativePublication>(publication(plan, std.sys.Fs.read_text("notes.md")?))?
+        assert !authorized(plan, ctx)
+        let config = r#"{"version":1,"tracks":[{"name":"bootstrap","prefix":"native/v","preset":"conventionalcommits","patch":[],"preOne":false,"latest":false,"title":"Native bootstrap {version}","notes":"Native bootstrap from {sha}. Checkout pins advance separately.","manifest":"SHA256SUMS","assets":["dotfiles-Darwin-arm64.tar.gz","dotfiles-Linux-aarch64.tar.gz","dotfiles-Linux-x86_64.tar.gz"],"pins":[{"file":"Darwin-arm64.pin","archive":"dotfiles-Darwin-arm64.tar.gz"},{"file":"Linux-aarch64.pin","archive":"dotfiles-Linux-aarch64.tar.gz"},{"file":"Linux-x86_64.pin","archive":"dotfiles-Linux-x86_64.tar.gz"}],"package":"","destination":""}]}"#
+        let .Some(track) = selected(config, "bootstrap") else { assert false; return }
+        let grant = Grant { repo: plan.repo.clone(), repositoryId: 7, track: "bootstrap", workflow: "native.yml",
+            event: "workflow_dispatch", signer: "${plan.repo}/.github/workflows/native.yml", operation: "publish",
+            package: "", destination: "", target: "", targetId: 0, path: "" }
+        let configured = plan.clone()
+        configured.rules = .Some(Rules { track: track.clone(), grant, policy: text_digest("policy"), binding: text_digest("binding") })
+        assert authorized(configured, ctx)
+        let release = std.json.decode<NativePublication>(publication(configured, track, std.sys.Fs.read_text("notes.md")?))?
         assert release.make_latest == "false" && release.name == "Native bootstrap 1.2.3"
         std.sys.Fs.remove("verified.json")?
         std.sys.write_text("notes.md", "changed")?
         assert prepare(p.clone(), "SHA256SUMS", files)? == .Conflict
         assert std.sys.Fs.read_text("notes.md")? == "changed"
         ctx.event = "push"
-        assert !authorized(plan, ctx)
+        assert !authorized(configured, ctx)
         std.sys.write_text("input/Linux-x86_64.pin", std.sys.Fs.read_text("input/Darwin-arm64.pin")?)?
         assert !checksums(plan, "input")?
         plan.repo = "other/dotfiles"

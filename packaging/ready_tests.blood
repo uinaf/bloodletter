@@ -53,3 +53,35 @@ test "collection checks the latest tag without deciding which commit can publish
         }
     }
 }
+
+priv layer FirstTags(move tags: str): std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output {
+        assert cmd.program == "git" && cmd.args == ["tag", "--list"]
+        std.sys.Output { status: .Code { code: 0 }, stdout: tags.clone(), stderr: "" }
+    }
+    ..
+}
+
+test "a pinned first retirement accepts only its single tag and a newer version" {
+    let text = r#"{"repo":"org/tool","sha":"abc","tag":"v1.10.0","recovery":{"tag":"v1.9.0","previous":"","policy":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#
+    let pin = "sha256:${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text)))}"
+    let recovery = checked_binding(text, pin, "org/tool", "abc", "1.10.0")?
+    provide { std.sys.Process.Test, FirstTags("v1.9.0\n") } {
+        ready("org/tool", recovery)?
+    }
+    for tags in ["", "v1.8.0", "v1.9.0\nv1.8.0", "v1.9.0\nother"] {
+        provide { std.sys.Process.Test, FirstTags(tags.clone()) } {
+            let blocked = try { ready("org/tool", recovery)?; false } catch {
+                Rejected { reason } => reason.contains("history"),
+                _ => ?,
+            }
+            assert blocked
+        }
+    }
+    for bad in [text.replace("policy", "ignored"), text.replace("sha256:a", "sha256:A"),
+        text.replace("v1.9.0", "v1.10.0"), text.replace("v1.9.0", "v1.11.0"), text.replace("v1.9.0", "v01.9.0")] {
+        let digest = "sha256:${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(bad)))}"
+        let result: Option<Option<Recovery>> = try checked_binding(bad, digest, "org/tool", "abc", "1.10.0")
+        assert result.is_none()
+    }
+}
