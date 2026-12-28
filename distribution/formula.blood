@@ -68,9 +68,12 @@ priv fn review_routes(raw: str, pin: str) -> Option<Vec<FormulaRoute>> fails { s
 
 priv fn inspection_routes(policy: OwnerPolicy) -> Vec<FormulaRoute> {
     let routes: Vec<FormulaRoute> = []
+    let seen = Set.new<str>()
     for g in policy.grants {
         if g.operation != "formula" || g.event != "push" || g.workflow != "release.yml" ||
             g.path != "Formula/${g.repo.split("/")[1]}.rb" { continue }
+        // Read-only inspection has no track binding. Distinct tracks may share one exact tap.
+        if !seen.insert("${g.repo}:${g.repositoryId}:${g.target}:${g.targetId}") { continue }
         routes.push(FormulaRoute { source: g.repo.clone(), destination: g.target.clone(),
             caller_id: "${g.repositoryId}", destination_id: g.targetId })
     }

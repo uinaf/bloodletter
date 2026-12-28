@@ -101,6 +101,25 @@ priv fn check_dispatch(routes: [FormulaRoute], tap: str, id: str) fails { std.js
     assert !formula_route(routes, caller, "route").is_some()
 }
 
+test "unbound inspection accepts shared tracks only for the same tap identity" {
+    let rules = formula_fixture("forge/mill", 12, "SHA256SUMS", "x64")?
+    let beta = rules.grant.clone()
+    beta.track = "beta"
+    let policy = OwnerPolicy { version: 1, grants: [rules.grant.clone(), beta] }
+    let caller = FormulaCaller { repo: "forge/mill", id: "12", event: "push",
+        workflow: "forge/mill/.github/workflows/release.yml@refs/heads/main" }
+    for mode in ["route", "readback"] {
+        assert formula_route(inspection_routes(policy), caller, mode).is_some()
+        policy.grants[1].targetId = 42
+        assert formula_route(inspection_routes(policy), caller, mode).is_none()
+        policy.grants[1].targetId = rules.grant.targetId
+        policy.grants[1].target = "other/homebrew-tap"
+        assert formula_route(inspection_routes(policy), caller, mode).is_none()
+        policy.grants[1].target = "uinaf/homebrew-tap"
+    }
+    assert formula_route(inspection_routes(policy), caller, "stage").is_none()
+}
+
 test "only the isolated tap dispatch can select the canary release" {
     let routes = formula_routes()?
     check_dispatch(routes, "uinaf/homebrew-wax-canary", "1514157212")?
