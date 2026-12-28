@@ -169,7 +169,14 @@ priv fn granted_formula(r: Rules) -> Option<FormulaRoute> {
     if g.operation != "formula" || g.event != "push" || !r.track.latest || r.track.assets.len() != 3 ||
         r.track.pins.is_some() || g.destination != r.track.destination || !valid_grant(g) ||
         g.path != "Formula/${g.repo.split("/")[1]}.rb" { return .None }
-    for name in r.track.assets { if !name.ends_with(".tar.gz") { return .None } }
+    let base = "${g.repo.split("/")[1]}-{version}-"
+    for platform in ["macos-arm64", "linux-arm64", "linux-x64"] {
+        let matched = false
+        for name in r.track.assets {
+            if tap_filename(name, base, platform) { matched = true }
+        }
+        if !matched { return .None }
+    }
     .Some(FormulaRoute { source: g.repo.clone(), destination: g.target.clone(), caller_id: "${g.repositoryId}", destination_id: g.targetId })
 }
 

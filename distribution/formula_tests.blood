@@ -18,6 +18,16 @@ test "configured formula routes bind the declared manifest, target and exact fil
     assert formula_assets(p).contains("mill-0.10.0-linux-x86_64.tar.gz")
     let current = recall_formula().replace("uinaf/recall", "forge/mill").replace("recall-", "mill-")
     assert tap(p, current) is .Update { .. }
+    rules.track.assets[1] = "mill-{version}-linux-aarch64.tar.gz"
+    assert granted_formula(rules).is_some()
+    p.rules = .Some(rules.clone())
+    p.assets[2].name = "mill-0.10.0-linux-aarch64.tar.gz"
+    let .Update { formula } = tap(p, current) else { assert false; return }
+    assert formula.contains("mill-0.10.0-linux-aarch64.tar.gz")
+    assert tap(p, formula) == .Current
+    rules.track.assets[1] = "mill-{version}-linux-x64.tar.gz"
+    assert granted_formula(rules).is_none()
+    rules.track.assets[1] = "mill-{version}-linux-arm64.tar.gz"
     rules.grant.path = "Formula/peer.rb"
     assert granted_formula(rules).is_none()
     rules.grant.path = "Formula/mill.rb"
