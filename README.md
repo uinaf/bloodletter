@@ -499,7 +499,22 @@ three platform archives. Isolated tap dispatch still uses its existing route.
 For a single ZIP, use `wax cask` with the same steps and digests. The
 owner grants `Casks/<repository>.rb`. The cask token and app name match
 the repository name. Its URL must use the declared ZIP name, with
-`#{version}` in place of `{version}`.
+`#{version}` in place of `{version}`. Keep the first five lines in this
+order, including the blank line before `url`. For `forge/desk` with
+`Desk-{version}.zip`:
+
+```ruby
+cask "desk" do
+  version "1.3.0"
+  sha256 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+  url "https://github.com/forge/desk/releases/download/v#{version}/Desk-#{version}.zip"
+  app "desk.app"
+end
+```
+
+Use `wax cask prepare` for a configured cask. The older `wax tap`
+command reads a plan without grants and cannot restore cask authority.
 
 Run `wax formula route` before checkout. It writes `destination`, `tap` and
 `writer` to `GITHUB_OUTPUT`. [Formula routes](distribution/formula.blood)

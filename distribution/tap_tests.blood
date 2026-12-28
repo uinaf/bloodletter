@@ -22,6 +22,8 @@ test "configured cask stages only the granted ZIP and file" {
   app "desk.app"
 end
 "#
+    assert cask_plan(p)
+    assert tap(p, current.replace("\n\n  url", "\n  url")) == .Conflict
     let .Update { formula } = tap(p, current) else { assert false; return }
     assert tap(p, formula) == .Current
     assert tap(p, current.replace("Desk-", "Peer-")) == .Conflict

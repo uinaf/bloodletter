@@ -87,11 +87,14 @@ priv fn app_cask(p: Plan, text: str) -> Tap {
     .Update { formula: proposed }
 }
 
+priv fn cask_plan(p: Plan) -> bool {
+    if p.rules is .Some(r) { return r.grant.operation == "cask" }
+    p.repo == "uinaf/slopwake"
+}
+
 priv fn tap(p: Plan, formula: str) -> Tap {
     if workflow_repo(p) || !valid(p) { return .Conflict }
-    if p.rules is .Some(r) {
-        if r.grant.operation == "cask" { return app_cask(p, formula) }
-    } else if p.repo == "uinaf/slopwake" { return app_cask(p, formula) }
+    if cask_plan(p) { return app_cask(p, formula) }
     let tool = p.repo.split("/")[1].clone()
     let home = "https://github.com/${p.repo}"
     let base = "$home/releases/download/"
@@ -149,7 +152,7 @@ priv fn propose(p: Plan, path: str) -> Outcome needs { std.sys.Fs, std.sys.Stdio
     match tap(p, std.sys.Fs.read_text(path)?) {
         .Update { formula } => {
             let name = p.repo.split("/")[1].clone()
-            let dir = if p.repo == "uinaf/slopwake" { "proposal/Casks" } else { "proposal/Formula" }
+            let dir = if cask_plan(p) { "proposal/Casks" } else { "proposal/Formula" }
             std.sys.Fs.make_dir_all(dir)?
             std.sys.write_text("$dir/$name.rb", formula)?
         },
