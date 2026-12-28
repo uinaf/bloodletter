@@ -2,7 +2,8 @@ namespace lab
 
 priv fn tap_response(args: Vec<str>, sha: str) -> u8 needs { Host } fails { std.sys.IoError, std.Malformed } {
     let repo = "forge/mill"
-    let remote = "repos/example/packages"
+    let canary = "repos/uinaf/homebrew-wax-canary"
+    let remote = if (std.sys.Env.var("GITHUB_EVENT_NAME") ?? "") == "workflow_dispatch" { canary.clone() } else { "repos/example/packages" }
     let fd = std.sys.Fs.open("traffic", .Append)?
     defer std.sys.Fs.close(move fd)?
     let body = ""
@@ -30,6 +31,8 @@ priv fn tap_response(args: Vec<str>, sha: str) -> u8 needs { Host } fails { std.
         if path == "repos/$repo/releases?per_page=100" {
             assert args.slice(5, args.len()) == ["--paginate", "--slurp", path.clone()]
             body = r#"[[{"id":42,"tag_name":"v1.2.4"}]]"#
+        } else if path == canary && remote == canary {
+            body = r#"{"full_name":"uinaf/homebrew-wax-canary","id":1514157212}"#
         } else if path == "repos/$repo/contents/wax.json?ref=$sha" || path == "repos/$repo" || path == remote {
             return planner_response("gh", args, sha)?
         } else {
@@ -40,6 +43,8 @@ priv fn tap_response(args: Vec<str>, sha: str) -> u8 needs { Host } fails { std.
                 body = "{\"object\":{\"sha\":\"$sha\"}}"
             } else if path == "$remote/git/ref/heads/main" {
                 body = std.sys.Fs.read_text("main.json")?
+            } else if remote == canary && path == "$remote/git/ref/heads/wax-review" {
+                body = std.sys.Fs.read_text("wax-review.json")?
             } else if path == "$remote/commits/${std.sys.Fs.read_text("oid")?}" {
                 body = std.sys.Fs.read_text("commit.json")?
             } else if path == "$remote/compare/${std.sys.Fs.read_text("oid")?}...${std.sys.Fs.read_text("head")?}?per_page=1" {
@@ -209,4 +214,53 @@ priv fn tap_trials() needs { Host } fails { std.sys.IoError, std.Malformed } {
         assert std.sys.Fs.read_text("$dir/traffic")?.ends_with("repos/example/packages/commits/$oid\nrepos/example/packages/git/ref/heads/main\nrepos/example/packages/compare/$oid...$head?per_page=1\n")
         std.sys.Stdio.eprintln("$op: configured tap lifecycle passed")
     }
+    review_readback()?
+}
+
+priv fn review_readback() needs { Host } fails { std.sys.IoError, std.Malformed } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let dir = temp.path()
+    let tap = "$dir/homebrew-tap"
+    let repo = "uinaf/homebrew-wax-canary"
+    let path = "Formula/wax-canary.rb"
+    std.sys.Fs.make_dir_all("$dir/bin")?
+    std.sys.Fs.symlink(std.sys.Process.self_path()?, "$dir/bin/gh")?
+    std.sys.Fs.make_dir_all("$tap/Formula")?
+    let _ = git(tap, ["init", "-q", "-b", "main"])?
+    let _ = git(tap, ["remote", "add", "origin", "https://github.com/${repo}.git"])?
+    let formula = "class WaxCanary < Formula\n  version \"1.2.4\"\nend\n"
+    std.sys.write_text("$tap/$path", formula.replace("1.2.4", "1.2.3"))?
+    let _ = git(tap, ["add", path.clone()])?
+    let _ = git(tap, ["commit", "-qm", "Previous release"])?
+    let base = git(tap, ["rev-parse", "HEAD"])?
+    std.sys.write_text("$tap/$path", formula)?
+    let _ = git(tap, ["add", path.clone()])?
+    let blob = git(tap, ["rev-parse", ":$path"])?
+    let tree = git(tap, ["write-tree"])?
+    let oid = git(tap, ["commit-tree", tree, "-p", base.clone(), "-m", "Review update"])?
+    std.sys.write_text("$dir/oid", oid)?
+    std.sys.write_text("$dir/head", base)?
+    std.sys.write_text("$dir/commit.json", "{\"sha\":\"$oid\",\"commit\":{\"verification\":{\"verified\":true,\"reason\":\"valid\"}},\"parents\":[{\"sha\":\"$base\"}],\"files\":[{\"filename\":\"$path\",\"status\":\"modified\",\"sha\":\"$blob\"}]}")?
+    std.sys.write_text("$dir/compare.json", "{\"status\":\"behind\",\"base_commit\":{\"sha\":\"$oid\"},\"merge_base_commit\":{\"sha\":\"$base\"}}")?
+
+    let cmd = std.sys.command(std.sys.Fs.resolve("../../wax")?)
+    cmd.cwd = dir.clone()
+    cmd.timeout_ns = 30000000000
+    cmd.args = ["formula", "readback"]
+    let env = git_env(dir)
+    for item in ["TAP_LAB=$base", "GITHUB_SHA=$base", "GITHUB_REPOSITORY=$repo", "GITHUB_REPOSITORY_ID=1514157212",
+        "GITHUB_ACTIONS=true", "GITHUB_REF=refs/heads/main", "GITHUB_EVENT_NAME=workflow_dispatch", "GITHUB_OUTPUT=$dir/output",
+        "GITHUB_WORKFLOW_REF=$repo/.github/workflows/formula.yml@refs/heads/main", "VERSION=1.2.4"] { env.push(item.clone()) }
+    cmd.env = .Some(move env)
+    let readback: Vec<str> = ["TAP_OID=$oid", "BASE=$base", "PROPOSAL=${std.enc.base64_str(formula, .Standard)}"]
+    let main = "{\"ref\":\"refs/heads/main\",\"object\":{\"type\":\"commit\",\"sha\":\"$base\"}}"
+    let review = main.replace("heads/main", "heads/wax-review")
+    std.sys.write_text("$dir/main.json", main)?
+    std.sys.write_text("$dir/wax-review.json", review.replace(base, oid))?
+    tap_run(cmd, "readback", readback, "complete")?
+    std.sys.write_text("$dir/main.json", main.replace(base, oid))?
+    std.sys.write_text("$dir/wax-review.json", review)?
+    tap_run(cmd, "readback", readback, "conflict")?
+    std.sys.Stdio.eprintln("formula: manual readback requires wax-review")
 }
