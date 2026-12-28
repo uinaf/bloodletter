@@ -349,6 +349,11 @@ The [isolated tap](https://github.com/uinaf/homebrew-wax-canary) can dispatch
 The tap and CLI have different commits. Wax resolves the CLI tag before
 verifying the archives and reads signed history only from the isolated tap.
 
+[Formula routes](distribution/formula.blood) bind each allowed source to its
+tap. The checkout must have one HTTPS `origin` for that destination and the
+same push URL. Callers cannot select a destination. [The delivery test](distribution/formula_tests.blood)
+uses separate local taps for two synthetic owners.
+
 </details>
 
 ## Build and test
