@@ -84,28 +84,24 @@ priv struct Retirement {
     priv id: u64
     priv run: str
     priv plan: str
-    priv binding: Option<str> = .None
-    priv policy: Option<str> = .None
-    priv assets: Option<Vec<Upload>> = .None
+    priv binding: str
+    priv policy: str
+    priv assets: Vec<Upload>
 }
 
 priv fn valid_retirement(repo: str, r: Retirement) -> bool {
     r.repo == repo && repository_name(repo) && r.sha.len() == 40 && in_alphabet(r.sha, "0123456789abcdef") &&
-        (r.id != 0 || r.binding.is_some()) && valid_run(r.run) && sha256_digest(r.plan) &&
+        valid_run(r.run) && sha256_digest(r.plan) && sha256_digest(r.binding) && sha256_digest(r.policy) &&
         numeric_tag(r.tag) && stable_version(r.tag[1..]).len() == 3 &&
         numeric_tag(r.previous) && stable_version(r.previous[1..]).len() == 3 &&
         blocks_release(r.tag, stable_version(r.previous[1..]))
 }
 
 priv fn configured_retirement(r: Retirement, operation: str) -> bool {
-    let .Some(binding) = r.binding else { return false }
-    let .Some(policy) = r.policy else { return false }
-    let .Some(assets) = r.assets else { return false }
-    if !sha256_digest(binding) || !sha256_digest(policy) || assets.len() > 65 ||
-        ((r.id == 0 || operation == "empty") && !assets.is_empty()) { return false }
+    if r.assets.len() > 65 || ((r.id == 0 || operation == "empty") && !r.assets.is_empty()) { return false }
     let names = Set.new<str>()
     let ids = Set.new<u64>()
-    for a in assets {
+    for a in r.assets {
         if a.id == 0 || !ids.insert(a.id) || !leaf(a.name) || !names.insert(a.name.clone()) ||
             a.state != "uploaded" || !sha256_digest(a.digest) { return false }
     }

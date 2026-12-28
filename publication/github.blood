@@ -413,12 +413,9 @@ priv fn reservation_matches(p: Plan, r: Retirement, listed: Option<Release>, sou
     if tag.object.sha != r.sha { return false }
     if r.id == 0 { return listed.is_none() }
     let .Some(draft) = listed else { return false }
-    let .Some(binding) = r.binding else { return false }
-    let .Some(policy) = r.policy else { return false }
-    let .Some(assets) = r.assets else { return false }
     if draft.id != r.id || draft.tag_name != r.tag || draft.target_commitish != r.sha ||
         !draft.draft || draft.immutable || draft.prerelease || draft.author.login != "github-actions[bot]" ||
-        draft.assets != assets || draft.body != "<!-- wax:1:${p.repo}:${r.tag}:${r.sha}:${r.run}:${r.plan}:$binding:$policy -->" { return false }
+        draft.assets != r.assets || draft.body != "<!-- wax:1:${p.repo}:${r.tag}:${r.sha}:${r.run}:${r.plan}:${r.binding}:${r.policy} -->" { return false }
     std.json.decode<Release>(read_release(mut budget, source, "$base/releases/${r.id}", ["--fail"])?)? == draft
 }
 
