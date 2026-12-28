@@ -114,6 +114,10 @@ priv fn authorize_operation(operation: str, pin: str, expected: str) -> Outcome 
     let id = std.sys.Env.var("GITHUB_REPOSITORY_ID") ?? ""
     let .Some(bound) = bound_track(expected)? else { return .Conflict }
     let .Some(grant) = permission(policy, bound.track, context, id, operation) else { return .Conflict }
+    if operation == "formula" || operation == "cask" {
+        let rules = Rules { track: bound.track.clone(), grant: grant.clone(), policy: pin.clone(), binding: expected.clone() }
+        if granted_formula(rules).is_none() { return .Conflict }
+    }
     if !identity(grant.repo, grant.repositoryId)? { return .Conflict }
     if !grant.target.is_empty() && !identity(grant.target, grant.targetId)? { return .Conflict }
     let .Some(output) = std.sys.Env.var("GITHUB_OUTPUT") else { return .Usage }

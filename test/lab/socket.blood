@@ -130,6 +130,9 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
             return reply(fd, 200, std.json.encode(lag))?
         }
         if s.stale_detail { return reply(fd, 200, s.stale)? }
+        if s.workflow == "build.yml" && s.release.immutable {
+            return reply(fd, 200, current.replace("\"body\":", "\"name\":\"${s.plan.tag}\",\"body\":"))?
+        }
         return reply(fd, 200, current)?
     }
     for a in s.release.assets {

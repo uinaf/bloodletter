@@ -4,6 +4,7 @@ priv fn track_trials() needs { Host } fails { std.sys.IoError, std.Malformed } {
     let tool = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"conventionalcommits","patch":["build"],"preOne":true,"latest":true,"title":"{tag}","notes":"commits","manifest":"SUMS","assets":["mill-{version}.zip"],"package":"","destination":"apps"}]}"#
     let library = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"Library {version}","notes":"Source {sha}","manifest":"","assets":[],"package":"@grove/fern","destination":""}]}"#
     track_trial("forge/mill", tool)?
+    track_trial("forge/mill", tool.replace("mill-{version}.zip", "mill-{version}-macos-arm64.tar.gz\",\"mill-{version}-linux-arm64.tar.gz\",\"mill-{version}-linux-x64.tar.gz"))?
     track_trial("grove/fern", library)?
 }
 
@@ -36,7 +37,7 @@ priv fn track_trial(repo: str, config: str) needs { Host } fails { std.sys.IoErr
         assert std.sys.Fs.read_text("${h.dir}/output")?.ends_with("binding_digest=$hash\n")
         cmd.args = ["check-binding", hash]
         assert std.sys.Process.run_status(cmd)?.status == .Code { code: 0 }
-        authority_trial(h.dir, repo, cmd)?
+        authority_trial(h.dir, repo, cmd, config.contains(".zip"))?
         std.sys.write_text(file, "$binding\n")?
         assert std.sys.Process.run_status(cmd)?.stdout == "{\"state\":\"conflict\"}\n"
         std.sys.write_text(file, binding)?

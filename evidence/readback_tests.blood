@@ -30,19 +30,19 @@ priv layer TrackFixture(move config: str, move fault: str): std.sys.Process need
 }
 
 test "portable track readback checks the pinned inputs and signer without granting writer access" {
+    for fault in ["ok", "policy", "binding", "plan", "id", "operation", "source", "config", "notes", "title", "null", "newer", "historical", "signer"] {
     let p = example()
     let hash = p.assets[0].digest[7..].clone()
     p.assets.push(Asset { name: "SHA256SUMS", digest: "sha256:$hash" })
     let proof = "{\"verificationResult\":{\"statement\":{\"subject\":[{\"uri\":\"pkg:github/org/tool@v1.0.0\",\"digest\":{\"sha1\":\"${p.sha}\"}},{\"name\":\"tool.tar.gz\",\"digest\":{\"sha256\":\"$hash\"}},{\"name\":\"SHA256SUMS\",\"digest\":{\"sha256\":\"$hash\"}}]}}}"
     let policy = r#"{"version":1,"grants":[{"repo":"org/tool","repositoryId":789,"track":"main","event":"push","workflow":"release.yml","signer":"org/build/.github/workflows/sign.yml","operation":"publish","package":"","destination":"","target":"","targetId":0,"path":""}]}"#
     let config = r#"{"version":1,"tracks":[{"name":"main","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"Tool {version}","notes":"commits","manifest":"SHA256SUMS","assets":["tool.tar.gz"],"package":"","destination":""}]}"#
-    let binding = std.json.encode(Binding { repo: p.repo.clone(), sha: p.sha.clone(), tag: p.tag.clone(), track: "main",
+    let binding = encode_binding(Binding { repo: p.repo.clone(), sha: p.sha.clone(), tag: p.tag.clone(), track: "main",
         configuration: text_digest(config), notes: text_digest("release") })
-    for fault in ["ok", "policy", "binding", "plan", "id", "operation", "source", "config", "notes", "title", "null", "newer", "historical", "signer"] {
         provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.SystemStdio, std.sys.Clock.Live,
-            ReleaseFixture(proof.clone()), ArchiveFixture(false), TrackFixture(config.clone(), fault.clone()) } {
+            ReleaseFixture(move proof), ArchiveFixture(false), TrackFixture(move config, fault.clone()) } {
             let owner = if fault == "id" { policy.replace("789", "790") }
-                else if fault == "operation" { policy.replace("publish", "sign") } else { policy.clone() }
+                else if fault == "operation" { policy.replace("publish", "sign") } else { move policy }
             let plan = if fault == "source" { encode_plan(p).replace("v1.0.0", "v2.0.0") } else { encode_plan(p) }
             std.sys.write_text("authority.json", owner)?
             std.sys.write_text("binding.json", binding)?
