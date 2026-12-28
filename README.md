@@ -136,10 +136,19 @@ credential owner. Keep its digest pinned in the trusted workflow.
    distinct from `main`. Neither check can be disabled. Legacy publication
    always uses `verified` on manual dispatch.
 3. After `complete`, run `wax inspect-track "$POLICY" "$BINDING" "$PLAN"`
-   with read access. It checks the original plan, notes and signed subjects.
+   with read access. It checks the original plan, title, notes, signed subjects
+   and whether GitHub marks this release as latest, as configured.
 
 All three jobs check the same grant and source revision. Never substitute
 another policy, binding or plan to recover a draft.
+
+Outside Actions, restore `authority.json`, `binding.json`, `notes.md` and
+`verified.json` in a clean directory. Get the three digests independently
+from the trusted policy and original job outputs. With read-only `gh` access,
+run `wax verify-track "$POLICY" "$BINDING" "$PLAN"`. Wax fetches `wax.json`
+at the bound commit, checks the numeric repository ID and downloads assets
+to `received/` for digest and archive signer checks. For a superseded release,
+append `--historical` to skip only the current `latest` comparison.
 
 ### Move past an interrupted configured release
 

@@ -61,7 +61,7 @@ priv fn expand_template(track: Track, version: str, sha: str) -> str {
 
 priv struct BoundTrack { priv track: Track, priv binding: Binding, priv notes: str }
 
-priv fn bound_track(expected: str, prefix: str = "") -> Option<BoundTrack> needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+priv fn pinned_binding(expected: str, prefix: str) -> Option<Binding> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let raw = std.sys.Fs.read_text("${prefix}binding.json")?
     if !sha256_digest(expected) || text_digest(raw) != expected { return .None }
     let object = std.json.Cursor.new(raw)
@@ -72,8 +72,17 @@ priv fn bound_track(expected: str, prefix: str = "") -> Option<BoundTrack> needs
     if b.recovery is .Some(r) {
         if !exact_keys(object.field("recovery")?, ["policy", "tag", "previous"])? || !sha256_digest(r.policy) { return .None }
     } else if keys.len() != 6 { return .None }
-    if b.repo != (std.sys.Env.var("GITHUB_REPOSITORY") ?? "") || b.sha != (std.sys.Env.var("GITHUB_SHA") ?? "") ||
-        !repository_name(b.repo) || b.sha.len() != 40 || !in_alphabet(b.sha, "0123456789abcdef") { return .None }
+    if !repository_name(b.repo) || b.sha.len() != 40 || !in_alphabet(b.sha, "0123456789abcdef") { return .None }
+    .Some(move b)
+}
+
+priv fn bound_track(expected: str, prefix: str = "") -> Option<BoundTrack> needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+    let .Some(b) = pinned_binding(expected, prefix)? else { return .None }
+    if b.repo != (std.sys.Env.var("GITHUB_REPOSITORY") ?? "") || b.sha != (std.sys.Env.var("GITHUB_SHA") ?? "") { return .None }
+    resolve_binding(move b, prefix)?
+}
+
+priv fn resolve_binding(move b: Binding, prefix: str) -> Option<BoundTrack> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
     let config = source_config(b.repo, b.sha)?
     let notes = std.sys.Fs.read_text("${prefix}notes.md")?
     if !binding_valid(b, config, notes) { return .None }

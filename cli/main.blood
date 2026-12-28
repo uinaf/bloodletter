@@ -74,6 +74,9 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.s
         return .Conflict
     }
     if args.len() == 4 && args[0] == "authorize" { return authorize_operation(args[1], args[2], args[3])? }
+    if (args.len() == 4 || (args.len() == 5 && args[4] == "--historical")) && args[0] == "verify-track" {
+        return verify_track(args[1], args[2], args[3], args.len() == 5)?
+    }
     if (args.len() == 3 && args[0] == "prepare-track") ||
         (args.len() == 4 && (args[0] == "publish-track" || args[0] == "inspect-track")) { return track_operation(args)? }
     if args.len() == 3 && args[0] == "bind-version" { return bind_version(args[1], args[2])? }
@@ -211,6 +214,7 @@ Preview a release from a JSON array of {hash, message} on stdin, newest first:
   PRESET: angular, conventionalcommits    POLICY: semver, cli, app
 
 Check a release:
+  verify-track POLICY BINDING PLAN [--historical]   Verify outside Actions
   verify OWNER/REPO TAG COMMIT CHECKSUMS ARCHIVE...
   inspect                       Compare with verified.json in this directory
   inspect-npm                   Check payload/package.tgz and provenance

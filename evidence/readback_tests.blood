@@ -1,0 +1,91 @@
+namespace wax
+
+priv layer TrackFixture(move config: str, move fault: str): std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let args = cmd.args
+        if cmd.program == "gh" && args[0] == "api" { assert args.contains("GET") }
+        let text = if args.contains("repos/org/tool/contents/wax.json?ref=${example().sha}") {
+            if fault == "config" { "$config\n" } else { config.clone() }
+        } else if args.contains("repos/org/tool") {
+            r#"{"id":789,"full_name":"org/tool"}"#
+        } else if args.contains("--paginate") {
+            r#"[[{"id":41,"tag_name":"v0.9.0","name":null},{"id":42,"tag_name":"v1.0.0"}]]"#
+        } else if args.contains("repos/org/tool/releases/latest") {
+            assert fault != "historical"
+            if fault == "newer" { r#"{"id":43,"tag_name":"v2.0.0"}"# }
+            else { r#"{"id":42,"tag_name":"v1.0.0"}"# }
+        } else if args.contains("repos/org/tool/releases/42") {
+            let name = if fault == "title" { "\"Other\"" } else if fault == "null" { "null" } else { "\"Tool 1.0.0\"" }
+            std.sys.Process.run_status(cmd)?.stdout.replace("\"body\":", "\"name\":$name,\"body\":")
+        } else {
+            if args[0] == "attestation" {
+                assert args.contains("--signer-workflow") && args.contains("org/build/.github/workflows/sign.yml")
+                if fault == "signer" { return std.sys.Output { status: .Code { code: 1 }, stdout: "", stderr: "wrong signer" } }
+            }
+            return std.sys.Process.run_status(cmd)?
+        }
+        std.sys.Output { status: .Code { code: 0 }, stdout: text, stderr: "" }
+    }
+    ..
+}
+
+test "portable track readback checks the pinned inputs and signer without granting writer access" {
+    let p = example()
+    let hash = p.assets[0].digest[7..].clone()
+    p.assets.push(Asset { name: "SHA256SUMS", digest: "sha256:$hash" })
+    let proof = "{\"verificationResult\":{\"statement\":{\"subject\":[{\"uri\":\"pkg:github/org/tool@v1.0.0\",\"digest\":{\"sha1\":\"${p.sha}\"}},{\"name\":\"tool.tar.gz\",\"digest\":{\"sha256\":\"$hash\"}},{\"name\":\"SHA256SUMS\",\"digest\":{\"sha256\":\"$hash\"}}]}}}"
+    let policy = r#"{"version":1,"grants":[{"repo":"org/tool","repositoryId":789,"track":"main","event":"push","workflow":"release.yml","signer":"org/build/.github/workflows/sign.yml","operation":"publish","package":"","destination":"","target":"","targetId":0,"path":""}]}"#
+    let config = r#"{"version":1,"tracks":[{"name":"main","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"Tool {version}","notes":"commits","manifest":"SHA256SUMS","assets":["tool.tar.gz"],"package":"","destination":""}]}"#
+    let binding = std.json.encode(Binding { repo: p.repo.clone(), sha: p.sha.clone(), tag: p.tag.clone(), track: "main",
+        configuration: text_digest(config), notes: text_digest("release") })
+    for fault in ["ok", "policy", "binding", "plan", "id", "operation", "source", "config", "notes", "title", "null", "newer", "historical", "signer"] {
+        provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.SystemStdio, std.sys.Clock.Live,
+            ReleaseFixture(proof.clone()), ArchiveFixture(false), TrackFixture(config.clone(), fault.clone()) } {
+            let owner = if fault == "id" { policy.replace("789", "790") }
+                else if fault == "operation" { policy.replace("publish", "sign") } else { policy.clone() }
+            let plan = if fault == "source" { encode_plan(p).replace("v1.0.0", "v2.0.0") } else { encode_plan(p) }
+            std.sys.write_text("authority.json", owner)?
+            std.sys.write_text("binding.json", binding)?
+            std.sys.write_text("notes.md", if fault == "notes" { "changed" } else { "release" })?
+            std.sys.write_text("verified.json", plan)?
+            let args: Vec<str> = ["verify-track", text_digest(owner), text_digest(binding), text_digest(plan)]
+            if fault == "policy" { args[1] = text_digest("") }
+            if fault == "binding" { args[2] = text_digest("") }
+            if fault == "plan" { args[3] = text_digest("") }
+            if fault == "historical" { args.push("--historical") }
+            let state = run(args) catch {
+                std.sys.Nonzero { output } => { assert fault == "signer" && output.stderr == "wrong signer"; continue },
+                _ => ?,
+            }
+            assert fault != "signer"
+            assert state == (if fault == "ok" || fault == "historical" { .Complete } else { .Conflict })
+            if fault == "ok" {
+                args[0] = "publish-track"
+                assert run(args)? == .Conflict
+            }
+            if fault == "ok" || fault == "newer" || fault == "title" {
+                std.sys.Env.Test.set("GITHUB_ACTIONS", "true")
+                std.sys.Env.Test.set("GITHUB_REPOSITORY", p.repo)
+                std.sys.Env.Test.set("GITHUB_REPOSITORY_ID", "789")
+                std.sys.Env.Test.set("GITHUB_SHA", p.sha)
+                std.sys.Env.Test.set("GITHUB_REF", "refs/heads/main")
+                std.sys.Env.Test.set("GITHUB_EVENT_NAME", "push")
+                std.sys.Env.Test.set("GITHUB_WORKFLOW_REF", "org/tool/.github/workflows/release.yml@refs/heads/main")
+                args[0] = "inspect-track"
+                assert run(args)? == state
+            }
+        }
+    }
+}
+
+test "secondary tracks must differ from latest by both release ID and tag" {
+    for fault in ["ok", "newer"] {
+        provide { std.sys.Process.Test, TrackFixture("", fault.clone()) } {
+            let release = draft(example())
+            assert latest_matches("org/tool", release, false)? == (fault == "newer")
+            release.id = 43
+            assert !latest_matches("org/tool", release, false)?
+            assert !latest_matches("org/tool", release, true)?
+        }
+    }
+}

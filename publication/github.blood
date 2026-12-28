@@ -30,10 +30,14 @@ priv struct NativePublication {
     priv make_latest: str
 }
 
+priv fn track_title(p: Plan, track: Track) -> str {
+    let version = p.tag[track.prefix.len()..]
+    track.title.replace("{tag}", p.tag).replace("{version}", version).replace("{sha}", p.sha)
+}
+
 priv fn publication(p: Plan, notes: str) -> str {
     if p.rules is .Some(r) {
-        let version = p.tag[r.track.prefix.len()..]
-        let title = r.track.title.replace("{tag}", p.tag).replace("{version}", version).replace("{sha}", p.sha)
+        let title = track_title(p, r.track)
         if r.track.latest { return std.json.encode(Publication { name: title, body: notes.clone(), draft: false }) }
         return std.json.encode(NativePublication { name: title, body: notes.clone(), draft: false, make_latest: "false" })
     }

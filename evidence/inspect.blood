@@ -65,16 +65,27 @@ priv fn published(p: Plan) -> Option<Release> needs { std.sys.Process } fails { 
     if std.json.decode<TagRef>(get(tag)?)?.object.sha != p.sha { return .None }
     let ids = release_ids(p)?
     if ids.len() != 1 { return .None }
-    let release = std.json.decode<Release>(get("$base/releases/${ids[0]}")?)?
+    let raw = get("$base/releases/${ids[0]}")?
+    let release = std.json.decode<Release>(raw)?
     if release.id != ids[0] || release.draft || !release.immutable { return .None }
+    if p.rules is .Some(r) {
+        let object = std.json.Cursor.new(raw)
+        if !unambiguous(object, ["name"])? { return .None }
+        let name = object.field("name")?.as_str() catch { std.json.Bad { .. } => return .None }
+        if name != track_title(p, r.track) { return .None }
+    }
     .Some(move release)
 }
 
-priv fn inspect(p: Plan, notes: str = "", dir: str = "received") -> Outcome needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+priv fn inspect(p: Plan, notes: str = "", dir: str = "received", historical: bool = false) -> Outcome needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     if !valid(p) { return .Conflict }
     let .Some(release) = published(p)? else { return .Conflict }
     if (p.rules.is_some() || workflow_repo(p)) && (notes.trim().is_empty() || release.body != notes) { return .Conflict }
-    evidence(p, release, dir)?
+    if evidence(p, release, dir)? != .Complete { return .Conflict }
+    if p.rules is .Some(r) {
+        if !historical && !latest_matches(p.repo, release, r.track.latest)? { return .Conflict }
+    }
+    .Complete
 }
 
 priv fn expected_files(p: Plan, manifest: str, archives: Vec<str>) -> Option<Set<str>> {
