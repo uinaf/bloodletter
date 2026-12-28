@@ -594,7 +594,7 @@ Use `wax cask prepare "$POLICY" "$BINDING"` for a configured cask. The older `wa
 command reads a plan without grants and cannot restore cask authority.
 
 On push, run `wax formula route "$POLICY" "$BINDING"` before checkout.
-Isolated tap dispatch uses `wax formula route`. Both write `destination`, `tap` and
+Isolated tap dispatch uses `wax formula route "$REVIEW_POLICY"`. Both write `destination`, `tap` and
 `writer` to `GITHUB_OUTPUT`. [Formula routes](distribution/formula.blood)
 check the caller's repository ID, event and workflow. Every step verifies
 the destination name and repository ID against GitHub.
@@ -603,6 +603,24 @@ same push URL. Callers cannot select a destination. [The delivery test](distribu
 uses separate local taps for two synthetic owners. It requires Git with SSH
 signing support and `ssh-keygen`. Each tap accepts its own disposable test
 key and rejects the other signer before creating a branch.
+
+For isolated reviews the credential owner pins the SHA-256 digest of
+`release/formula-reviews.json` in the trusted workflow tools. Pass that same
+`sha256:…` digest to `formula prepare`, `formula stage` and `formula readback`.
+The file is an array of grants, for example:
+
+```json
+[
+  {"source":"forge/mill","sourceId":12,"target":"coast/homebrew-tools","targetId":34,"path":"Formula/mill.rb"}
+]
+```
+
+Only the target's `formula.yml` dispatch on `main` may use that grant.
+Wax checks both repository identities against GitHub and requires the exact
+source formula path. The review branch is always `wax-review`. For read-only
+push inspection, `formula route` and `formula readback` accept a pinned
+`authority.json` without a binding. Production preparation and staging still
+require both digests. Keep the original Wax pin for older workflow runs.
 
 </details>
 
