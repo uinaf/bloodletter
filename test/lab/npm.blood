@@ -1,0 +1,189 @@
+namespace lab
+
+@derive(std.Json)
+priv struct NpmPost { priv tag_name: str, priv target_commitish: str, priv name: str, priv body: str }
+
+priv fn npm_signer() -> str { "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+
+priv fn npm_verify(args: Vec<str>, sha: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if args[0] == "release" {
+        assert args == ["release", "verify", "v1.3.0", "-R", "github.com/coast/atlas", "--format", "json"]
+        let subject = "{\"uri\":\"pkg:github/coast/atlas@v1.3.0\",\"digest\":{\"sha1\":\"$sha\"}}"
+        std.sys.Stdio.write_out("{\"verificationResult\":{\"statement\":{\"subject\":[$subject]}}}")?
+        std.sys.write_text("release-verified", sha)?
+    } else {
+        assert args == ["attestation", "verify", "payload/package.tgz", "--repo", "coast/atlas",
+            "--bundle", "provenance.json", "--digest-alg", "sha512", "--source-ref", "refs/heads/main",
+            "--source-digest", sha.clone(), "--signer-workflow", "coast/tools/.github/workflows/npm.yml",
+            "--signer-digest", npm_signer(), "--format", "json"]
+        assert std.sys.Fs.read_text("provenance.json")? == r#"{"fixture":true}"#
+        std.sys.Stdio.write_out(std.sys.Fs.read("statement.json")?)?
+    }
+    0
+}
+
+priv fn npm_get(s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let base = "/repos/coast/atlas"
+    let sha = s.plan.sha.clone()
+    if path == "$base/releases/latest" {
+        if s.changes.is_empty() {
+            return reply(fd, 200, r#"{"tag_name":"v1.2.3","immutable":true,"draft":false,"prerelease":false}"#)?
+        }
+        let title = if s.fault == "wrong title" { "v1.3.0" } else { "Widget 1.3.0" }
+        return reply(fd, 200, std.json.encode(s.release).replace("\"body\":", "\"name\":\"$title\",\"body\":"))?
+    }
+    if path == "$base/commits/$sha" {
+        return reply(fd, 200, "{\"sha\":\"$sha\",\"commit\":{\"verification\":{\"verified\":true}}}")?
+    }
+    if path == "$base/git/matching-refs/tags/v1.3.0" {
+        return reply(fd, 200, if s.tag.is_empty() { "[]" } else { r#"[{"ref":"refs/tags/v1.3.0"}]"# })?
+    }
+    if path == "$base/git/ref/heads/main" || path == "$base/git/ref/tags/v1.3.0" {
+        let target = if path.ends_with("/main") { s.main_sha.clone() } else { s.tag.clone() }
+        return reply(fd, 200, "{\"object\":{\"sha\":\"$target\"}}")?
+    }
+    if path == "$base/commits/tags/v1.3.0" { return reply(fd, 200, "{\"sha\":\"${s.tag}\"}")? }
+    let registry = "$base/registry"
+    if path == "$registry/@grove%2fwidget" {
+        let .Some(record) = s.bytes.get_view("metadata") else {
+            return reply(fd, 200, r#"{"dist-tags":{"latest":"1.2.3"},"versions":{}}"#)?
+        }
+        return reply(fd, 200, record.view_of())?
+    }
+    if path == "$registry/@grove/widget/-/widget-1.3.0.tgz" {
+        let .Some(data) = s.bytes.get_view("package.tgz") else { return read_failure(fd, 404)? }
+        return reply(fd, 200, data.view_of())?
+    }
+    if path == "$registry/-/npm/v1/attestations/@grove%2fwidget@1.3.0" {
+        return reply(fd, 200, r#"{"attestations":[{"predicateType":"https://slsa.dev/provenance/v1","bundle":{"fixture":true}}]}"#)?
+    }
+    fail std.sys.io(.Invalid, path)
+}
+
+priv fn npm_trials() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    for fault in ["tag response", "upload interrupted", "loss", "normal"] { npm_trial(fault)? }
+    std.sys.Stdio.eprintln("npm: configured publication and interrupted writes passed")
+}
+
+priv fn npm_trial(fault: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let dir = temp.path()
+    let s = setup(dir, ".github")?
+    s.plan.repo = "coast/atlas"
+    s.plan.tag = "v1.3.0"
+    s.release.tag_name = s.plan.tag.clone()
+    s.release.target_commitish = s.plan.sha.clone()
+    s.release.prerelease = false
+    s.workflow = "build.yml"
+    let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"Widget {version}","notes":"commits","manifest":"","assets":[],"package":"@grove/widget","destination":""}]}"#
+    let policy = r#"{"version":1,"grants":[{"repo":"coast/atlas","repositoryId":789,"track":"stable","event":"push","workflow":"build.yml","signer":"coast/tools/.github/workflows/npm.yml","operation":"npm","package":"@grove/widget","destination":"","target":"","targetId":0,"path":""}]}"#
+    let config_hash = digest(std.bytes.of_str(config))
+    let notes_hash = digest(std.bytes.of_str(s.notes))
+    let binding = "{\"repo\":\"coast/atlas\",\"sha\":\"${s.plan.sha}\",\"track\":\"stable\",\"tag\":\"v1.3.0\",\"configuration\":\"$config_hash\",\"notes\":\"$notes_hash\"}"
+    std.sys.Fs.make_dir_all("$dir/payload")?
+    std.sys.Fs.make_dir_all("$dir/package")?
+    std.sys.write_text("$dir/remote.json", config)?
+    std.sys.write_text("$dir/authority.json", policy)?
+    std.sys.write_text("$dir/payload/binding.json", binding)?
+    std.sys.write_text("$dir/payload/notes.md", s.notes)?
+    std.sys.write_text("$dir/output", "")?
+    std.sys.write_text("$dir/inventory.json", "[[]]")?
+    std.sys.write_text("$dir/package/package.json", r#"{"name":"@grove/widget","version":"1.3.0","publishConfig":{"access":"public"}}"#)?
+    let tar = std.sys.command("/usr/bin/tar")
+    tar.cwd = dir.clone()
+    tar.args = ["-czf", "payload/package.tgz", "package/package.json"]
+    assert std.sys.Process.run_status(tar)?.status == .Code { code: 0 }
+    let sum = std.sys.command("/usr/bin/shasum")
+    sum.cwd = dir.clone()
+    sum.args = ["-a", "512", "payload/package.tgz"]
+    let hash = std.sys.Process.run_status(sum)?.stdout.split(" ")[0].clone()
+    assert hash.len() == 128
+    s.npm_hash = hash.clone()
+    let run = Run { mode: "reserve-npm", owner: "123", attempt: "1", policy: digest(std.bytes.of_str(policy)), binding: digest(std.bytes.of_str(binding)) }
+    if fault == "normal" {
+        std.sys.write_text("$dir/payload/binding.json", "$binding\n")?
+        for op in ["reserve-npm", "decide-npm", "inspect-npm", "finalize-npm"] {
+            let wrong = run.clone()
+            wrong.mode = op.clone()
+            act(mut s, wrong, "conflict")?
+        }
+        assert s.traffic.is_empty() && std.sys.Fs.read_text("$dir/output")?.is_empty()
+        std.sys.write_text("$dir/payload/binding.json", binding)?
+    }
+    s.fault = fault.clone()
+    if fault == "tag response" {
+        act(mut s, run, "unresolved")?
+        assert s.tag == s.plan.sha && s.tag_requests == 1
+        run.attempt = "2"
+        act(mut s, run, "reconcile")?
+        assert s.tag_requests == 1 && std.sys.Fs.read_text("$dir/output")?.is_empty()
+        return
+    }
+    act(mut s, run, "reserved")?
+    assert std.sys.Fs.read_text("$dir/output")? == "attempt=1\nstate=reserved\n"
+    run.mode = "decide-npm"
+    std.sys.write_text("$dir/output", "")?
+    act(mut s, run, "eligible")?
+    assert std.sys.Fs.read_text("$dir/output")? == "state=eligible\n"
+    if fault == "upload interrupted" {
+        run.attempt = "2"
+        std.sys.write_text("$dir/output", "")?
+        let jobs = r#"{"total_count":1,"jobs":[{"name":"release / npm","run_id":123,"run_attempt":1,"head_sha":"SHA","status":"completed","conclusion":"failure","steps":[{"name":"Publish tested npm archive","conclusion":"RESULT"}]}]}"#
+        let path = "/repos/coast/atlas/actions/runs/123/attempts/1/jobs?per_page=100"
+        for result in ["failure", "skipped"] {
+            s.history.insert(path.clone(), jobs.replace("SHA", s.plan.sha).replace("RESULT", result))
+            let skipped = result == "skipped"
+            act(mut s, run, if skipped { "eligible" } else { "reconcile" })?
+            assert std.sys.Fs.read_text("$dir/output")? == (if skipped { "state=eligible\n" } else { "" })
+            assert std.sys.Fs.read_text("$dir/waits")? == (if skipped { "" } else { "2 4 8 16 30 30 30 30 30 " })
+        }
+        assert s.history_reads == 2 && s.tag_requests == 1 && s.requests.is_empty()
+        return
+    }
+
+    // Simulate the workflow's upload only after Wax permits it.
+    let integrity = std.enc.base64_str(std.enc.hex_decode_vec(hash)?, .Standard)
+    let record = r#"{"dist-tags":{"latest":"1.3.0"},"versions":{"1.3.0":{"dist":{"integrity":"sha512-HASH","tarball":"https://registry.npmjs.org/@grove/widget/-/widget-1.3.0.tgz"}}}}"#
+    s.bytes.insert("metadata", std.bytes.of_str(record.replace("HASH", integrity)))
+    s.bytes.insert("package.tgz", std.sys.Fs.read("$dir/payload/package.tgz")?)
+    let proof = r#"[{"verificationResult":{"statement":{"subject":[{"digest":{"sha512":"HASH"}}],"predicate":{"buildDefinition":{"resolvedDependencies":[{"digest":{"gitCommit":"SHA"}}],"externalParameters":{"workflow":{"repository":"https://github.com/coast/atlas","ref":"refs/heads/main","path":".github/workflows/build.yml"}}}}}}}]"#
+    let statement = proof.replace("HASH", hash).replace("SHA", s.plan.sha)
+    if fault == "normal" {
+        std.sys.write_text("$dir/output", "")?
+        act(mut s, run, "complete")?
+        assert std.sys.Fs.read_text("$dir/output")? == "state=complete\n"
+        run.mode = "inspect-npm"
+        s.bytes.insert("package.tgz", std.bytes.of_str("damaged"))
+        act(mut s, run, "conflict")?
+        assert s.traffic[s.traffic.len() - 1].ends_with("widget-1.3.0.tgz")
+        s.bytes.insert("package.tgz", std.sys.Fs.read("$dir/payload/package.tgz")?)
+        std.sys.write_text("$dir/statement.json", statement.replace("build.yml", "release.yml"))?
+        for op in ["inspect-npm", "finalize-npm"] {
+            run.mode = op.clone()
+            act(mut s, run, "conflict")?
+            assert s.requests.is_empty() && s.traffic[s.traffic.len() - 1].contains("/attestations/")
+        }
+    }
+    std.sys.write_text("$dir/statement.json", statement)?
+    run.mode = "inspect-npm"
+    let start = s.traffic.len()
+    act(mut s, run, "complete")?
+    let base = "GET /repos/coast/atlas"
+    assert s.traffic.slice(start, s.traffic.len()) == [
+        "$base/commits/tags/v1.3.0", "$base/registry/@grove%2fwidget",
+        "$base/registry/@grove/widget/-/widget-1.3.0.tgz",
+        "$base/registry/-/npm/v1/attestations/@grove%2fwidget@1.3.0", "$base/commits/tags/v1.3.0"]
+    assert s.requests.is_empty()
+    run.mode = "finalize-npm"
+    if fault == "loss" {
+        act(mut s, run, "unresolved")?
+        assert s.changes == ["publish"]
+        run.attempt = "2"
+    }
+    act(mut s, run, "complete")?
+    assert std.sys.Fs.read_text("$dir/release-verified")? == s.plan.sha
+    s.fault = "wrong title"
+    act(mut s, run, "conflict")?
+    assert s.tag_requests == 1 && s.requests == ["POST /repos/coast/atlas/releases"] && s.changes == ["publish"]
+}

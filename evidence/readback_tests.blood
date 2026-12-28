@@ -86,7 +86,7 @@ test "secondary tracks cannot use a retirement grant even for historical verific
     let grant = Grant { repo: "org/tool", repositoryId: 789, track: "main", workflow: "release.yml", event: "push",
         signer: "", operation: "empty", package: "", destination: "", target: "", targetId: 0, path: "",
         retirement: .Some(Retirement { repo: "org/tool", previous: "v1.0.0", tag: "v1.1.0", sha: sha.clone(), run: "19",
-            id: 0, plan: hash.clone(), binding: .Some(hash.clone()), policy: .Some(hash.clone()), assets: .Some([]) }) }
+            id: 0, plan: hash.clone(), binding: hash.clone(), policy: hash.clone(), assets: [] }) }
     let binding = Binding { repo: "org/tool", sha, tag: "v1.1.1", track: "main", configuration: text_digest(config), notes: hash.clone() }
     let bound = BoundTrack { track, binding, notes: "original" }
     assert valid_grant(grant) && recovery_matches(bound, grant, hash)

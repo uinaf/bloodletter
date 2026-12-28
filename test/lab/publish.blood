@@ -3,10 +3,14 @@ namespace lab
 priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     assert (std.sys.Env.var("GH_TOKEN") ?? "") == "fixture"
     let repo = std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
+    let npm = std.sys.Env.var("DIGEST").is_some()
     let path = ""
     if gh {
         if repo == "coast/atlas" {
             let sha = std.sys.Env.var("GITHUB_SHA") ?? ""
+            if npm && (args[0] == "attestation" || args[0] == "release") {
+                return npm_verify(args, sha)?
+            }
             if args == ["api", "--hostname", "github.com", "--method", "GET", "--paginate", "--slurp", "repos/$repo/releases?per_page=100"] {
                 std.sys.Stdio.write_out(std.sys.Fs.read("inventory.json")?)?
                 return 0
@@ -52,6 +56,21 @@ priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, 
         assert args.len() == 6 && args.slice(0, 5) == ["api", "--hostname", "github.com", "--method", "GET"]
         path = "/${args[5]}"
         args = ["--disable", "--silent", "--show-error", "--fail"]
+    } else if npm && args[args.len() - 1].ends_with("/jobs?per_page=100") {
+        path = "/repos/$repo/actions/runs/123/attempts/1/jobs?per_page=100"
+        assert args == ["--disable", "--silent", "--show-error", "--proto", "=https", "--max-time", "5",
+            "--globoff", "--write-out", "\n%{http_code}", "https://api.github.com$path"]
+        let _ = args.pop() ?? ""
+        args[4] = "=http"
+    } else if npm && args[args.len() - 1].starts_with("https://registry.npmjs.org/") {
+        let url = args.pop() ?? ""
+        assert args.slice(0, 10) == ["--disable", "--silent", "--show-error", "--proto", "=https",
+            "--max-time", "15", "--globoff", "--write-out", "\n%{http_code}"]
+        let archive = url.ends_with(".tgz")
+        if archive { assert args.slice(10, args.len()) == ["--output", "registry.tgz"] }
+        else { assert args.len() == 10 }
+        args[4] = "=http"
+        path = url.replace("https://registry.npmjs.org", "/repos/$repo/registry")
     } else {
         let url = args.pop() ?? ""
         let origin = if url.contains("/assets?name=") { "https://uploads.github.com" } else { "https://api.github.com" }
@@ -65,11 +84,13 @@ priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, 
         if options[0] == "-X" {
             assert options.len() == 10 && (options[1] == "PATCH" || options[1] == "POST")
             assert options[2] == "-H" && options[4] == "--data-binary"
-            assert options.slice(6, 10) == ["-o", "response", "-w", "%{http_code} %header{x-github-request-id}"]
+            let format = if npm { "%{http_code}" } else { "%{http_code} %header{x-github-request-id}" }
+            assert options.slice(6, 10) == ["-o", "response", "-w", format]
         } else {
             assert options.slice(0, 4) == ["--retry", "2", "--retry-max-time", "5"]
             let read = options.slice(4, options.len())
-            assert read == ["--fail"] || read == ["--fail", "-H", "Accept: application/octet-stream", "-o", "download", "--location", "--max-redirs", "3"]
+            if npm { assert read == ["--write-out", ":%{http_code}"] }
+            else { assert read == ["--fail"] || read == ["--fail", "-H", "Accept: application/octet-stream", "-o", "download", "--location", "--max-redirs", "3"] }
         }
     }
     assert (repo == "uinaf/recall" || repo == "uinaf/.github" || repo == "altaywtf/dotfiles" || repo == "coast/atlas") && path.starts_with("/repos/$repo/")

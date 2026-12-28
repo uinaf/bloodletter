@@ -1,6 +1,6 @@
 namespace wax
 
-priv fn plan_release(kind: str, dir: str, track_name: str = "", legacy: Option<Retirement> = .None, defer_draft: bool = false, pin: str = "") -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn plan_release(kind: str, dir: str, track_name: str = "", pin: str = "") -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     let c = Candidate {
         repo: std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
         sha: std.sys.Env.var("GITHUB_SHA") ?? ""
@@ -15,7 +15,7 @@ priv fn plan_release(kind: str, dir: str, track_name: str = "", legacy: Option<R
         return .Usage
     }
     let config = ""
-    let retirement = legacy.clone()
+    let retirement: Option<Retirement> = .None
     let track: Option<Track> = .None
     if !track_name.is_empty() {
         config = source_config(c.repo, c.sha)?
@@ -31,7 +31,7 @@ priv fn plan_release(kind: str, dir: str, track_name: str = "", legacy: Option<R
             retirement = grant.retirement.clone()
         }
     }
-    match release_history(c, dir, retirement, defer_draft)? {
+    match release_history(c, dir, retirement)? {
         .Skip => .Skip,
         .Blocked { reason } => { std.sys.Stdio.eprintln(reason); .Reconcile },
         .Ready { tag, commits } => {
