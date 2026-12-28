@@ -12,19 +12,19 @@ With 101 prior releases, `old first` returns IDs 1–100, then 100–101 after
 insertion. At v0.20.0 the duplicate stops the writer at `reconcile`, exit 1,
 with a draft and **0/0 attempted/accepted PATCHes**. HTTP 422 yields the same
 state and draft with **1/0**. Neither identifies a historical request.
-The same two outcomes are checked at 876 prior releases. This models the
+The same two faults are checked at 876 prior releases. This models the
 observed inventory size without assuming its historical order. A stale first
-page only after publication (`post shift`) gives `reconcile` with **1/1** and
+page only after publication (`post shift`) gave `reconcile` with **1/1** and
 an immutable release. The opposite shift (`old second`) silently omits ID 100. A successful result
 there does not establish uniqueness across snapshots.
 
-For #60, change `old first` to require a new scan from page one, direct
+`old first` requires a new scan from page one, direct
 verification of the original draft, `complete` and **1/1** on the first run.
 The one stale page has already been consumed; v0.20.0 fails that expectation.
-`duplicate id` persists throughout attempt one. For #60 require a bounded
-rescan from page one and `reconcile` with **0/0** if duplicates persist.
-Set the request and elapsed limits across all retries. After `post shift`
-only reads may repeat. For transient stale detail at either check the lab
+`duplicate id` persists throughout attempt one. The lab expects four scans
+starting at page one and `reconcile` with **0/0** if duplicates persist.
+After `post shift` only reads may repeat, including on restart after a failed
+writer. For transient stale detail at either check the lab
 requires a new inventory and both fresh detail reads before PATCH.
 
 The concurrent case holds the first PATCH open while an unfinished attempt

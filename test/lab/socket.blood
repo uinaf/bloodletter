@@ -35,7 +35,7 @@ priv fn receive(fd: std.os.Fd, mut trace: ZipTrace) -> Request needs { std.sys.N
 }
 
 priv fn reply(fd: std.os.Fd, code: u64, data: [u8]) needs { std.sys.Net } fails { std.sys.IoError } {
-    std.sys.Net.send(fd, "HTTP/1.1 $code Response\r\nContent-Length: ${data.len()}\r\nConnection: close\r\n\r\n")?
+    std.sys.Net.send(fd, "HTTP/1.1 $code Response\r\nX-GitHub-Request-Id: A1:B2:CD\r\nContent-Length: ${data.len()}\r\nConnection: close\r\n\r\n")?
     std.sys.Net.send(fd, data)?
 }
 
