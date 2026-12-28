@@ -352,7 +352,9 @@ verifying the archives and reads signed history only from the isolated tap.
 [Formula routes](distribution/formula.blood) bind each allowed source to its
 tap. The checkout must have one HTTPS `origin` for that destination and the
 same push URL. Callers cannot select a destination. [The delivery test](distribution/formula_tests.blood)
-uses separate local taps for two synthetic owners.
+uses separate local taps for two synthetic owners. It requires Git with SSH
+signing support and `ssh-keygen`. Each tap accepts its own disposable test
+key and rejects the other signer before creating a branch.
 
 </details>
 

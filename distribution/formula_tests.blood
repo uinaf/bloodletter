@@ -33,6 +33,51 @@ priv fn fixture_commit(dir: str) needs { std.sys.Process } fails { std.sys.IoErr
     let _ = git(dir, ["-c", "user.email=test@example.org", "-c", "user.name=Fixture", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"])?
 }
 
+priv struct FixtureSigner { priv key: str, priv principal: str }
+
+priv fn fixture_signer(move key: str, move principal: str) -> FixtureSigner needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let _ = command("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", principal.clone(), "-f", key.clone()])?
+    let public = std.sys.Fs.read_text("$key.pub")?
+    std.sys.write_text("$key.allowed", "$principal $public")?
+    FixtureSigner { key, principal }
+}
+
+priv fn signed_delivery(dir: str, dest: str, url: str, own: FixtureSigner, other: FixtureSigner) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = git(dest, ["init", "--bare", "-q"])?
+    let _ = git(dest, ["config", "core.hooksPath", "$dest/hooks"])?
+    let _ = git(dest, ["config", "gpg.ssh.allowedSignersFile", "${own.key}.allowed"])?
+    let hook = "$dest/hooks/pre-receive"
+    std.sys.write_text(hook, r#"#!/bin/sh
+read -r old new ref || exit 1
+test "$ref" = refs/heads/main || exit 1
+git verify-commit "$new" || { echo "signer refused" >&2; exit 1; }
+"#)?
+    let _ = command("chmod", ["700", hook.clone()])?
+    let _ = git(dir, ["config", "user.name", "Fixture"])?
+    let _ = git(dir, ["config", "user.email", own.principal.clone()])?
+    let _ = git(dir, ["config", "gpg.format", "ssh"])?
+    for signer in [other.key.clone(), own.key.clone()] {
+        let _ = git(dir, ["-c", "user.signingkey=$signer", "commit", "-qS", "-m", "formula"])?
+        let _ = git(dir, ["-c", "gpg.ssh.allowedSignersFile=$signer.allowed", "verify-commit", "HEAD"])?
+        let push: Vec<str> = ["-c", "protocol.https.allow=never", "-c", "protocol.file.allow=always",
+            "-c", "url.$dest.insteadOf=$url", "push", "origin", "HEAD:refs/heads/main"]
+        if signer == other.key {
+            let rejected = try { let _ = git(dir, move push)?; false } catch {
+                std.sys.Nonzero { output } => output.stderr.contains("signer refused"),
+                _ => ?,
+            }
+            assert rejected
+            assert git(dest, ["for-each-ref"])?.is_empty()
+            let _ = git(dir, ["reset", "--soft", "HEAD^"])?
+        } else {
+            let _ = git(dir, move push)?
+            let _ = git(dest, ["verify-commit", "refs/heads/main"])?
+            assert git(dest, ["rev-parse", "refs/heads/main"])? == git(dir, ["rev-parse", "HEAD"])?
+            assert git(dest, ["log", "-1", "--format=%GS", "refs/heads/main"])?.trim() == own.principal
+        }
+    }
+}
+
 test "independent formula callers deliver only to their own taps" {
     let routes = [
         FormulaRoute { source: "fixture-east/recall", destination: "east-packages/homebrew-tools" },
@@ -42,6 +87,7 @@ test "independent formula callers deliver only to their own taps" {
         let work = std.r#test.TempDir.new()?
         defer work.close()?
         let path = "Formula/recall.rb"
+        let signers = [fixture_signer(work.join("east")?, "east@example.org")?, fixture_signer(work.join("west")?, "west@example.org")?]
         for i in 0..2 {
             let caller = routes[i].source.clone()
             let workflow = "$caller/.github/workflows/release.yml@refs/heads/main"
@@ -84,10 +130,7 @@ test "independent formula callers deliver only to their own taps" {
             assert git(dir, ["status", "--porcelain"])?.is_empty()
             assert std.sys.Fs.read_text(output)?.is_empty()
             assert formula_stage(p, route, audit, output, dir)? == .Complete
-            fixture_commit(dir)?
-            let _ = git(dest, ["init", "--bare", "-q"])?
-            let _ = git(dir, ["-c", "protocol.https.allow=never", "-c", "protocol.file.allow=always",
-                "-c", "url.$dest.insteadOf=$url", "push", "origin", "HEAD:refs/heads/main"])?
+            signed_delivery(dir, dest, url, signers[i], signers[1 - i])?
         }
         for i in 0..2 {
             let dest = work.join("tap-$i")?
