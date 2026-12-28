@@ -569,7 +569,9 @@ The [primary](https://github.com/uinaf/homebrew-wax-canary),
 [cross-owner](https://github.com/altaywtf/homebrew-wax-canary) canary taps
 can dispatch `formula.yml` on main to check the latest immutable `uinaf/wax-canary` release.
 The tap and CLI have different commits. Wax resolves the CLI tag before
-verifying the archives and reads signed history only from the isolated tap.
+verifying the archives. It checks that the signed review commit is reachable
+from the isolated tap’s `wax-review` branch. Production formula and cask
+updates require the signed commit on `main`.
 
 For a single ZIP, use `wax cask` with the same steps and digests. The
 owner grants `Casks/<repository>.rb`. The cask token and app name match
