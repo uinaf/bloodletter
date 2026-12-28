@@ -91,11 +91,11 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.s
     if args.len() == 4 && args[0] == "sign-macos" { return sign_macos(args[1], args[2], args[3])? }
     if args.len() == 4 && args[0] == "verify-macos" { return verify_macos(args[1], args[2], args[3])? }
     if args.len() == 2 && args[0] == "formula" { return formula_delivery(args[1])? }
-    if args.len() == 4 && args[0] == "formula" {
+    if args.len() == 4 && (args[0] == "formula" || args[0] == "cask") {
         let .Some(policy) = owner_policy(std.sys.Fs.read_text("authority.json")?, args[2])? else { return .Conflict }
         let .Some(b) = bound_track(args[3])? else { return .Conflict }
         let id = std.sys.Env.var("GITHUB_REPOSITORY_ID") ?? ""
-        let .Some(grant) = permission(policy, b.track, workflow_context(), id, "formula") else { return .Conflict }
+        let .Some(grant) = permission(policy, b.track, workflow_context(), id, args[0]) else { return .Conflict }
         if b.binding.tag != "v${std.sys.Env.var("VERSION") ?? ""}" || !identity(grant.repo, grant.repositoryId)? { return .Conflict }
         let rules = Rules { track: b.track, grant, policy: args[2].clone(), binding: args[3].clone() }
         return formula_delivery(args[1], .Some(rules))?
@@ -209,6 +209,7 @@ Prepare and publish:
   verify-macos BINARY IDENTIFIER TEAM_ID
   tap FORMULA_PATH
   formula route|prepare|stage|readback  Select the tap and verify the formula before and after push
+  cask route|prepare|stage|readback POLICY BINDING  Verify a configured app cask
 
 Use a stable tag such as v1.2.3. Keep the original artifacts for a retry.
 Inputs, credentials and recovery: https://github.com/uinaf/wax#readme

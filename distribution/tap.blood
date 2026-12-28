@@ -40,17 +40,23 @@ priv fn tap_asset(p: Plan, tool: str, platform: str) -> Option<Asset> {
 }
 
 priv fn app_cask(p: Plan, text: str) -> Tap {
+    let tool = p.repo.split("/")[1].clone()
+    let archive = if p.rules is .Some(r) {
+        if r.track.assets.len() != 1 { return .Conflict }
+        r.track.assets[0].clone()
+    } else { "$tool-{version}-macos-universal.zip" }
+    let url = archive.replace("{version}", "#{version}")
     let lines = text.split("\n")
-    if lines.len() < 7 || lines[0] != "cask \"slopwake\" do" || lines[3] != "" ||
+    if lines.len() < 7 || lines[0] != "cask \"$tool\" do" || lines[3] != "" ||
         !text.trim().ends_with("\nend") ||
-        lines[4] != r#"  url "https://github.com/uinaf/slopwake/releases/download/v#{version}/slopwake-#{version}-macos-universal.zip""# {
+        lines[4] != "  url \"https://github.com/${p.repo}/releases/download/v#{version}/$url\"" {
         return .Conflict
     }
     let app = false
     for i in 5..lines.len() {
         let line = lines[i].trim()
         if line.starts_with("app ") {
-            if app || line != "app \"slopwake.app\"" { return .Conflict }
+            if app || line != "app \"$tool.app\"" { return .Conflict }
             app = true
         }
         if line.starts_with("version") || line.starts_with("sha256") ||
@@ -64,11 +70,14 @@ priv fn app_cask(p: Plan, text: str) -> Tap {
     let old = p.clone()
     old.tag = "v${version[1]}"
     if !valid_source(old) || hash[1].len() != 64 || !in_alphabet(hash[1], "0123456789abcdef") { return .Conflict }
-    let name = "slopwake-${p.tag[1..]}-macos-universal.zip"
+    let name = archive.replace("{version}", p.tag[1..])
     if p.assets.len() != 2 { return .Conflict }
     let zip = if p.assets[0].name == name { 0 } else { 1 }
     let manifest = p.assets[1 - zip].name
-    if p.assets[zip].name != name || (manifest != "SHA256SUMS" && manifest != "checksums.txt") { return .Conflict }
+    if p.assets[zip].name != name { return .Conflict }
+    if p.rules is .Some(r) {
+        if manifest != r.track.manifest { return .Conflict }
+    } else if manifest != "SHA256SUMS" && manifest != "checksums.txt" { return .Conflict }
     lines[2] = "  sha256 \"${p.assets[zip].digest[7..]}\""
     if newer_tag(old.tag, p.tag) { return .Newer }
     lines[1] = "  version \"${p.tag[1..]}\""
@@ -80,7 +89,9 @@ priv fn app_cask(p: Plan, text: str) -> Tap {
 
 priv fn tap(p: Plan, formula: str) -> Tap {
     if workflow_repo(p) || !valid(p) { return .Conflict }
-    if p.rules.is_none() && p.repo == "uinaf/slopwake" { return app_cask(p, formula) }
+    if p.rules is .Some(r) {
+        if r.grant.operation == "cask" { return app_cask(p, formula) }
+    } else if p.repo == "uinaf/slopwake" { return app_cask(p, formula) }
     let tool = p.repo.split("/")[1].clone()
     let home = "https://github.com/${p.repo}"
     let base = "$home/releases/download/"

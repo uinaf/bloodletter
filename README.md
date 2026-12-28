@@ -496,6 +496,11 @@ readback. The grant must allow `Formula/<repository>.rb` in the exact
 target repository. The stable track supplies the checksum manifest and
 three platform archives. Isolated tap dispatch still uses its existing route.
 
+For a single ZIP, use `wax cask` with the same steps and digests. The
+owner grants `Casks/<repository>.rb`. The cask token and app name match
+the repository name. Its URL must use the declared ZIP name, with
+`#{version}` in place of `{version}`.
+
 Run `wax formula route` before checkout. It writes `destination`, `tap` and
 `writer` to `GITHUB_OUTPUT`. [Formula routes](distribution/formula.blood)
 check the caller's repository ID, event and workflow. Every step verifies
