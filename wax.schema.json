@@ -42,7 +42,7 @@
           "manifest": { "$ref": "#/$defs/optionalName" },
           "assets": {
             "type": "array", "uniqueItems": true, "maxItems": 64,
-            "items": { "type": "string", "pattern": "^([A-Za-z0-9_.-]|\\{version\\})+\\.(tar\\.gz|zip)$" }
+            "items": { "type": "string", "pattern": "^([A-Za-z0-9_.-]|\\{version\\})+\\.(tar\\.gz|zip|pin)$" }
           },
           "pins": {
             "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true,

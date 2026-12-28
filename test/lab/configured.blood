@@ -1,6 +1,10 @@
 namespace lab
 
 priv fn configured_writer() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    for fault in ["old first", "nested", "rejected", "loss", "before patch"] { configured_attempt(fault)? }
+}
+
+priv fn configured_attempt(fault: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
     defer std.r#test.TempDir.close(move temp)?
     let s = setup(temp.path(), ".github")?
@@ -29,13 +33,26 @@ priv fn configured_writer() needs { Host } fails { std.sys.IoError, std.Malforme
     std.sys.write_text("${s.dir}/authority.json", policy)?
     assert s.traffic.is_empty()
     s.existing = 101
-    s.fault = "old first"
-    act(mut s, run, "complete")?
-    assert s.injected && s.tag_requests == 1 && s.changes == ["create", "publish"]
+    if fault == "nested" {
+        seed(mut s, 1, "nested")
+        run.attempt = "2"
+    } else if fault == "rejected" { s.status = 422 }
+    else { s.fault = fault.clone() }
+    if fault == "loss" { s.boundary = 2 }
+    let accepted = fault != "rejected" && fault != "before patch"
+    let lost = fault == "loss" || fault == "before patch"
+    act(mut s, run, if lost { "unresolved" } else if accepted { "complete" } else { "reconcile" })?
+    if fault == "old first" { assert s.injected }
+    assert s.tag_requests == 1 && s.requests.len() == 2 && s.release.immutable == accepted
+    if fault == "nested" {
+        assert s.traffic.slice(0, 2) == prior_attempt(s, true) && s.changes == ["create", "publish"]
+        return
+    }
     let start = s.traffic.len()
     s.fault = ""
+    s.status = 0
     seed(mut s, 1, "writer failed")
     run.attempt = "2"
-    act(mut s, run, "complete")?
+    act(mut s, run, if accepted { "complete" } else { "reconcile" })?
     inspection(s, start, "failed")
 }

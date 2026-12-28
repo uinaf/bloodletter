@@ -24,6 +24,14 @@ test "release tracks reject ambiguous keys, namespaces and assets" {
     let .Some(config) = release_config(text.replace("SUMS", "tool-1.2.3.zip"))? else { assert false; return }
     assert resolved_assets(config.tracks[1], "1.2.3").is_none()
     assert resolved_assets(config.tracks[1], "1.2.4").is_some()
+    let legacy = text.replace("\"tool-{version}.zip\"]", "\"tool-{version}.zip\",\"system.pin\"]")
+    let linked = legacy.replace("\"manifest\":\"SUMS\"", "\"manifest\":\"SUMS\",\"pins\":[{\"file\":\"system.pin\",\"archive\":\"tool-{version}.zip\"}]")
+    for raw in [legacy, linked] {
+        assert selected(raw, "stable").is_some()
+        let .Some(track) = selected(raw, "portable") else { assert false; return }
+        let .Some(files) = resolved_assets(track, "1.2.4") else { assert false; return }
+        assert files.len() == 3 && files.contains("system.pin")
+    }
 }
 
 test "configured patch types use the preset casing and cannot suppress a breaking note" {
