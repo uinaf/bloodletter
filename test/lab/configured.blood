@@ -23,8 +23,11 @@ priv fn configured_dispatch(fault: str) needs { Host } fails { std.sys.IoError, 
     std.sys.write_text("${s.dir}/remote.json", config)?
     std.sys.write_text("${s.dir}/binding.json", binding)?
     std.sys.Fs.remove("${s.dir}/verified.json")?
-    let run = Run { mode: "prepare-track", owner: "123", attempt: "1" }
+    let run = Run { mode: "prepare-track", owner: "123", attempt: "1",
+        policy: digest(std.bytes.of_str(policy)), binding: digest(std.bytes.of_str(binding)) }
     act(mut s, run, "complete")?
+    run.plan = digest(std.sys.Fs.read("${s.dir}/verified.json")?)
+    assert std.sys.Fs.read_text("${s.dir}/output")? == "plan_digest=${run.plan}\n"
     run.mode = "publish-track"
     assert s.traffic.is_empty()
     s.fault = fault.clone()
@@ -65,9 +68,11 @@ priv fn configured_attempt(fault: str) needs { Host } fails { std.sys.IoError, s
     std.sys.write_text("${s.dir}/authority.json", policy)?
     std.sys.write_text("${s.dir}/remote.json", config)?
     std.sys.write_text("${s.dir}/binding.json", binding)?
-    let run = Run { mode: "prepare-track", owner: "123", attempt: "1" }
+    let run = Run { mode: "prepare-track", owner: "123", attempt: "1",
+        policy: digest(std.bytes.of_str(policy)), binding: digest(std.bytes.of_str(binding)) }
     act(mut s, run, "complete")?
     let expected = digest(std.sys.Fs.read("${s.dir}/verified.json")?)
+    run.plan = expected.clone()
     assert std.sys.Fs.read_text("${s.dir}/output")? == "plan_digest=$expected\n"
     run.mode = "publish-track"
     std.sys.write_text("${s.dir}/remote.json", "$config\n")?
@@ -75,6 +80,9 @@ priv fn configured_attempt(fault: str) needs { Host } fails { std.sys.IoError, s
     std.sys.write_text("${s.dir}/remote.json", config)?
     std.sys.write_text("${s.dir}/authority.json", policy.replace("789", "790"))?
     act(mut s, run, "conflict")?
+    let wrong = run.clone()
+    wrong.policy = digest(std.bytes.of_str(policy.replace("789", "790")))
+    act(mut s, wrong, "conflict")?
     std.sys.write_text("${s.dir}/authority.json", policy)?
     assert s.traffic.is_empty()
     s.existing = 101

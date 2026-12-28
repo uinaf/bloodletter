@@ -174,9 +174,6 @@ priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.
         cmd.args.push(run.policy.clone())
         cmd.args.push(run.binding.clone())
         if run.mode != "prepare-track" && !run.mode.ends_with("-npm") { cmd.args.push(run.plan.clone()) }
-    } else if run.mode == "publish-track" || run.mode == "prepare-track" {
-        for file in ["authority.json", "binding.json"] { cmd.args.push(digest(std.sys.Fs.read("${cmd.cwd}/$file")?)) }
-        if run.mode == "publish-track" { cmd.args.push(digest(std.sys.Fs.read("${cmd.cwd}/verified.json")?)) }
     } else if run.mode == "prepare-workflow" {
         cmd.args = [run.mode.clone(), s.plan.repo.clone(), s.plan.tag.clone(), s.plan.sha.clone()]
     } else if run.mode != "deliver" && run.mode != "publish" { cmd.args.push(run.owner.clone()) }
