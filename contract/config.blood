@@ -25,6 +25,7 @@ priv struct Track {
     priv assets: Vec<str>
     priv pins: Option<Vec<Pin>>
     priv package: str
+    priv packageDirectory: Option<str>
     priv destination: str
 }
 
@@ -62,6 +63,10 @@ priv fn valid_track(t: Track) -> bool {
     if !presentation(t.title, "{version}") && !presentation(t.title, "{tag}") { return false }
     if t.notes != "commits" && !presentation(t.notes, "{sha}") { return false }
     if !t.destination.is_empty() && !leaf(t.destination) { return false }
+    if t.packageDirectory is .Some(directory) {
+        if t.package.is_empty() || directory.len() > 512 { return false }
+        for part in directory.split("/") { if !leaf(part) { return false } }
+    }
     if !t.package.is_empty() {
         let parts = t.package.split("/")
         if parts.len() > 2 || (parts.len() == 2 && !parts[0].starts_with("@")) { return false }
@@ -122,6 +127,10 @@ priv fn release_config(text: str) -> Option<ReleaseConfig> fails { std.json.Bad 
     while tracks.next_elem()? is .Some(item) {
         let keys: Vec<str> = ["name", "prefix", "preset", "patch", "preOne", "latest", "title",
             "notes", "manifest", "assets", "package", "destination"]
+        if item.get_field("packageDirectory")? is .Some(value) {
+            let _ = value.as_str()?
+            keys.push("packageDirectory")
+        }
         if item.get_field("literalPatch")? is .Some(value) {
             let _ = value.as_bool()?
             keys.push("literalPatch")

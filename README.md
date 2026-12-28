@@ -241,6 +241,11 @@ Keep the tag, npm upload, inspection and GitHub release in separate jobs.
 Give only the tag and GitHub release jobs `contents: write`. Both require
 the original Actions push context and the `inspect-npm` environment.
 
+For a workspace, set `packageDirectory` to the directory containing the
+package manifest, for example `modules/fern`. Omit it for the repository
+root. Only npm tracks accept this field. The packaging job must reject
+symlinks that would redirect the manifest outside the checkout.
+
 For a configured package, pass `"$POLICY" "$BINDING"` to `reserve-npm`,
 `decide-npm`, `inspect-npm` and `finalize-npm`. Restore `binding.json` and
 `notes.md` under `payload/` in every job and supply `authority.json` from

@@ -1,5 +1,17 @@
 namespace wax
 
+test "only npm tracks may select a relative package directory" {
+    let text = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"{tag}","notes":"commits","manifest":"","assets":[],"package":"@garden/fern","packageDirectory":"modules/fern","destination":""}]}"#
+    assert selected(text, "stable").is_some()
+    assert selected(text.replace("@garden/fern", "fern"), "stable").is_some()
+    assert selected(text.replace("@garden/fern", ""), "stable").is_none()
+    assert selected(text.replace("\"modules/fern\"", "null"), "stable").is_none()
+    assert selected(text.replace("\"modules/fern\"", "\"a\",\"packageDirectory\":\"b\""), "stable").is_none()
+    for bad in ["", ".", "..", "/a", "a/", "a//b", "a/../b", "a/.git", "a\\b", "-C"] {
+        assert selected(text.replace("modules/fern", bad), "stable").is_none()
+    }
+}
+
 test "a literal patch can trigger a release without adding a notes section" {
     let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"conventionalcommits","patch":["refactor"],"literalPatch":true,"noteTypes":[],"preOne":false,"latest":true,"title":"{tag}","notes":"commits","manifest":"","assets":[],"package":"","destination":""}]}"#
     let .Some(track) = selected(config, "stable") else { assert false; return }

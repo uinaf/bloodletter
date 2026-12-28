@@ -15,6 +15,9 @@
         "then": { "properties": { "prefix": { "const": "v" } } },
         "else": { "properties": { "prefix": { "not": { "const": "v" } }, "notes": { "pattern": "\\{sha\\}" } } },
         "allOf": [{
+          "if": { "required": ["packageDirectory"] },
+          "then": { "properties": { "package": { "minLength": 1 } } }
+        }, {
           "if": { "required": ["noteTypes"] },
           "then": { "properties": { "notes": { "const": "commits" } } }
         }, {
@@ -64,6 +67,11 @@
             }
           },
           "package": { "type": "string", "pattern": "^$|^(@[a-z0-9_][a-z0-9_.-]*/)?[a-z0-9_][a-z0-9_.-]*$" },
+          "packageDirectory": {
+            "description": "Relative directory of the npm package. Omit for the repository root.",
+            "type": "string", "maxLength": 512,
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"
+          },
           "destination": { "$ref": "#/$defs/optionalName" }
         }
       }
