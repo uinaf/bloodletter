@@ -162,7 +162,7 @@ Prepare and publish:
   sign-macos BINARY IDENTIFIER QUILL_PATH
   verify-macos BINARY IDENTIFIER TEAM_ID
   tap FORMULA_PATH
-  formula prepare|stage|readback  Verify a CLI formula before and after the tap push
+  formula route|prepare|stage|readback  Select the tap and verify the formula before and after push
 
 Use a stable tag such as v1.2.3. Keep the original artifacts for a retry.
 Inputs, credentials and recovery: https://github.com/uinaf/wax#readme
