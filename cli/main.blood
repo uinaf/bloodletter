@@ -84,7 +84,12 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.s
     }
     if args.len() == 1 && args[0] == "inspect" {
         let plan = std.json.decode<Plan>(std.sys.Fs.read_text("verified.json")?)?
-        let notes = if workflow_repo(plan) || native_bootstrap(plan) { std.sys.Fs.read_text("notes.md")? } else { "" }
+        let notes = if workflow_repo(plan) { std.sys.Fs.read_text("notes.md")? } else { "" }
+        if native_bootstrap(plan) && std.sys.Fs.exists("received")? {
+            let scratch = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "inspect")?
+            defer scratch.close()?
+            return inspect(plan, notes, scratch.join("received")?)?
+        }
         return inspect(plan, notes)?
     }
     if args.len() == 1 && (args[0] == "deliver" || args[0] == "publish") {
