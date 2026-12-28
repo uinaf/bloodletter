@@ -14,7 +14,7 @@ jobs:
   plan:
     permissions:
       contents: read
-    uses: uinaf/.github/.github/workflows/plan-cli.yml@90f378c09abb9dde5c8ac9f770a5dca126112d86 # v4.18.0
+    uses: uinaf/.github/.github/workflows/plan-track.yml@09af4e47de9a8131e175eda43a680c28627ea30a # v4.25.0
 
   build:
     needs: plan
@@ -74,13 +74,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        id: payload
         with:
-          name: payload-${{ github.run_attempt }}
+          name: build-plan-${{ github.run_attempt }}
           path: |
-            input/
             verified.json
             notes.md
+            binding.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: payload
+        with:
+          name: archives-${{ github.run_attempt }}
+          path: input/
           if-no-files-found: error
     outputs:
       payload: ${{ steps.payload.outputs.artifact-id }}
@@ -97,19 +102,22 @@ jobs:
         with:
           artifact-ids: ${{ needs.collect.outputs.payload }}
           merge-multiple: true
+          path: input
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: input/*.tar.gz
 
   publish:
-    needs: [collect, attest]
+    needs: [plan, collect, attest]
     permissions:
       actions: read
       attestations: read
       contents: write
-    uses: uinaf/.github/.github/workflows/publish-cli.yml@90f378c09abb9dde5c8ac9f770a5dca126112d86 # v4.18.0
+    uses: uinaf/.github/.github/workflows/publish-track.yml@09af4e47de9a8131e175eda43a680c28627ea30a # v4.25.0
     with:
       artifact-id: ${{ needs.collect.outputs.payload }}
+      notes-id: ${{ needs.plan.outputs.notes-id }}
+      binding: ${{ needs.plan.outputs.binding }}
 
   inspect:
     needs: [plan, publish]
@@ -138,6 +146,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.collect.outputs.payload }}
           merge-multiple: true
+          path: input
       - run: tar -xzf "input/wax-$VERSION-linux-x64.tar.gz"
         env:
           VERSION: ${{ needs.plan.outputs.version }}
