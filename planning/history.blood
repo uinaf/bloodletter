@@ -75,7 +75,34 @@ priv fn git_message(raw: str) -> str {
     message
 }
 
-priv fn release_history(c: Candidate, dir: str) -> HistoryDecision needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+@derive(std.Json)
+priv struct Retirement {
+    priv repo: str
+    priv previous: str
+    priv tag: str
+    priv sha: str
+    priv id: u64
+    priv run: str
+    priv plan: str
+}
+
+// Only a reviewed, asset-free legacy draft can reserve a version this way.
+priv fn retired_draft(c: Candidate, dir: str, r: Retirement) -> bool needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    if r.repo != c.repo || r.sha.len() != 40 || !in_alphabet(r.sha, "0123456789abcdef") ||
+        r.id == 0 || !valid_run(r.run) || !sha256_digest(r.plan) || r.sha == c.sha { return false }
+    let base = git(dir, ["rev-parse", "refs/tags/${r.previous}^{commit}"])?.trim()
+    if base == r.sha || git(dir, ["merge-base", base.clone(), r.sha.clone()])?.trim() != base { return false }
+    let remote = std.json.decode<TagRef>(get("repos/${c.repo}/git/ref/tags/${r.tag}")?)?
+    if remote.object.sha != r.sha || git(dir, ["rev-parse", "refs/tags/${r.tag}"])?.trim() != r.sha ||
+        git(dir, ["merge-base", r.sha.clone(), c.sha.clone()])?.trim() != r.sha { return false }
+    let draft = std.json.decode<Release>(get("repos/${c.repo}/releases/${r.id}")?)?
+    draft.id == r.id && draft.tag_name == r.tag && draft.target_commitish == r.sha &&
+        draft.draft && !draft.immutable && !draft.prerelease && draft.assets.is_empty() &&
+        draft.author.login == "github-actions[bot]" &&
+        draft.body == "<!-- bloodletter:${r.repo}:${r.tag}:${r.sha}:${r.run}:${r.plan} -->"
+}
+
+priv fn release_history(c: Candidate, dir: str, retirement: Option<Retirement> = .None) -> HistoryDecision needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     let latest = std.json.decode<Predecessor>(get("repos/${c.repo}/releases/latest")?)?
     let tag = latest.tag_name.clone()
     if !latest.immutable || latest.draft || latest.prerelease || !numeric_tag(tag) {
@@ -83,12 +110,31 @@ priv fn release_history(c: Candidate, dir: str) -> HistoryDecision needs { std.s
     }
     let version = stable_version(tag[1..])
     if version.len() != 3 { return .Blocked { reason: "Invalid stable release version." } }
+    if retirement is .Some(r) {
+        if r.repo != c.repo || !numeric_tag(r.tag) || stable_version(r.tag[1..]).len() != 3 ||
+            !numeric_tag(r.previous) || stable_version(r.previous[1..]).len() != 3 ||
+            !blocks_release(r.tag, stable_version(r.previous[1..])) {
+            return .Blocked { reason: "Invalid retired release range." }
+        }
+    }
     if git(dir, ["rev-parse", "--is-shallow-repository"])?.trim() != "false" {
         return .Blocked { reason: "Fetch full history and all tags before planning." }
     }
+    let matched = false
     for other in git(dir, ["tag", "--list"])?.lines() {
         if blocks_release(other, version) {
+            if retirement is .Some(r) {
+                if r.previous == tag && other == r.tag && retired_draft(c, dir, r)? {
+                    matched = true
+                    continue
+                }
+            }
             return .Blocked { reason: "Reconcile $other with its original run before planning." }
+        }
+    }
+    if retirement is .Some(r) {
+        if !matched && (r.previous == tag || r.tag == tag || blocks_release(r.tag, version)) {
+            return .Blocked { reason: "Retired tag missing or unexpectedly published." }
         }
     }
     let _ = git(dir, ["merge-base", "--is-ancestor", c.sha.clone(), "refs/remotes/origin/main"]) catch {
@@ -113,14 +159,19 @@ priv fn release_history(c: Candidate, dir: str) -> HistoryDecision needs { std.s
         return .Skip
     }
     if common != base { return .Blocked { reason: "Release and candidate histories diverged." } }
-    let log = git(dir, ["log", "-z", "--format=%H%x00%B", "$base..${c.sha}"])?
+    let .Some(commits) = history_range(dir, base, c.sha)? else { return .Blocked { reason: "Incomplete Git history." } }
+    .Ready { tag, commits }
+}
+
+priv fn history_range(dir: str, base: str, head: str) -> Option<Vec<Commit>> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let log = git(dir, ["log", "-z", "--format=%H%x00%B", "$base..$head"])?
     let fields = log.split("\0")
-    if fields.len() < 3 || fields[0] != c.sha || fields.len() % 2 != 1 || !fields[fields.len() - 1].is_empty() {
-        return .Blocked { reason: "Incomplete Git history." }
+    if fields.len() < 3 || fields[0] != head || fields.len() % 2 != 1 || !fields[fields.len() - 1].is_empty() {
+        return .None
     }
     let commits: Vec<Commit> = []
     for i in 0..fields.len() / 2 {
         commits.push(Commit { hash: fields[i * 2].clone(), message: git_message(fields[i * 2 + 1]) })
     }
-    .Ready { tag, commits }
+    .Some(commits)
 }
