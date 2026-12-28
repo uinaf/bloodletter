@@ -56,6 +56,8 @@ priv struct Lab {
     priv boundary: u64 = 0
     priv history: Map<str, str>
     priv history_reads: u64 = 0
+    priv reserved_sha: str = ""
+    priv reserved_draft: str = ""
 }
 
 priv fn digest(data: [u8]) -> str {
@@ -157,6 +159,9 @@ priv struct Run {
     priv other: bool = false
     priv attempt: str = "-"
     priv invalid: str = ""
+    priv policy: str = ""
+    priv binding: str = ""
+    priv plan: str = ""
 }
 
 priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
@@ -164,7 +169,11 @@ priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.
     cmd.timeout_ns = 60000000000
     cmd.cwd = if run.other { "${s.dir}/other" } else { s.dir.clone() }
     cmd.args = [run.mode.clone()]
-    if run.mode == "publish-track" || run.mode == "prepare-track" {
+    if !run.policy.is_empty() {
+        cmd.args.push(run.policy.clone())
+        cmd.args.push(run.binding.clone())
+        if run.mode != "prepare-track" { cmd.args.push(run.plan.clone()) }
+    } else if run.mode == "publish-track" || run.mode == "prepare-track" {
         for file in ["authority.json", "binding.json"] { cmd.args.push(digest(std.sys.Fs.read("${cmd.cwd}/$file")?)) }
         if run.mode == "publish-track" { cmd.args.push(digest(std.sys.Fs.read("${cmd.cwd}/verified.json")?)) }
     } else if run.mode == "prepare-workflow" {
@@ -175,7 +184,7 @@ priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.
         env.push("GITHUB_RUN_ATTEMPT=${run.attempt}")
         env.push("GITHUB_RUN_ID=${run.owner}")
     }
-    if run.mode == "publish" || run.mode == "publish-track" || run.mode == "prepare-track" {
+    if run.mode == "publish" || run.mode == "publish-track" || run.mode == "prepare-track" || run.mode == "inspect-track" {
         std.sys.write_text("${cmd.cwd}/waits", "")?
         if !std.sys.Fs.exists("${s.dir}/bin")? {
             std.sys.Fs.make_dir_all("${s.dir}/bin")?

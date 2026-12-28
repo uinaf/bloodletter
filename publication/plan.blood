@@ -29,6 +29,7 @@ priv struct Plan {
     priv sha: str
     priv assets: Vec<Asset>
     priv rules: Option<Rules> = .None
+    priv recovering: bool = false
 }
 
 priv fn decode_plan(raw: str) -> Plan fails { std.json.Bad } {

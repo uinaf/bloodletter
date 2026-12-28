@@ -263,6 +263,39 @@ test "formula readback binds the signed commit to one staged blob and parent" {
     }
 }
 
+priv layer TapHistory(move scenario: str): std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output {
+        assert cmd.program == "gh" && cmd.args.contains("GET")
+        let repo = "repos/uinaf/homebrew-tap"
+        let oid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let tip = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        let path = cmd.args[cmd.args.len() - 1]
+        let text = if path == "$repo/commits/$oid" {
+            r#"{"sha":"OID","commit":{"verification":{"verified":true,"reason":"valid"}},"parents":[{"sha":"base"}],"files":[{"filename":"Formula/recall.rb","status":"modified","sha":"blob"}]}"#.replace("OID", oid)
+        } else if path == "$repo/git/ref/heads/main" {
+            let head = if scenario == "tip" { oid.clone() } else { tip.clone() }
+            let name = if scenario == "wrong ref" { "other" } else { "main" }
+            "{\"ref\":\"refs/heads/$name\",\"object\":{\"type\":\"commit\",\"sha\":\"$head\"}}"
+        } else {
+            assert path == "$repo/compare/$oid...$tip?per_page=1"
+            let status = if scenario == "unrelated" { "diverged" } else { "ahead" }
+            let common = if scenario == "advanced" { oid.clone() } else { "base" }
+            "{\"status\":\"$status\",\"base_commit\":{\"sha\":\"$oid\"},\"merge_base_commit\":{\"sha\":\"$common\"}}"
+        }
+        std.sys.Output { status: .Code { code: 0 }, stdout: text, stderr: "" }
+    }
+    ..
+}
+
+test "a signed tap commit must be the remote main tip or its ancestor" {
+    let expected = TapCommit { path: "Formula/recall.rb", oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", base: "base", blob: "blob" }
+    for scenario in ["tip", "advanced", "unrelated", "wrong merge base", "wrong ref"] {
+        provide { std.sys.Process.Test, TapHistory(scenario.clone()) } {
+            assert formula_delivered(formula_routes()[0], expected)? == (scenario == "tip" || scenario == "advanced")
+        }
+    }
+}
+
 test "formula platforms match the two published CLI layouts" {
     let p = tap_plan()
     assert formula_assets(p) == ["recall-0.10.0-macos-arm64.tar.gz", "recall-0.10.0-linux-arm64.tar.gz", "recall-0.10.0-linux-x64.tar.gz"]

@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Wax release configuration v1",
+  "description": "Wax also checks the 65536-byte file limit, unique track names and prefixes, pin links and filename collisions.",
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "tracks"],
@@ -8,6 +9,8 @@
     "version": { "const": 1 },
     "tracks": {
       "type": "array", "minItems": 1, "maxItems": 16,
+      "contains": { "properties": { "latest": { "const": true } } },
+      "minContains": 0, "maxContains": 1,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -26,7 +29,7 @@
             "properties": {
               "manifest": { "$ref": "#/$defs/name" },
               "package": { "const": "" },
-              "assets": { "contains": { "pattern": "\\.(tar\\.gz|zip)$" } }
+              "assets": { "contains": { "$ref": "#/$defs/archive" } }
             }
           },
           "else": { "properties": { "manifest": { "const": "" }, "destination": { "const": "" }, "pins": false } }
@@ -34,7 +37,11 @@
         "required": ["name", "prefix", "preset", "patch", "preOne", "latest", "title", "notes", "manifest", "assets", "package", "destination"],
         "properties": {
           "name": { "$ref": "#/$defs/name" },
-          "prefix": { "type": "string", "pattern": "^([A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_.-]*v$" },
+          "prefix": {
+            "type": "string",
+            "pattern": "^([A-Za-z0-9_][A-Za-z0-9_.-]*/)*([A-Za-z0-9_][A-Za-z0-9_.-]*)?v$",
+            "not": { "pattern": "\\.\\.|\\./|\\.lock/" }
+          },
           "preset": { "enum": ["angular", "conventionalcommits"] },
           "literalPatch": { "type": "boolean", "description": "Match extra patch types case-sensitively." },
           "noteTypes": {
@@ -49,20 +56,21 @@
           },
           "preOne": { "type": "boolean", "description": "Treat breaking changes as minor while major is zero." },
           "latest": { "type": "boolean" },
-          "title": { "type": "string", "pattern": "\\{(tag|version)\\}", "maxLength": 512 },
-          "notes": { "type": "string", "pattern": "^commits$|\\{sha\\}", "maxLength": 512 },
+          "title": { "$ref": "#/$defs/presentation", "pattern": "\\{(tag|version)\\}" },
+          "notes": { "$ref": "#/$defs/presentation", "pattern": "^commits$|\\{sha\\}" },
           "manifest": { "$ref": "#/$defs/optionalName" },
           "assets": {
+            "description": "At most 64 distinct files including linked pins, excluding the manifest. A pin also listed here counts once.",
             "type": "array", "uniqueItems": true, "maxItems": 64,
-            "items": { "type": "string", "pattern": "^([A-Za-z0-9_.-]|\\{version\\})+\\.(tar\\.gz|zip|pin)$" }
+            "items": { "anyOf": [{ "$ref": "#/$defs/archive" }, { "$ref": "#/$defs/pin" }] }
           },
           "pins": {
             "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true,
             "items": {
               "type": "object", "required": ["file", "archive"], "additionalProperties": false,
               "properties": {
-                "file": { "type": "string", "pattern": "^([A-Za-z0-9_]|\\{version\\})([A-Za-z0-9_.-]|\\{version\\})*\\.pin$" },
-                "archive": { "type": "string", "pattern": "^([A-Za-z0-9_.-]|\\{version\\})+\\.(tar\\.gz|zip)$" }
+                "file": { "$ref": "#/$defs/pin" },
+                "archive": { "$ref": "#/$defs/archive" }
               }
             }
           },
@@ -78,6 +86,12 @@
     }
   },
   "$defs": {
+    "presentation": {
+      "type": "string", "maxLength": 512,
+      "pattern": "^([^{}\\x00-\\x1f\\x7f]|\\{(tag|version|sha)\\})*$"
+    },
+    "archive": { "type": "string", "pattern": "^([A-Za-z0-9_]|\\{version\\})([A-Za-z0-9_.-]|\\{version\\})*\\.(tar\\.gz|zip)$" },
+    "pin": { "type": "string", "pattern": "^([A-Za-z0-9_]|\\{version\\})([A-Za-z0-9_.-]|\\{version\\})*\\.pin$" },
     "name": { "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$" },
     "optionalName": { "anyOf": [{ "const": "" }, { "$ref": "#/$defs/name" }] }
   }

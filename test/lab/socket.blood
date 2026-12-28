@@ -52,6 +52,21 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
         return read_failure(fd, 404)?
     }
     if s.read_error { return read_failure(fd, 503)? }
+    if !s.reserved_sha.is_empty() {
+        if path == "$base/git/matching-refs/tags/v" {
+            let extra = if s.fault == "late tag" { ",{\"ref\":\"refs/tags/v1.3.2\"}" } else { "" }
+            return reply(fd, 200, "[{\"ref\":\"refs/tags/v1.2.3\"},{\"ref\":\"refs/tags/v1.3.0\"}$extra]")?
+        }
+        if path == "$base/releases/latest" {
+            if s.release.immutable && !s.changes.is_empty() { return reply(fd, 200, std.json.encode(s.release))? }
+            return reply(fd, 200, r#"{"tag_name":"v1.2.3","draft":false,"prerelease":false,"immutable":true}"#)?
+        }
+        if path == "$base/git/ref/tags/v1.3.0" { return reply(fd, 200, "{\"object\":{\"sha\":\"${s.reserved_sha}\"}}")? }
+        if path == "$base/releases/91" {
+            if s.fault == "changed reservation" { return reply(fd, 200, s.reserved_draft.replace(":19:", ":20:"))? }
+            return reply(fd, 200, s.reserved_draft)?
+        }
+    }
     if !s.tag.is_empty() && s.fault == "read outage" {
         s.boundary += 1
         return read_failure(fd, 503)?
@@ -119,6 +134,9 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
             return reply(fd, 200, std.json.encode(lag))?
         }
         if s.stale_detail { return reply(fd, 200, s.stale)? }
+        if s.workflow == "build.yml" && s.release.immutable {
+            return reply(fd, 200, current.replace("\"body\":", "\"name\":\"${s.plan.tag}\",\"body\":"))?
+        }
         return reply(fd, 200, current)?
     }
     for a in s.release.assets {
@@ -201,6 +219,8 @@ priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { Host }
         }
         let expected = if s.event == "workflow_dispatch" {
             "{\"name\":\"Native bootstrap 1.2.3\",\"body\":\"${s.notes}\",\"draft\":false,\"make_latest\":\"false\"}"
+        } else if s.workflow == "build.yml" {
+            "{\"name\":\"${s.plan.tag}\",\"body\":${std.json.encode(s.notes)},\"draft\":false}"
         } else if s.workflow == "atlas.yml" {
             "{\"name\":\"Atlas 1.2.3\",\"body\":\"Release notes\\n\",\"draft\":false}"
         } else if req.auth { "{\"name\":\"${s.plan.tag}\",\"body\":\"Release notes\\n\",\"draft\":false}" }

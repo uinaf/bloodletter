@@ -15,14 +15,18 @@ priv fn command(program: str, move args: Vec<str>) -> str needs { std.sys.Proces
     std.sys.Process.run(cmd)?.stdout.trim()
 }
 
-priv fn run() needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { Rejected, std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+priv fn run() needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { Rejected, std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     let args = std.os.args()
     if args.len() != 1 || (args[0] != "pack" && args[0] != "collect" && args[0] != "ready") {
         fail Rejected { reason: "Expected pack, collect or ready" }
     }
-    if args[0] == "ready" { return ready(required("GITHUB_REPOSITORY")?)? }
     let version = required("VERSION")?
     if !valid_version(version) { fail Rejected { reason: "Invalid version" } }
+    if args[0] == "ready" {
+        let repo = required("GITHUB_REPOSITORY")?
+        let recovery = checked_binding(std.sys.Fs.read_text("binding.json")?, required("BINDING")?, repo, required("GITHUB_SHA")?, version)?
+        return ready(repo, recovery)?
+    }
     if args[0] == "pack" {
         let arch = target(command("uname", ["-sm"])?)?
         pack(archive(version, arch))?
@@ -33,6 +37,7 @@ priv fn run() needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { Rejecte
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
     let message = try { run()?; return 0 } catch {
+        std.Malformed { .. } => "Invalid planning artifact",
         Rejected { reason } => reason,
         std.sys.IoError { path, .. } => "I/O failure: $path",
         std.sys.Nonzero { output } => "Command failed: ${output.stderr}",

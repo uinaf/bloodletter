@@ -28,6 +28,18 @@ priv fn inserted_page(mut s: Lab, page: u64) -> str {
         }
         let id = if fresh { i } else { i + 1 }
         if id > s.existing { break }
+        if id == 1 && !s.reserved_draft.is_empty() {
+            items.push(s.reserved_draft.clone())
+            continue
+        }
+        if id == 2 && !s.reserved_sha.is_empty() {
+            if s.fault == "late draft" {
+                items.push(r#"{"id":2,"tag_name":"v1.3.2","draft":true}"#)
+                continue
+            }
+            items.push(r#"{"id":2,"tag_name":"v0.1.0","body":null,"assets":[{"digest":null}]}"#)
+            continue
+        }
         old.id = id
         old.tag_name = "v0.0.$id"
         if fresh && i == 100 && s.fault == "duplicate id" {

@@ -52,22 +52,31 @@ priv fn workflow_context() -> Context needs { std.sys.Env } {
 
 priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
     if args.len() == 5 && args[0] == "plan" && args[1] == "cli" && (args[3] == "--retired" || args[3] == "--reserved") {
-        return plan_release("cli", args[2], "", .Some(std.json.decode<Retirement>(args[4])?), args[3] == "--reserved")?
+        let r = std.json.decode<Retirement>(args[4])?
+        if r.id == 0 || r.binding.is_some() || r.policy.is_some() || r.assets.is_some() { return .Conflict }
+        return plan_release("cli", args[2], "", .Some(r), args[3] == "--reserved")?
     }
     if args.len() == 2 && args[0] == "check-retired" {
         let r = std.json.decode<Retirement>(args[1])?
-        if !valid_retirement(std.sys.Env.var("GITHUB_REPOSITORY") ?? "", r) { return .Conflict }
+        if r.id == 0 || r.binding.is_some() || r.policy.is_some() || r.assets.is_some() ||
+            !valid_retirement(std.sys.Env.var("GITHUB_REPOSITORY") ?? "", r) { return .Conflict }
         let remote = std.json.decode<TagRef>(get("repos/${r.repo}/git/ref/tags/${r.tag}")?)?
         if remote.object.sha != r.sha || !retired_draft(r)? { return .Conflict }
         return .Complete
     }
     if args.len() == 3 && args[0] == "plan" { return plan_release(args[1], args[2])? }
     if args.len() == 3 && args[0] == "plan-track" && leaf(args[1]) { return plan_release("cli", args[2], args[1])? }
+    if args.len() == 4 && args[0] == "plan-track" && leaf(args[1]) && sha256_digest(args[3]) {
+        return plan_release("cli", args[2], args[1], .None, true, args[3])?
+    }
     if args.len() == 2 && args[0] == "check-binding" {
         if bound_track(args[1])?.is_some() { return .Complete }
         return .Conflict
     }
     if args.len() == 4 && args[0] == "authorize" { return authorize_operation(args[1], args[2], args[3])? }
+    if (args.len() == 4 || (args.len() == 5 && args[4] == "--historical")) && args[0] == "verify-track" {
+        return verify_track(args[1], args[2], args[3], args.len() == 5)?
+    }
     if (args.len() == 3 && args[0] == "prepare-track") ||
         (args.len() == 4 && (args[0] == "publish-track" || args[0] == "inspect-track")) { return track_operation(args)? }
     if args.len() == 3 && args[0] == "bind-version" { return bind_version(args[1], args[2])? }
@@ -188,7 +197,7 @@ priv fn help() -> str {
 
 Plan a main push in GitHub Actions:
   plan cli|npm CHECKOUT         Write notes.md and step outputs when due
-  plan-track TRACK CHECKOUT     Plan from wax.json at the source commit
+  plan-track TRACK CHECKOUT [POLICY]  Plan from wax.json; optional owner grant for recovery
   plan cli CHECKOUT --retired JSON   Reserve one reviewed legacy draft version
   plan cli CHECKOUT --reserved JSON  Check public history; pair with check-retired
   check-retired JSON             Check the reserved tag and private draft before publish
@@ -205,6 +214,7 @@ Preview a release from a JSON array of {hash, message} on stdin, newest first:
   PRESET: angular, conventionalcommits    POLICY: semver, cli, app
 
 Check a release:
+  verify-track POLICY BINDING PLAN [--historical]   Verify outside Actions
   verify OWNER/REPO TAG COMMIT CHECKSUMS ARCHIVE...
   inspect                       Compare with verified.json in this directory
   inspect-npm                   Check payload/package.tgz and provenance

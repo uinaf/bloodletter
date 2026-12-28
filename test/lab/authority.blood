@@ -1,6 +1,6 @@
 namespace lab
 
-priv fn authority_trial(dir: str, repo: str, check: std.sys.Command) needs { Host } fails { std.sys.IoError, std.Malformed } {
+priv fn authority_trial(dir: str, repo: str, check: std.sys.Command, zip: bool) needs { Host } fails { std.sys.IoError, std.Malformed } {
     let formula = r#"{"repo":"forge/mill","repositoryId":123,"track":"stable","event":"push","workflow":"build.yml","signer":"forge/mill/.github/workflows/build.yml","operation":"formula","package":"","destination":"apps","target":"example/packages","targetId":987,"path":"Formula/mill.rb"}"#
     let npm = r#"{"repo":"grove/fern","repositoryId":123,"track":"stable","event":"push","workflow":"build.yml","signer":"grove/fern/.github/workflows/build.yml","operation":"npm","package":"@grove/fern","destination":"","target":"","targetId":0,"path":""}"#
     let grant = if repo == "forge/mill" { formula } else { npm }
@@ -10,6 +10,18 @@ priv fn authority_trial(dir: str, repo: str, check: std.sys.Command) needs { Hos
     let policy = "$dir/authority.json"
     std.sys.write_text(policy, good)?
     cmd.args = ["authorize", operation.clone(), digest(std.bytes.of_str(good)), check.args[1].clone()]
+    if zip {
+        let before = std.sys.Fs.read_text("$dir/output")?
+        assert std.sys.Process.run_status(cmd)?.stdout == "{\"state\":\"conflict\"}\n"
+        assert std.sys.Fs.read_text("$dir/output")? == before
+        let cask = good.replace("formula", "cask").replace("Formula/", "Casks/")
+        std.sys.write_text(policy, cask)?
+        cmd.args[1] = "cask"
+        cmd.args[2] = digest(std.bytes.of_str(cask))
+        assert std.sys.Process.run_status(cmd)?.stdout == "{\"state\":\"eligible\"}\n"
+        assert std.sys.Fs.read_text("$dir/output")?.contains("path=Casks/mill.rb\n")
+        return
+    }
     let out = std.sys.Process.run_status(cmd)?
     assert out.status == .Code { code: 0 } && out.stdout == "{\"state\":\"eligible\"}\n"
     let success = std.sys.Fs.read_text("$dir/output")?

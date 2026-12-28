@@ -1,0 +1,131 @@
+namespace lab
+
+// Each job gets its predecessor's outputs separately from its input files.
+priv fn successor(state: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let dir = temp.path()
+    let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"conventionalcommits","patch":[],"preOne":false,"latest":true,"title":"{tag}","notes":"commits","manifest":"SUMS","assets":["east.tar.gz","west.tar.gz","north.tar.gz"],"package":"","destination":""}]}"#
+    let h = history("$dir/project")?
+    std.sys.write_text("${h.dir}/wax.json", config)?
+    std.sys.write_text("${h.dir}/remote.json", config)?
+    let _ = git(h.dir, ["add", "wax.json"])?
+    h.tree = git(h.dir, ["write-tree"])?
+    let old = commit(h, "feat: original work", h.base)?
+    let ci = commit(h, "ci: adjust jobs", old)?
+    let head = commit(h, "fix: later correction", ci)?
+    let _ = git(h.dir, ["tag", "v1.3.0", old.clone()])?
+    let _ = git(h.dir, ["update-ref", "refs/remotes/origin/main", head.clone()])?
+    std.sys.write_text("${h.dir}/ref.json", "{\"object\":{\"sha\":\"$old\"}}")?
+    let hash = digest(std.bytes.of_str("original plan"))
+    let binding = digest(std.bytes.of_str("original binding"))
+    let policy = digest(std.bytes.of_str("original policy"))
+    let id = if state == "tag" { 0u64 } else { 91u64 }
+    let assets = if state == "partial" { "[{\"id\":42,\"name\":\"west.tar.gz\",\"state\":\"uploaded\",\"digest\":\"$hash\"}]" } else { "[]" }
+    let record = "{\"repo\":\"coast/atlas\",\"previous\":\"v1.2.3\",\"tag\":\"v1.3.0\",\"sha\":\"$old\",\"run\":\"19\",\"plan\":\"$hash\",\"binding\":\"$binding\",\"policy\":\"$policy\",\"id\":$id,\"assets\":$assets}"
+    let grant = r#"{"version":1,"grants":[{"repo":"coast/atlas","repositoryId":789,"track":"stable","event":"push","workflow":"build.yml","signer":"coast/atlas/.github/workflows/build.yml","operation":"publish","package":"","destination":"","target":"","targetId":0,"path":"","retirement":RECORD}]}"#.replace("RECORD", record)
+    let pin = digest(std.bytes.of_str(grant))
+    std.sys.write_text("${h.dir}/authority.json", grant)?
+    let binary = std.sys.Fs.resolve("../../wax")?
+    let cmd = planner_command(h, ci, binary, false, "coast/atlas")?
+    cmd.args = ["plan-track", "stable", ".", pin.clone()]
+    exact("reserved CI", "{\"state\":\"skip\"}\n", std.sys.Process.run_status(cmd)?.stdout)?
+    cmd = planner_command(h, head, binary, false, "coast/atlas")?
+    cmd.args = ["plan-track", "stable", "."]
+    exact("unapproved", "{\"state\":\"reconcile\"}\n", std.sys.Process.run_status(cmd)?.stdout)?
+    cmd.args.push(policy.clone())
+    exact("wrong pin", "{\"state\":\"conflict\"}\n", std.sys.Process.run_status(cmd)?.stdout)?
+    cmd.args = ["plan-track", "stable", ".", pin.clone()]
+    let _ = git(h.dir, ["tag", "v1.3.2", ci.clone()])?
+    exact("second tag", "{\"state\":\"reconcile\"}\n", std.sys.Process.run_status(cmd)?.stdout)?
+    let _ = git(h.dir, ["tag", "-d", "v1.3.2"])?
+    exact("planned", "{\"state\":\"planned\",\"version\":\"1.3.1\"}\n", std.sys.Process.run_status(cmd)?.stdout)?
+    let s = setup(dir, ".github")?
+    s.workflow = "build.yml"
+    s.plan.repo = "coast/atlas"
+    s.plan.sha = head.clone()
+    s.main_sha = head.clone()
+    s.plan.tag = "v1.3.1"
+    s.release.tag_name = s.plan.tag.clone()
+    s.notes = std.sys.Fs.read_text("${h.dir}/notes.md")?
+    assert s.notes.contains("original work") && s.notes.contains("later correction") && s.notes.contains("v1.2.3...v1.3.1")
+    s.reserved_sha = old.clone()
+    let draft = "{\"id\":91,\"tag_name\":\"v1.3.0\",\"target_commitish\":\"$old\",\"author\":{\"login\":\"github-actions[bot]\"},\"draft\":true,\"immutable\":false,\"prerelease\":false,\"assets\":$assets,\"body\":\"<!-- wax:1:coast/atlas:v1.3.0:$old:19:$hash:$binding:$policy -->\"}"
+    s.existing = 2
+    let original = std.sys.Fs.read_text("${h.dir}/binding.json")?
+    let bound = digest(std.bytes.of_str(original))
+    assert std.sys.Fs.read_text("${h.dir}/output")?.ends_with("binding_digest=$bound\n")
+    std.sys.write_text("$dir/authority.json", grant)?
+    std.sys.write_text("$dir/remote.json", config)?
+    std.sys.write_text("$dir/binding.json", original)?
+    std.sys.write_text("$dir/attestations", "")?
+    std.sys.Fs.make_dir_all("$dir/input")?
+    let sums = ""
+    for name in ["east.tar.gz", "west.tar.gz", "north.tar.gz"] {
+        let data = std.bytes.of_str("payload $name")
+        let sha = digest(data)
+        sums.push("${sha[7..]}  $name\n")
+        s.bytes.insert(name.clone(), move data)
+    }
+    s.bytes.insert("SUMS", std.bytes.of_str(sums))
+    let subjects = "{\"uri\":\"pkg:github/coast/atlas@v1.3.1\",\"digest\":{\"sha1\":\"$head\"}}"
+    for name in s.bytes.keys_view() {
+        let .Some(data) = s.bytes.get_view(name) else { fail std.Malformed { at: 0 } }
+        std.sys.Fs.write("$dir/input/$name", data)?
+        let sha = digest(data.view_of())
+        subjects.push(",{\"name\":\"$name\",\"digest\":{\"sha256\":\"${sha[7..]}\"}}")
+    }
+    std.sys.write_text("$dir/proof.json", "{\"verificationResult\":{\"statement\":{\"subject\":[$subjects]}}}")?
+    let run = Run { mode: "prepare-track", owner: "123", attempt: "1", policy: pin, binding: bound }
+    act(mut s, run, "complete")?
+    let plan = std.sys.Fs.read_text("$dir/verified.json")?
+    run.plan = digest(std.bytes.of_str(plan))
+    assert std.sys.Fs.read_text("$dir/output")? == "plan_digest=${run.plan}\n"
+    run.mode = "publish-track"
+    for file in ["authority.json", "binding.json", "verified.json", "notes.md"] {
+        let bytes = std.sys.Fs.read_text("$dir/$file")?
+        std.sys.write_text("$dir/$file", "$bytes\n")?
+        act(mut s, run, "conflict")?
+        std.sys.write_text("$dir/$file", bytes)?
+    }
+    assert s.traffic.is_empty()
+    s.reserved_draft = if state == "tag" { draft.clone() } else { "" }
+    act(mut s, run, "conflict")?
+    s.reserved_draft = if state == "tag" { "" } else { draft.clone() }
+    s.reserved_sha = head.clone()
+    act(mut s, run, "conflict")?
+    s.reserved_sha = old.clone()
+    if state != "tag" {
+        s.fault = "changed reservation"
+        act(mut s, run, "conflict")?
+        s.fault = ""
+        for bad in [draft.replace(":19:", ":20:"), draft.replace("91,", "92,"), draft.replace("true", "false")] {
+            s.reserved_draft = bad.clone()
+            act(mut s, run, "conflict")?
+        }
+        if state == "partial" {
+            s.reserved_draft = draft.replace("west.tar.gz", "east.tar.gz")
+            act(mut s, run, "conflict")?
+        }
+        s.reserved_draft = draft.clone()
+    }
+    for fault in ["late draft", "late tag"] {
+        s.fault = fault.clone()
+        act(mut s, run, "conflict")?
+    }
+    s.fault = ""
+    assert s.tag_requests == 0 && s.requests.is_empty()
+    act(mut s, run, "complete")?
+    assert s.tag_requests == 1 && s.requests.len() == 6 && s.release.immutable && s.release.assets.len() == 4
+    let start = s.traffic.len()
+    seed(mut s, 1, "writer failed")
+    run.attempt = "2"
+    act(mut s, run, "complete")?
+    inspection(s, start, "failed")
+    std.sys.Fs.rename("$dir/input", "$dir/published")?
+    std.sys.write_text("$dir/inventory.json", "[[${std.json.encode(s.release)}]]")?
+    run.mode = "inspect-track"
+    act(mut s, run, "complete")?
+    assert s.tag_requests == 1 && s.requests.len() == 6
+    std.sys.Stdio.eprintln("Configured $state: planned v1.3.1, 3 archives, one publication, read-only restart and inspection passed")
+}

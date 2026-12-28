@@ -36,8 +36,15 @@ priv fn exact_keys(object: std.json.Cursor, keys: Vec<str>) -> bool fails { std.
 }
 
 priv fn presentation(text: str, required: str) -> bool {
-    if text.len() > 512 || !text.contains(required) { return false }
-    let plain = text.replace("{tag}", "").replace("{version}", "").replace("{sha}", "")
+    if !text.contains(required) { return false }
+    // JSON Schema maxLength counts Unicode code points, including the placeholders.
+    let length = 0u64
+    for _ in text.chars() {
+        length += 1
+        if length > 512 { return false }
+    }
+    // Keep adjacent fragments separate: {ver{tag}sion} is not a placeholder.
+    let plain = text.replace("{tag}", " ").replace("{version}", " ").replace("{sha}", " ")
     for c in plain.chars() {
         if c < 32 || c == 127 || c == 123 || c == 125 { return false }
     }

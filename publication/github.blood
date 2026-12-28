@@ -30,10 +30,14 @@ priv struct NativePublication {
     priv make_latest: str
 }
 
+priv fn track_title(p: Plan, track: Track) -> str {
+    let version = p.tag[track.prefix.len()..]
+    track.title.replace("{tag}", p.tag).replace("{version}", version).replace("{sha}", p.sha)
+}
+
 priv fn publication(p: Plan, notes: str) -> str {
     if p.rules is .Some(r) {
-        let version = p.tag[r.track.prefix.len()..]
-        let title = r.track.title.replace("{tag}", p.tag).replace("{version}", version).replace("{sha}", p.sha)
+        let title = track_title(p, r.track)
         if r.track.latest { return std.json.encode(Publication { name: title, body: notes.clone(), draft: false }) }
         return std.json.encode(NativePublication { name: title, body: notes.clone(), draft: false, make_latest: "false" })
     }
@@ -384,6 +388,40 @@ priv fn deliver(p: Plan, run: str, attempt: str, source: Source) -> Progress nee
     .Reconcile
 }
 
+// Only the writer sees private drafts. Check the entire reviewed snapshot
+// against both inventory and detail before creating the successor tag.
+priv fn reservation_matches(p: Plan, r: Retirement, listed: Option<Release>, source: Source, mut budget: PublicationBudget) -> bool needs { Publisher } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let base = "repos/${p.repo}"
+    let latest = std.json.decode<Predecessor>(read_release(mut budget, source, "$base/releases/latest", ["--fail"])?)?
+    if latest.draft || latest.prerelease || !latest.immutable || !numeric_tag(latest.tag_name) ||
+        stable_version(latest.tag_name[1..]).len() != 3 { return false }
+    if !p.recovering { return blocks_release(latest.tag_name, stable_version(r.tag[1..])) }
+    if latest.tag_name != r.previous || !blocks_release(p.tag, stable_version(r.tag[1..])) || p.sha == r.sha { return false }
+    let refs = std.json.Cursor.new(read_release(mut budget, source, "$base/git/matching-refs/tags/v", ["--fail"])?)
+    let previous = stable_version(r.previous[1..])
+    let predecessor = false
+    let reserved = false
+    while refs.next_elem()? is .Some(item) {
+        let name = item.field("ref")?.as_str()?
+        if !name.starts_with("refs/tags/v") { return false }
+        if name == "refs/tags/${r.previous}" { predecessor = true }
+        if name == "refs/tags/${r.tag}" { reserved = true }
+        else if blocks_release(name[10..], previous) { return false }
+    }
+    if !predecessor || !reserved { return false }
+    let tag = std.json.decode<TagRef>(read_release(mut budget, source, "$base/git/ref/tags/${r.tag}", ["--fail"])?)?
+    if tag.object.sha != r.sha { return false }
+    if r.id == 0 { return listed.is_none() }
+    let .Some(draft) = listed else { return false }
+    let .Some(binding) = r.binding else { return false }
+    let .Some(policy) = r.policy else { return false }
+    let .Some(assets) = r.assets else { return false }
+    if draft.id != r.id || draft.tag_name != r.tag || draft.target_commitish != r.sha ||
+        !draft.draft || draft.immutable || draft.prerelease || draft.author.login != "github-actions[bot]" ||
+        draft.assets != assets || draft.body != "<!-- wax:1:${p.repo}:${r.tag}:${r.sha}:${r.run}:${r.plan}:$binding:$policy -->" { return false }
+    std.json.decode<Release>(read_release(mut budget, source, "$base/releases/${r.id}", ["--fail"])?)? == draft
+}
+
 priv fn step(p: Plan, run: str, mode: Mode, source: Source, mut budget: PublicationBudget, retries_left: u64 = 0) -> Progress needs { Publisher, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     if !valid(p) || !leaf(run) { return .Conflict }
     let owner = "$run:${digest("verified.json")?}"
@@ -391,28 +429,55 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source, mut budget: Publicat
     let tag = "$base/git/ref/tags/${p.tag}"
     let seen = Set.new<u64>()
     let found: Option<Release> = .None
+    let retired: Option<Release> = .None
+    let reservation: Option<Retirement> = .None
+    if mode == .Fresh {
+        if p.rules is .Some(rules) { reservation = rules.grant.retirement.clone() }
+    }
     let pages = if p.rules.is_some() || p.repo == "altaywtf/dotfiles" { 50u64 } else { 10u64 }
     for page in 1u64..pages + 1 {
         let suffix = if page == 1 { "" } else { "&page=$page" }
-        let releases = std.json.decode<Vec<Release>>(read_release(mut budget, source, "$base/releases?per_page=100$suffix", ["--fail"])?)?
-        if releases.len() > 100 { return .Reconcile }
-        for release in releases {
-            if !seen.insert(release.id) {
+        // Unrelated historical releases may have a null body or asset digest.
+        // Require a strict release record only for tags under consideration.
+        let raw = read_release(mut budget, source, "$base/releases?per_page=100$suffix", ["--fail"])?
+        let releases = std.json.Cursor.new(raw)
+        if releases.raw()?.len() != raw.trim().len() { return .Conflict }
+        let count = 0u64
+        while releases.next_elem()? is .Some(item) {
+            count += 1
+            if count > 100 { return .Reconcile }
+            if !unambiguous(item, ["id", "tag_name"])? { return .Conflict }
+            let id = item.field("id")?.as_u64()?
+            let name = item.field("tag_name")?.as_str()?
+            if id == 0 || name.is_empty() { return .Conflict }
+            if !seen.insert(id) {
                 if source is .Simulator { return .Reconcile }
                 std.sys.Stdio.eprintln("phase=inventory reason=duplicate-id page=$page attempt=${budget.attempt}")
                 return .Overlap
             }
-            if release.tag_name == p.tag {
+            if name == p.tag {
                 if found is .Some(_) { return .Conflict }
-                found = .Some(release.clone())
+                found = .Some(std.json.decode<Release>(std.text.from_utf8_slice(item.raw()?)?)?)
+            }
+            if reservation is .Some(r) {
+                if p.recovering && name != r.tag && name != p.tag && blocks_release(name, stable_version(r.previous[1..])) {
+                    return .Conflict
+                }
+                if p.recovering && (name == r.tag || id == r.id) {
+                    if retired.is_some() { return .Conflict }
+                    retired = .Some(std.json.decode<Release>(std.text.from_utf8_slice(item.raw()?)?)?)
+                }
             }
         }
-        if releases.len() < 100 { break }
+        if count < 100 { break }
         if page == pages { return .Reconcile }
     }
     let .Some(listed) = found else {
         if mode == .Reconcile || seen.len() >= pages * 100 - 1 { return .Reconcile }
         if mode != .Start && mode != .Fresh { return .Wait }
+        if reservation is .Some(r) {
+            if !reservation_matches(p, r, retired, source, mut budget)? { return .Conflict }
+        }
         if source is .GitHub && remaining_reads(seen.len(), p.assets.len(), retries_left) > budget.remaining {
             std.sys.Stdio.eprintln("phase=inventory reason=insufficient-read-budget attempt=${budget.attempt}")
             return .Conflict
