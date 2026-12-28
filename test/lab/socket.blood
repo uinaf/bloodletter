@@ -52,6 +52,7 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
         return read_failure(fd, 404)?
     }
     if s.read_error { return read_failure(fd, 503)? }
+    if path == "$base/releases/latest" && s.fault == "latest 404" { return read_failure(fd, 404)? }
     if !s.npm_hash.is_empty() { return npm_get(s, fd, path)? }
     if !s.reserved_sha.is_empty() {
         if path == "$base/git/matching-refs/tags/v" {
@@ -135,6 +136,9 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
             return reply(fd, 200, std.json.encode(lag))?
         }
         if s.stale_detail { return reply(fd, 200, s.stale)? }
+        if s.workflow == "bootstrap.yml" && s.release.immutable {
+            return reply(fd, 200, current.replace("\"body\":", "\"name\":\"Native bootstrap 1.2.3\",\"body\":"))?
+        }
         if s.workflow == "build.yml" && s.release.immutable {
             return reply(fd, 200, current.replace("\"body\":", "\"name\":\"${s.plan.tag}\",\"body\":"))?
         }

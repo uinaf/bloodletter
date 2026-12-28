@@ -15,11 +15,24 @@ priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, 
                 std.sys.Stdio.write_out(std.sys.Fs.read("inventory.json")?)?
                 return 0
             }
-            if args == ["release", "verify", "v1.3.1", "-R", "github.com/$repo", "--format", "json"] {
+            let tag = if (std.sys.Env.var("GITHUB_WORKFLOW_REF") ?? "").contains("/bootstrap.yml@") { "native/v1.2.3" } else { "v1.3.1" }
+            if args.contains("graphql") {
+                let query = r#"query($owner:String!,$name:String!,$tag:String!){repository(owner:$owner,name:$name){release(tagName:$tag){databaseId tagName isLatest}}}"#
+                assert args == ["api", "--hostname", "github.com", "graphql", "-f", "query=$query",
+                    "-f", "owner=coast", "-f", "name=atlas", "-f", "tag=native/v1.2.3"]
+                let response = std.sys.Fs.read_text("secondary.json")?
+                if response == "404" || response == "503" {
+                    std.sys.Stdio.eprintln("HTTP $response")
+                    return 1
+                }
+                std.sys.Stdio.write_out(response)?
+                return 0
+            }
+            if args == ["release", "verify", tag.clone(), "-R", "github.com/$repo", "--format", "json"] {
                 std.sys.Stdio.write_out(std.sys.Fs.read("proof.json")?)?
                 return 0
             }
-            if args == ["release", "download", "v1.3.1", "-R", "github.com/$repo", "--dir", "received"] {
+            if args == ["release", "download", tag.clone(), "-R", "github.com/$repo", "--dir", "received"] {
                 std.sys.Fs.make_dir_all("received")?
                 for file in std.sys.Fs.list("published")? {
                     std.sys.Fs.write("received/${file.name}", std.sys.Fs.read("published/${file.name}")?)?
@@ -42,7 +55,7 @@ priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, 
             else { assert (args[2].starts_with("input/") || args[2].starts_with("received/")) && args[2].ends_with(".tar.gz") }
             assert repo == "uinaf/recall" || repo == "altaywtf/dotfiles" || repo == "coast/atlas"
             let signer = if repo == "uinaf/recall" { "release.yml" } else if repo == "coast/atlas" {
-                if std.sys.Fs.exists("proof.json")? { "build.yml" } else { "bootstrap.yml" }
+                if (std.sys.Env.var("GITHUB_WORKFLOW_REF") ?? "").contains("/build.yml@") { "build.yml" } else { "bootstrap.yml" }
             } else { "native.yml" }
             assert args == ["attestation", "verify", args[2].clone(), "-R", repo.clone(),
                 "--source-digest", sha, "--source-ref", "refs/heads/main", "--signer-workflow",

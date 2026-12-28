@@ -50,6 +50,39 @@ priv fn configured_dispatch(fault: str) needs { Host } fails { std.sys.IoError, 
     run.attempt = "2"
     act(mut s, run, "complete")?
     inspection(s, start, "failed")
+    if fault == "upload lag" { secondary_readback(mut s, run)? }
+}
+
+priv fn secondary_readback(mut s: Lab, run: Run) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let dir = s.dir.clone()
+    std.sys.Fs.rename("$dir/input", "$dir/published")?
+    std.sys.write_text("$dir/inventory.json", "[[${std.json.encode(s.release)}]]")?
+    let subjects = "{\"uri\":\"pkg:github/coast/atlas@native%2Fv1.2.3\",\"digest\":{\"sha1\":\"${s.plan.sha}\"}}"
+    for asset in s.release.assets {
+        subjects.push(",{\"name\":\"${asset.name}\",\"digest\":{\"sha256\":\"${asset.digest[7..]}\"}}")
+    }
+    std.sys.write_text("$dir/proof.json", "{\"verificationResult\":{\"statement\":{\"subject\":[$subjects]}}}")?
+    let response = "{\"data\":{\"repository\":{\"release\":{\"databaseId\":${s.release.id},\"tagName\":\"native/v1.2.3\",\"isLatest\":false}}}}"
+    let start = s.traffic.len()
+    let check_run = run.clone()
+    for mode in ["inspect-track", "verify-track"] {
+        check_run.mode = mode.clone()
+        s.fault = "latest 404"
+        std.sys.write_text("$dir/secondary.json", response)?
+        act(mut s, check_run, "complete")?
+        std.sys.write_text("$dir/secondary.json", response.replace("false", "true"))?
+        act(mut s, check_run, "conflict")?
+        std.sys.write_text("$dir/secondary.json", response.replace("\"data\":", "\"errors\":[{\"message\":\"partial read\"}],\"data\":"))?
+        act(mut s, check_run, "conflict")?
+        for code in ["404", "503"] {
+            s.fault = "latest $code"
+            std.sys.write_text("$dir/secondary.json", code)?
+            act(mut s, check_run, "unresolved")?
+        }
+    }
+    for request in s.traffic.slice(start, s.traffic.len()) {
+        assert request.starts_with("GET ") && !request.ends_with("/releases/latest")
+    }
 }
 
 priv fn configured_attempt(fault: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {

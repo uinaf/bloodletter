@@ -126,6 +126,11 @@ priv fn successor(state: str) needs { Host } fails { std.sys.IoError, std.Malfor
     std.sys.write_text("$dir/inventory.json", "[[${std.json.encode(s.release)}]]")?
     run.mode = "inspect-track"
     act(mut s, run, "complete")?
+    if state == "tag" {
+        s.fault = "latest 404"
+        act(mut s, run, "unresolved")?
+        assert s.traffic[s.traffic.len() - 1] == "GET /repos/coast/atlas/releases/latest"
+    }
     assert s.tag_requests == 1 && s.requests.len() == 6
     std.sys.Stdio.eprintln("Configured $state: planned v1.3.1, 3 archives, one publication, read-only restart and inspection passed")
 }

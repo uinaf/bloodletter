@@ -3,6 +3,13 @@ namespace wax
 priv layer TrackFixture(move config: str, move fault: str): std.sys.Process needs { std.sys.Process } {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
         let args = cmd.args
+        if args.contains("graphql") {
+            assert args.contains("owner=org") && args.contains("name=tool") && args.contains("tag=v1.0.0")
+            let latest = if fault == "ok" { "true" } else { "false" }
+            let tag = if fault == "tag" { "v2.0.0" } else { "v1.0.0" }
+            let text = "{\"data\":{\"repository\":{\"release\":{\"databaseId\":42,\"tagName\":\"$tag\",\"isLatest\":$latest}}}}"
+            return std.sys.Output { status: .Code { code: 0 }, stdout: text, stderr: "" }
+        }
         if cmd.program == "gh" && args[0] == "api" { assert args.contains("GET") }
         let text = if args.contains("repos/org/tool/contents/wax.json?ref=${example().sha}") {
             if fault == "config" { "$config\n" } else { config.clone() }
@@ -94,8 +101,8 @@ test "secondary tracks cannot use a retirement grant even for historical verific
     assert !recovery_matches(bound, grant, hash)
 }
 
-test "secondary tracks must differ from latest by both release ID and tag" {
-    for fault in ["ok", "newer"] {
+test "secondary tracks require a non-latest flag for the exact release ID and tag" {
+    for fault in ["ok", "newer", "tag"] {
         provide { std.sys.Process.Test, TrackFixture("", fault.clone()) } {
             let release = draft(example())
             assert latest_matches("org/tool", release, false)? == (fault == "newer")
