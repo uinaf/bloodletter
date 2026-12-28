@@ -1,49 +1,46 @@
 namespace wax
 
-priv fn plan_release(kind: str, dir: str, track_name: str = "", pin: str = "") -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn plan_release(dir: str, track_name: str, pin: str = "") -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     let c = Candidate {
         repo: std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
         sha: std.sys.Env.var("GITHUB_SHA") ?? ""
         attempt: std.sys.Env.var("GITHUB_RUN_ATTEMPT") ?? ""
-        cli: kind == "cli"
     }
-    let names = c.repo.split("/")
-    if (!c.cli && kind != "npm") || (std.sys.Env.var("GITHUB_REF") ?? "") != "refs/heads/main" ||
+    if (std.sys.Env.var("GITHUB_REF") ?? "") != "refs/heads/main" ||
         (std.sys.Env.var("GITHUB_EVENT_NAME") ?? "") != "push" || !valid_run(c.attempt) ||
         c.sha.len() != 40 || !in_alphabet(c.sha, "0123456789abcdef") ||
-        !(repository_name(c.repo) && !names[0].contains(".") && (names[1] != ".github" || !track_name.is_empty() || (c.cli && c.repo == "uinaf/.github"))) {
+        !repository_name(c.repo) || c.repo.split("/")[0].contains(".") {
         return .Usage
     }
-    let config = ""
+    let config = source_config(c.repo, c.sha)?
+    let .Some(t) = selected(config, track_name) else { return .Conflict }
+    if !t.latest || t.prefix != "v" || git(dir, ["show", "${c.sha}:wax.json"])? != config { return .Conflict }
     let retirement: Option<Retirement> = .None
-    let track: Option<Track> = .None
-    if !track_name.is_empty() {
-        config = source_config(c.repo, c.sha)?
-        track = selected(config, track_name)
-        let .Some(t) = track else { return .Conflict }
-        if !t.latest || t.prefix != "v" || git(dir, ["show", "${c.sha}:wax.json"])? != config { return .Conflict }
-        if !pin.is_empty() {
-            let .Some(policy) = owner_policy(std.sys.Fs.read_text("authority.json")?, pin)? else { return .Conflict }
-            let operation = if t.assets.is_empty() { "empty" } else { "publish" }
-            let id = std.sys.Env.var("GITHUB_REPOSITORY_ID") ?? ""
-            let .Some(grant) = permission(policy, t, workflow_context(), id, operation) else { return .Conflict }
-            if !identity(grant.repo, grant.repositoryId)? { return .Conflict }
-            retirement = grant.retirement.clone()
-        }
+    let initial = ""
+    if !pin.is_empty() {
+        let .Some(policy) = owner_policy(std.sys.Fs.read_text("authority.json")?, pin)? else { return .Conflict }
+        let operation = if t.assets.is_empty() { "empty" } else { "publish" }
+        let id = std.sys.Env.var("GITHUB_REPOSITORY_ID") ?? ""
+        let .Some(grant) = permission(policy, t, workflow_context(), id, operation) else { return .Conflict }
+        if !identity(grant.repo, grant.repositoryId)? { return .Conflict }
+        retirement = grant.retirement.clone()
+        if grant.firstRelease ?? false { initial = t.initialVersion ?? "" }
     }
-    match release_history(c, dir, retirement)? {
+    match release_history(c, dir, retirement, !initial.is_empty())? {
         .Skip => .Skip,
         .Blocked { reason } => { std.sys.Stdio.eprintln(reason); .Reconcile },
         .Ready { tag, commits } => {
-            let preset: Preset = if track is .Some(t) {
-                if t.preset == "angular" { .Angular } else { .Conventional }
-            } else { release_preset(c) }
-            let policy: Policy = if track is .Some(t) {
-                .Configured { patch: t.patch.clone(), pre_one: t.preOne, literal: t.literalPatch ?? false }
-            } else { release_policy(c) }
-            let decision = next_version(tag[1..], commits, preset, policy)
+            let preset = release_preset(t)
+            let policy = release_policy(t)
+            let decision = if tag.is_empty() {
+                next_version(initial, commits, preset, policy, true)
+            } else { next_version(tag[1..], commits, preset, policy) }
             if retirement is .Some(r) {
                 if r.previous == tag {
+                    if tag.is_empty() {
+                        let .Some(original) = selected(source_config(c.repo, r.sha)?, track_name) else { return .Conflict }
+                        if (original.initialVersion ?? "") != initial { return .Conflict }
+                    }
                     let .Some(recent) = history_range(dir, r.sha, c.sha)? else { return .Conflict }
                     if decision == .Invalid || decision == .Conflict { return .Conflict }
                     decision = next_version(r.tag[1..], recent, preset, policy)
@@ -55,35 +52,32 @@ priv fn plan_release(kind: str, dir: str, track_name: str = "", pin: str = "") -
                 .Conflict => .Conflict,
                 .Planned { major, minor, patch } => {
                     let .Some(output) = std.sys.Env.var("GITHUB_OUTPUT") else { return .Usage }
-                    let _ = command("gh", ["release", "verify", tag.clone(), "-R", c.repo.clone()], 30)?
+                    if !tag.is_empty() {
+                        let _ = command("gh", ["release", "verify", tag.clone(), "-R", c.repo.clone()], 30)?
+                    }
                     let date = command("date", ["-u", "+%Y-%m-%d"])?
                     if !notes_source(c.repo, date) { return .Conflict }
                     let version = "$major.$minor.$patch"
                     let ctx = NotesContext { tag: tag.clone(), version: version.clone(), repo: c.repo.clone(), date }
-                    let notes = if track is .Some(t) {
-                        if t.notes == "commits" { configured_notes(commits, preset, ctx, t.prefix, t.noteTypes ?? t.patch) }
+                    let notes = if t.notes == "commits" { configured_notes(commits, preset, ctx, t.prefix, t.noteTypes ?? t.patch) }
                         else { expand_template(t, version, c.sha) }
-                    } else { release_notes(commits, preset, ctx) }
-                    let bound = ""
-                    if track is .Some(t) {
-                        let binding = Binding { repo: c.repo.clone(), sha: c.sha.clone(), tag: "${t.prefix}$version",
-                            track: t.name.clone(), configuration: text_digest(config), notes: text_digest(notes) }
-                        if retirement is .Some(r) {
-                            if r.previous == tag {
-                                binding.recovery = .Some(Recovery { policy: pin.clone(), tag: r.tag.clone(), previous: tag.clone() })
-                            }
+                    let binding = Binding { repo: c.repo.clone(), sha: c.sha.clone(), tag: "${t.prefix}$version",
+                        track: t.name.clone(), configuration: text_digest(config), notes: text_digest(notes) }
+                    if tag.is_empty() && retirement.is_none() { binding.firstPolicy = .Some(pin.clone()) }
+                    if retirement is .Some(r) {
+                        if r.previous == tag {
+                            binding.recovery = .Some(Recovery { policy: pin.clone(), tag: r.tag.clone(), previous: tag.clone() })
                         }
-                        if !binding_valid(binding, config, notes) { return .Conflict }
-                        let raw = encode_binding(binding)
-                        std.sys.write_text("binding.json", raw)?
-                        bound = "binding_digest=${text_digest(raw)}\n"
                     }
+                    if !binding_valid(binding, config, notes) { return .Conflict }
+                    let raw = encode_binding(binding)
+                    std.sys.write_text("binding.json", raw)?
                     std.sys.write_text("notes.md", notes)?
                     let hash = digest("notes.md")?
                     if !sha256_digest(hash) { return .Conflict }
                     let fd = std.sys.Fs.open(output, .Append)?
                     defer std.sys.Fs.close(move fd)?
-                    std.sys.Fs.write_all(fd, "previous=$tag\nversion=$version\nnotes_digest=$hash\n$bound")?
+                    std.sys.Fs.write_all(fd, "previous=$tag\nversion=$version\nnotes_digest=$hash\nbinding_digest=${text_digest(raw)}\n")?
                     .Planned { major: major, minor: minor, patch: patch }
                 },
             }

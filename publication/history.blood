@@ -82,6 +82,7 @@ priv fn history(p: Plan, run: str, attempt: str, source: Source) -> bool needs {
 
 priv fn can_start(p: Plan, run: str, attempt: str, source: Source) -> bool needs { std.sys.Process } {
     if attempt == "1" { return true }
+    if p.first { return false }
     history(p, run, attempt, source) catch {
         std.sys.IoError { .. } => false,
         std.sys.Nonzero { .. } => false,

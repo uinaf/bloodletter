@@ -4,24 +4,61 @@ namespace packaging
 priv struct Release { priv draft: bool, priv immutable: bool }
 
 @derive(std.Json)
-priv struct Recovery { priv tag: str, priv previous: str }
+priv struct Recovery { priv tag: str, priv previous: str, priv policy: Option<str> = .None }
 
 @derive(std.Json)
 priv struct Binding { priv repo: str, priv sha: str, priv tag: str, priv recovery: Option<Recovery> }
+
+// The trusted planning digest covers the owner's policy pin. Only the
+// credentialed writer can check the grant and any private draft.
+priv fn first_retirement(r: Recovery) -> bool {
+    let .Some(pin) = r.policy else { return false }
+    if !pin.starts_with("sha256:") || pin.len() != 71 { return false }
+    for c in pin[7..].chars() {
+        if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+priv fn newer_version(version: str, reserved: str) -> bool {
+    let next = version.split(".")
+    let old = reserved.split(".")
+    for i in 0..3 {
+        let a: Option<u64> = try std.num.parse_u64(next[i])
+        let b: Option<u64> = try std.num.parse_u64(old[i])
+        let .Some(x) = a else { return false }
+        let .Some(y) = b else { return false }
+        if x != y { return x > y }
+    }
+    false
+}
 
 priv fn checked_binding(text: str, pin: str, repo: str, sha: str, version: str) -> Option<Recovery> fails { Rejected, std.json.Bad } {
     if "sha256:${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text)))}" != pin { fail Rejected { reason: "Changed planning artifact" } }
     let b = std.json.decode<Binding>(text)?
     if b.repo != repo || b.sha != sha || b.tag != "v$version" { fail Rejected { reason: "Wrong planning artifact" } }
     if b.recovery is .Some(r) {
-        for tag in [r.tag.clone(), r.previous.clone()] {
-            if !tag.starts_with("v") || !valid_version(tag[1..]) { fail Rejected { reason: "Invalid recovery tag" } }
+        if !r.tag.starts_with("v") || !valid_version(r.tag[1..]) { fail Rejected { reason: "Invalid recovery tag" } }
+        if r.previous.is_empty() {
+            if !first_retirement(r) || !valid_version(version) || !newer_version(version, r.tag[1..]) {
+                fail Rejected { reason: "Invalid first release recovery" }
+            }
+        } else if !r.previous.starts_with("v") || !valid_version(r.previous[1..]) {
+            fail Rejected { reason: "Invalid recovery tag" }
         }
     }
     b.recovery
 }
 
 priv fn ready(repo: str, recovery: Option<Recovery> = .None) needs { std.sys.Process } fails { Rejected, std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    if recovery is .Some(r) {
+        if r.previous.is_empty() {
+            if !first_retirement(r) || command("git", ["tag", "--list"])? != r.tag {
+                fail Rejected { reason: "Tag history differs from the reviewed first release" }
+            }
+            return
+        }
+    }
     let tags = command("git", ["tag", "--sort=-version:refname", "--list", "v*"])?
     if tags.is_empty() && recovery.is_none() { return }
     let ordered = tags.lines()

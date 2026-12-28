@@ -65,15 +65,17 @@ priv fn scans() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overf
     defer std.r#test.TempDir.close(move large)?
     let native = profile(large.path(), true)?
     native.existing = 4998
-    act(mut native, writer("1"), "conflict")?
+    let dispatch = writer(native)?
+    act(mut native, dispatch, "conflict")?
     assert native.tag_requests == 0 && native.changes.is_empty() && native.traffic.len() == 50
     for n in [875u64, 999u64, 4998u64, 4999u64, 5000u64] {
         let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
         defer std.r#test.TempDir.close(move temp)?
         let s = profile(temp.path(), false)?
+        let first = writer(s)?
         s.existing = n
         let allowed = n < 4999
-        act(mut s, writer("1"), if allowed { "complete" } else { "reconcile" })?
+        act(mut s, first, if allowed { "complete" } else { "reconcile" })?
         inventory_counts(s, allowed)?
         assert s.tag_requests == (if allowed { 1 } else { 0 })
         verify_changes(s, if allowed { 2 } else { 0 })
@@ -86,9 +88,10 @@ priv fn publisher_sample() -> u8 needs { Meter } fails { std.sys.IoError, std.Ma
     let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
     defer std.r#test.TempDir.close(move temp)?
     let s = profile(temp.path(), false)?
+    let first = writer(s)?
     s.existing = 875
     let start = std.sys.Clock.now()
-    act(mut s, writer("1"), "complete")?
+    act(mut s, first, "complete")?
     let elapsed = std.sys.Clock.now() - start
     inventory_counts(s, true)?
     verify_changes(s, 2)

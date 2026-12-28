@@ -12,7 +12,6 @@ priv struct Candidate {
     priv repo: str
     priv sha: str
     priv attempt: str
-    priv cli: bool
 }
 
 priv enum HistoryDecision {
@@ -21,17 +20,12 @@ priv enum HistoryDecision {
     Ready { tag: str, commits: Vec<Commit> }
 }
 
-priv fn release_policy(c: Candidate) -> Policy {
-    if !c.cli { return .Semver }
-    if c.repo == "altaywtf/dotfiles" { return .Configured { patch: ["chore", "build", "refactor", "revert"], pre_one: false, literal: true } }
-    if c.repo == "uinaf/slopwake" { .App } else { .Cli }
+priv fn release_policy(t: Track) -> Policy {
+    .Configured { patch: t.patch.clone(), pre_one: t.preOne, literal: t.literalPatch ?? false }
 }
 
-priv fn release_preset(c: Candidate) -> Preset {
-    if !c.cli && (c.repo == "uinaf/design" || c.repo == "uinaf/workspace-kit" || c.repo == "uinaf/agent-plugin-stuff") {
-        return .Angular
-    }
-    .Conventional
+priv fn release_preset(t: Track) -> Preset {
+    if t.preset == "angular" { .Angular } else { .Conventional }
 }
 
 priv fn numeric_tag(tag: str) -> bool {
@@ -93,8 +87,8 @@ priv fn valid_retirement(repo: str, r: Retirement) -> bool {
     r.repo == repo && repository_name(repo) && r.sha.len() == 40 && in_alphabet(r.sha, "0123456789abcdef") &&
         valid_run(r.run) && sha256_digest(r.plan) && sha256_digest(r.binding) && sha256_digest(r.policy) &&
         numeric_tag(r.tag) && stable_version(r.tag[1..]).len() == 3 &&
-        numeric_tag(r.previous) && stable_version(r.previous[1..]).len() == 3 &&
-        blocks_release(r.tag, stable_version(r.previous[1..]))
+        (r.previous.is_empty() || (numeric_tag(r.previous) && stable_version(r.previous[1..]).len() == 3 &&
+        blocks_release(r.tag, stable_version(r.previous[1..]))))
 }
 
 priv fn configured_retirement(r: Retirement, operation: str) -> bool {
@@ -110,15 +104,65 @@ priv fn configured_retirement(r: Retirement, operation: str) -> bool {
 
 priv fn retired_tag(c: Candidate, dir: str, r: Retirement) -> bool needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     if r.sha == c.sha { return false }
-    let base = git(dir, ["rev-parse", "refs/tags/${r.previous}^{commit}"])?.trim()
-    if base == r.sha || git(dir, ["merge-base", base.clone(), r.sha.clone()])?.trim() != base { return false }
+    if !r.previous.is_empty() {
+        let base = git(dir, ["rev-parse", "refs/tags/${r.previous}^{commit}"])?.trim()
+        if base == r.sha || git(dir, ["merge-base", base.clone(), r.sha.clone()])?.trim() != base { return false }
+    }
     let remote = std.json.decode<TagRef>(get("repos/${c.repo}/git/ref/tags/${r.tag}")?)?
     if remote.object.sha != r.sha || git(dir, ["rev-parse", "refs/tags/${r.tag}"])?.trim() != r.sha ||
         git(dir, ["merge-base", r.sha.clone(), c.sha.clone()])?.trim() != r.sha { return false }
     true
 }
 
-priv fn release_history(c: Candidate, dir: str, retirement: Option<Retirement> = .None) -> HistoryDecision needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+priv fn empty_inventory(raw: str) -> bool fails { std.json.Bad } {
+    let items = std.json.Cursor.new(raw)
+    items.raw()?.len() == raw.trim().len() && items.next_elem()?.is_none()
+}
+
+priv fn signed_source(raw: str, sha: str) -> bool fails { std.json.Bad } {
+    let root = std.json.Cursor.new(raw)
+    let commit = root.field("commit")?
+    let proof = commit.field("verification")?
+    root.raw()?.len() == raw.trim().len() && unambiguous(root, ["sha", "commit"])? &&
+        unambiguous(commit, ["verification"])? && unambiguous(proof, ["verified", "reason"])? &&
+        root.field("sha")?.as_str()? == sha && proof.field("verified")?.as_bool()? && proof.field("reason")?.as_str()? == "valid"
+}
+
+priv fn release_history(c: Candidate, dir: str, retirement: Option<Retirement> = .None, initial: bool = false) -> HistoryDecision needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let repo = "repos/${c.repo}"
+    let raw = if initial { get("$repo/releases?per_page=2")? } else { "" }
+    if initial && std.json.Cursor.new(raw).raw()?.len() != raw.trim().len() { return .Blocked { reason: "Invalid release inventory." } }
+    let first = initial && empty_inventory(raw)?
+    if retirement is .Some(r) {
+        if r.previous.is_empty() {
+            if !initial || !valid_retirement(c.repo, r) { return .Blocked { reason: "Invalid first reservation." } }
+            // A planner with read-only access may not see the reviewed draft.
+            if !first && r.id != 0 {
+                let rows = std.json.Cursor.new(raw)
+                let .Some(row) = rows.next_elem()? else { return .Blocked { reason: "Missing release." } }
+                if row.field("id")?.as_u64()? == r.id && rows.next_elem()?.is_none() {
+                    if !initial_releases(raw, retirement, .None)? { return .Blocked { reason: "First draft changed." } }
+                    first = true
+                }
+            }
+        }
+    }
+    if first {
+        let expected = if retirement is .Some(r) { r.tag.clone() } else { "" }
+        if c.attempt != "1" || git(dir, ["tag", "--list"])?.trim() != expected ||
+            git(dir, ["rev-parse", "--is-shallow-repository"])?.trim() != "false" ||
+            git(dir, ["rev-parse", "refs/remotes/origin/main"])?.trim() != c.sha ||
+            !initial_tags(get("$repo/tags?per_page=3")?, retirement, "", "")? || !signed_source(get("$repo/commits/${c.sha}")?, c.sha)? {
+            return .Blocked { reason: "First release requires reviewed tags and signed main head on attempt one." }
+        }
+        if retirement is .Some(r) {
+            if !retired_tag(c, dir, r)? || !signed_source(get("$repo/commits/${r.sha}")?, r.sha)? {
+                return .Blocked { reason: "First reservation must match a signed ancestor." }
+            }
+        }
+        let .Some(commits) = history_range(dir, "", c.sha)? else { return .Blocked { reason: "Incomplete Git history." } }
+        return .Ready { tag: "", commits }
+    }
     let latest = std.json.decode<Predecessor>(get("repos/${c.repo}/releases/latest")?)?
     let tag = latest.tag_name.clone()
     if !latest.immutable || latest.draft || latest.prerelease || !numeric_tag(tag) {
@@ -178,7 +222,8 @@ priv fn release_history(c: Candidate, dir: str, retirement: Option<Retirement> =
 }
 
 priv fn history_range(dir: str, base: str, head: str) -> Option<Vec<Commit>> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let log = git(dir, ["log", "-z", "--format=%H%x00%B", "$base..$head"])?
+    let range = if base.is_empty() { head.clone() } else { "$base..$head" }
+    let log = git(dir, ["log", "-z", "--format=%H%x00%B", range])?
     let fields = log.split("\0")
     if fields.len() < 3 || fields[0] != head || fields.len() % 2 != 1 || !fields[fields.len() - 1].is_empty() {
         return .None

@@ -1,9 +1,14 @@
 namespace wax
 
 priv fn recovery_matches(bound: BoundTrack, grant: Grant, policy: str) -> bool {
+    if bound.binding.firstPolicy is .Some(pin) {
+        return pin == policy && (grant.firstRelease ?? false) && bound.track.latest && grant.retirement.is_none()
+    }
     if grant.retirement.is_some() && !bound.track.latest { return false }
     if bound.binding.recovery is .Some(recovery) {
         let .Some(r) = grant.retirement else { return false }
+        if r.previous.is_empty() && (!(grant.firstRelease ?? false) || r.tag != "v${bound.track.initialVersion ?? ""}" ||
+            r.sha == bound.binding.sha || !blocks_release(bound.binding.tag, stable_version(r.tag[1..]))) { return false }
         return recovery.policy == policy && recovery.tag == r.tag && recovery.previous == r.previous
     }
     true
@@ -23,6 +28,8 @@ priv fn track_operation(args: Vec<str>) -> Outcome needs { Publisher, std.sys.En
     let .Some(files) = resolved_assets(bound.track, version) else { return .Conflict }
     p.rules = .Some(Rules { track: bound.track.clone(), grant, policy: args[1].clone(), binding: args[2].clone() })
     p.recovering = bound.binding.recovery.is_some()
+    p.first = bound.binding.firstPolicy.is_some()
+    if bound.binding.recovery is .Some(r) { p.first = r.previous.is_empty() }
     if args[0] == "prepare-track" {
         let .Some(output) = std.sys.Env.var("GITHUB_OUTPUT") else { return .Usage }
         let result = if files.is_empty() { prepare_workflow(p)? } else {
@@ -47,6 +54,6 @@ priv fn track_operation(args: Vec<str>) -> Outcome needs { Publisher, std.sys.En
     if args[0] != "publish-track" || (std.sys.Env.var("GH_TOKEN") ?? "").is_empty() { return .Usage }
     let run = std.sys.Env.var("GITHUB_RUN_ID") ?? ""
     let attempt = std.sys.Env.var("GITHUB_RUN_ATTEMPT") ?? ""
-    std.sys.write_text("publication.json", publication(p, bound.notes))?
+    std.sys.write_text("publication.json", publication(p, bound.track, bound.notes))?
     publication_result(deliver(p, run, attempt, .GitHub)?)
 }

@@ -16,10 +16,11 @@ priv struct Binding {
     priv configuration: str
     priv notes: str
     priv recovery: Option<Recovery> = .None
+    priv firstPolicy: Option<str> = .None
 }
 
 priv fn encode_binding(b: Binding) -> str {
-    let raw = std.json.encode(b)
+    let raw = std.json.encode(b).replace(",\"firstPolicy\":null", "")
     // Earlier v1 readers require exactly six fields. Keep those bytes for
     // ordinary releases; an actual recovery must fail on those readers.
     if b.recovery.is_none() { return raw.replace(",\"recovery\":null", "") }
@@ -51,6 +52,9 @@ priv fn binding_valid(binding: Binding, config: str, notes: str) -> bool {
     let .Some(track) = selected(config, binding.track) else { return false }
     if !binding.tag.starts_with(track.prefix) { return false }
     let version = binding.tag[track.prefix.len()..]
+    if binding.firstPolicy is .Some(pin) {
+        if !sha256_digest(pin) || binding.recovery.is_some() || (track.initialVersion ?? "") != version { return false }
+    }
     if stable_version(version).len() != 3 || resolved_assets(track, version).is_none() { return false }
     track.notes == "commits" || notes == expand_template(track, version, binding.sha)
 }
@@ -67,11 +71,15 @@ priv fn pinned_binding(expected: str, prefix: str) -> Option<Binding> needs { st
     let object = std.json.Cursor.new(raw)
     let keys: Vec<str> = ["repo", "sha", "tag", "track", "configuration", "notes"]
     if object.get_field("recovery")?.is_some() { keys.push("recovery") }
+    if object.get_field("firstPolicy")? is .Some(value) {
+        if !sha256_digest(value.as_str()?) || keys.len() != 6 { return .None }
+        keys.push("firstPolicy")
+    }
     if !exact_keys(object, keys)? { return .None }
     let b = std.json.decode<Binding>(raw)?
     if b.recovery is .Some(r) {
         if !exact_keys(object.field("recovery")?, ["policy", "tag", "previous"])? || !sha256_digest(r.policy) { return .None }
-    } else if keys.len() != 6 { return .None }
+    } else if keys.len() != 6 && b.firstPolicy.is_none() { return .None }
     if !repository_name(b.repo) || b.sha.len() != 40 || !in_alphabet(b.sha, "0123456789abcdef") { return .None }
     .Some(move b)
 }

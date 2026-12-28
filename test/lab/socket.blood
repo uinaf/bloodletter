@@ -103,6 +103,8 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
         if page == 2 && s.fault == "page error" { return read_failure(fd, 503)? }
         let items: Vec<str> = []
         let old = s.release.clone()
+        old.draft = false
+        old.immutable = true
         for i in start..start + 100 {
             if i >= s.existing { break }
             old.tag_name = "v0.0.$i"
@@ -158,6 +160,7 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
 priv struct Draft { priv tag_name: str, priv target_commitish: str, priv body: str, priv draft: bool }
 
 priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, std.os.Errno } {
+    if req.method == "GET" && s.first { return first_get(mut s, fd, req)? }
     if req.method == "GET" { return get(mut s, fd, req.path)? }
     let base = "/repos/${s.plan.repo}"
     let path = "$base/releases/${s.release.id}"
@@ -195,14 +198,12 @@ priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { Host }
         check(s, s.tag == s.plan.sha, "wrong tag target")
         let draft = std.json.decode<Draft>(std.text.from_utf8(req.body)?)?
         check(s, draft.draft && draft.tag_name == s.plan.tag && draft.target_commitish == s.plan.sha, "invalid draft")
-        if s.workflow != "release.yml" {
+        if s.workflow != "release.yml" || req.auth {
+            assert req.auth
             let hash = digest(std.sys.Fs.read("${s.dir}/verified.json")?)
-            let marker = "<!-- bloodletter:${s.plan.repo}:${s.plan.tag}:${s.plan.sha}:123:$hash -->"
-            if s.plan.repo == "coast/atlas" {
-                let binding = digest(std.sys.Fs.read("${s.dir}/binding.json")?)
-                let policy = digest(std.sys.Fs.read("${s.dir}/authority.json")?)
-                marker = "<!-- wax:1:${s.plan.repo}:${s.plan.tag}:${s.plan.sha}:123:$hash:$binding:$policy -->"
-            }
+            let binding = digest(std.sys.Fs.read("${s.dir}/binding.json")?)
+            let policy = digest(std.sys.Fs.read("${s.dir}/authority.json")?)
+            let marker = "<!-- wax:1:${s.plan.repo}:${s.plan.tag}:${s.plan.sha}:${s.draft_owner}:$hash:$binding:$policy -->"
             check(s, draft.body == marker && std.json.encode(draft) == std.text.from_utf8(req.body)?, "wrong draft payload")
             if s.fault == "draft rejected" { s.rejected += 1; return reply(fd, 422, "{}")? }
             if s.fault == "draft dropped" { return }

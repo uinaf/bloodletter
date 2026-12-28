@@ -33,6 +33,8 @@ priv struct Lab {
     priv tag: str = ""
     priv main_sha: str
     priv existing: u64 = 0
+    priv prior: str = ""
+    priv draft_owner: str = "123"
     priv workflow: str = "release.yml"
     priv event: str = "push"
     priv notes: str = "Release notes\n"
@@ -58,6 +60,7 @@ priv struct Lab {
     priv history_reads: u64 = 0
     priv reserved_sha: str = ""
     priv reserved_draft: str = ""
+    priv first: bool = false
     priv npm_hash: str = ""
 }
 
@@ -176,13 +179,13 @@ priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.
         if run.mode != "prepare-track" && !run.mode.ends_with("-npm") { cmd.args.push(run.plan.clone()) }
     } else if run.mode == "prepare-workflow" {
         cmd.args = [run.mode.clone(), s.plan.repo.clone(), s.plan.tag.clone(), s.plan.sha.clone()]
-    } else if run.mode != "deliver" && run.mode != "publish" { cmd.args.push(run.owner.clone()) }
+    } else if run.mode != "deliver" { cmd.args.push(run.owner.clone()) }
     let env: Vec<str> = ["HOME=${cmd.cwd}"]
     if run.attempt != "-" {
         env.push("GITHUB_RUN_ATTEMPT=${run.attempt}")
         env.push("GITHUB_RUN_ID=${run.owner}")
     }
-    if run.mode == "publish" || run.mode == "publish-track" || run.mode == "prepare-track" || run.mode == "inspect-track" || run.mode == "verify-track" || run.mode.ends_with("-npm") {
+    if run.mode == "publish-track" || run.mode == "prepare-track" || run.mode == "inspect-track" || run.mode == "verify-track" || run.mode.ends_with("-npm") {
         std.sys.write_text("${cmd.cwd}/waits", "")?
         if !std.sys.Fs.exists("${s.dir}/bin")? {
             std.sys.Fs.make_dir_all("${s.dir}/bin")?
@@ -218,7 +221,7 @@ priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.
     std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
 }
 
-priv fn serve(mut s: Lab, listener: std.os.Fd, mut child: std.sys.IoChild) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+priv fn serve(mut s: Lab, listener: std.os.Fd, run: Run, mut child: std.sys.IoChild) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     loop {
         s.trace.operation = "accept"
         let fd = std.sys.Unix.accept(listener) catch {
@@ -238,10 +241,12 @@ priv fn serve(mut s: Lab, listener: std.os.Fd, mut child: std.sys.IoChild) needs
             s.injected = true
             seed(mut s, 1, "unfinished")
             let start = s.traffic.len()
-            run_child(mut s, listener, Run { mode: "publish", owner: "123", attempt: "2", other: true }, "reconcile")?
+            let retry = retry_writer(run, "2")
+            retry.other = true
+            run_child(mut s, listener, retry, "reconcile")?
             inspection(s, start, "unfinished")
             let next = s.traffic.len()
-            run_child(mut s, listener, Run { mode: "publish", owner: "124", attempt: "1", other: true }, "conflict")?
+            run_child(mut s, listener, retry_writer(retry, "1", "124"), "conflict")?
             inspection(s, next, "competing")
         }
         if s.fault == "race" && req.path.ends_with("/git/refs") {
@@ -294,7 +299,7 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
     let before = s.changes.len()
     s.trace.operation = "launch ${run.mode}"
     let child = launch(s, run)?
-    serve(mut s, listener, mut child) catch { e => { std.sys.IoChild.abort(move child); fail e } }
+    serve(mut s, listener, run, mut child) catch { e => { std.sys.IoChild.abort(move child); fail e } }
     s.trace.operation = "close child"
     let out = std.sys.IoChild.close(move child)?
     s.trace.child_exit = exit_code(out.status)
@@ -312,7 +317,7 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
     s.trace.operation = "verify ${run.mode} state"
     if got != want && s.trace.group.is_empty() { std.sys.Stdio.eprintln("${run.mode} ${s.fault} ${s.boundary}: $got expected $want ${out.stderr}") }
     check(s, got == want, "unexpected child state, expected $want")
-    if run.mode == "publish" || run.mode == "publish-track" {
+    if run.mode == "publish-track" {
         s.trace.operation = "read output"
         let output = if run.other { "${s.dir}/other/output" } else { "${s.dir}/output" }
         check(s, std.sys.Fs.read_text(output)? == "state=$got\n", "expected state=$got in output")
@@ -397,7 +402,7 @@ priv fn run_lab() -> u8 needs { Host, std.sys.Clock } fails { std.sys.IoError, s
     if exe == "gh" || exe.ends_with("/gh") { return transport(true, move args)? }
     if args == ["measure"] { return measure_planner()? }
     if args == ["publisher-sample"] { return publisher_sample()? }
-    let groups: Vec<str> = ["planner", "registry", "npm", "tap", "publish", "insertion", "scans", "attempts", "recovery", "orders", "delivery", "boundary"]
+    let groups: Vec<str> = ["planner", "first-release", "registry", "npm", "tap", "publish", "insertion", "scans", "attempts", "recovery", "orders", "delivery", "boundary"]
     if args == ["groups"] {
         std.sys.Stdio.write_out("${std.text.join(groups, "\n")}\n")?
         return 0
@@ -408,6 +413,7 @@ priv fn run_lab() -> u8 needs { Host, std.sys.Clock } fails { std.sys.IoError, s
     }
     std.sys.Stdio.eprintln("Wax ${digest(std.sys.Fs.read("../../wax")?)}")
     if args.is_empty() || args[0] == "planner" { planner_trials()? }
+    if args.is_empty() || args[0] == "first-release" { first_release()? }
     if args.is_empty() || args[0] == "registry" { registry_trials()? }
     if args.is_empty() || args[0] == "npm" { npm_trials()? }
     if args.is_empty() || args[0] == "tap" { tap_trials()? }

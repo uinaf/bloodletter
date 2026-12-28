@@ -114,6 +114,10 @@ test "npm accepts ci.yml only for the exact legacy repository" {
     }
 }
 
+priv fn npm_config() -> str {
+    r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"Tool {version}","notes":"commits","manifest":"","assets":[],"package":"@org/tool","destination":""}]}"#
+}
+
 priv layer NpmFixture(move fault: str, legacy: bool): std.sys.Process needs { std.sys.Process } {
     let delays: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     fn run_status(cmd: std.sys.Command) -> std.sys.Output {
@@ -124,7 +128,11 @@ priv layer NpmFixture(move fault: str, legacy: bool): std.sys.Process needs { st
         let args = cmd.args.clone()
         let count = delays.load(.Relaxed)
         let schedule = ["2", "4", "8", "16", "30", "30", "30", "30", "30"]
-        let output = if cmd.program == "shasum" && args[1] == "512" {
+        let output = if cmd.program == "gh" && args.contains("repos/Org/Tool/contents/wax.json?ref=${p.sha}") {
+            npm_config()
+        } else if cmd.program == "gh" && args.contains("repos/Org/Tool") {
+            r#"{"id":123,"full_name":"Org/Tool"}"#
+        } else if cmd.program == "shasum" && args[1] == "512" {
             if fault == args[2] { "other" } else { "${p.hash}  ${args[2]}" }
         } else if cmd.program == "tar" {
             let name = if fault == "scoped" { "@uinaf/react-json-logic" }
@@ -233,12 +241,41 @@ test "npm decisions permit only fresh reservations and proven skipped writers" {
         std.sys.Env.Test.set("VERSION", p.version)
         std.sys.Env.Test.set("DIGEST", p.hash)
         std.sys.Env.Test.set("GITHUB_RUN_ID", "42")
+        std.sys.Env.Test.set("GITHUB_ACTIONS", "true")
+        std.sys.Env.Test.set("GITHUB_WORKFLOW_REF", "Org/Tool/.github/workflows/build.yml@refs/heads/main")
+        std.sys.Env.Test.set("GITHUB_REPOSITORY_ID", "123")
+        std.sys.Env.Test.set("GITHUB_OUTPUT", "output")
+        std.sys.Env.Test.set("NOTES_DIGEST", text_digest("notes"))
+        let policy = r#"{"version":1,"grants":[{"repo":"Org/Tool","repositoryId":123,"track":"stable","event":"push","workflow":"build.yml","signer":"owner/tools/.github/workflows/npm.yml","operation":"npm","package":"@org/tool","destination":"","target":"","targetId":0,"path":""}]}"#
+        let binding = encode_binding(Binding { repo: p.repo.clone(), sha: p.sha.clone(), track: "stable", tag: "v2.0.0",
+            configuration: text_digest(npm_config()), notes: text_digest("notes") })
+        std.sys.Fs.make_dir_all("payload")?
+        std.sys.write_text("payload/binding.json", binding)?
+        std.sys.write_text("payload/notes.md", "notes")?
+        std.sys.write_text("authority.json", policy)?
         for cause in ["fresh", "brief", "job", "step", "partial", "denied-history", "lost", "ok", "tag", "payload/package.tgz", "missing", "unowned", "future"] {
             std.sys.Env.Test.set("RESERVED_ATTEMPT", if cause == "unowned" { "" } else if cause == "future" { "4" } else { "1" })
             std.sys.Env.Test.set("GITHUB_RUN_ATTEMPT", if cause == "fresh" || cause == "brief" { "1" } else { "3" })
             let fault = cause.clone()
             provide { NpmFixture(move fault, false) } {
-                let result = run(["decide-npm"])?
+                std.sys.write_text("output", "")?
+                if cause == "fresh" {
+                    assert run(["decide-npm"])? == .Conflict
+                    assert run(["reserve-npm"])? == .Usage
+                    assert run(["finalize-npm"])? == .Usage
+                    std.sys.Env.Test.set("GITHUB_REPOSITORY_ID", "456")
+                    for op in ["reserve-npm", "decide-npm", "finalize-npm"] {
+                        assert run([op.clone(), text_digest(policy), text_digest(binding)])? == .Conflict
+                    }
+                    std.sys.Env.Test.set("GITHUB_REPOSITORY_ID", "123")
+                    assert std.sys.Fs.read_text("output")?.is_empty()
+                }
+                if cause == "ok" {
+                    assert run(["decide-npm"])? == .Complete
+                    assert std.sys.Fs.read_text("output")? == "state=complete\n"
+                }
+                let result = run(["decide-npm", text_digest(policy), text_digest(binding)])?
+                if cause == "fresh" { assert std.sys.Fs.read_text("output")? == "state=eligible\n" }
                 if cause == "brief" || cause == "fresh" || cause == "job" || cause == "step" { assert result == .Eligible }
                 else if cause == "lost" || cause == "ok" { assert result == .Complete }
                 else if cause == "partial" || cause == "denied-history" || cause == "unowned" || cause == "future" { assert result == .Reconcile }

@@ -9,6 +9,7 @@ priv struct Grant {
     priv event: str
     priv manualBranch: Option<str> = .None
     priv retirement: Option<Retirement> = .None
+    priv firstRelease: Option<bool> = .None
     priv signer: str
     priv operation: str
     priv package: str
@@ -27,12 +28,14 @@ priv struct OwnerPolicy {
 priv fn valid_grant(g: Grant) -> bool {
     if !repository_name(g.repo) || g.repositoryId == 0 || !leaf(g.track) || !leaf(g.workflow) ||
         !g.workflow.ends_with(".yml") || (g.event != "push" && g.event != "workflow_dispatch") { return false }
+    if g.firstRelease.is_some() && (g.event != "push" || (g.operation != "publish" && g.operation != "empty")) { return false }
     if g.manualBranch is .Some(branch) {
         if g.event != "workflow_dispatch" || (g.operation != "publish" && g.operation != "empty") ||
             !leaf(branch) || branch == "main" || branch == "HEAD" || branch.contains("..") ||
             branch.ends_with(".") || branch.ends_with(".lock") { return false }
     }
     if g.retirement is .Some(r) {
+        if r.previous.is_empty() != (g.firstRelease ?? false) { return false }
         if g.event != "push" || (g.operation != "publish" && g.operation != "empty") ||
             !valid_retirement(g.repo, r) || !configured_retirement(r, g.operation) { return false }
     }
@@ -62,6 +65,10 @@ priv fn owner_policy(raw: str, pin: str) -> Option<OwnerPolicy> fails { std.json
     while items.next_elem()? is .Some(item) {
         let keys: Vec<str> = ["repo", "repositoryId", "track", "workflow", "event", "signer", "operation",
             "package", "destination", "target", "targetId", "path"]
+        if item.get_field("firstRelease")? is .Some(value) {
+            let _ = value.as_bool()?
+            keys.push("firstRelease")
+        }
         if item.get_field("manualBranch")? is .Some(value) {
             let _ = value.as_str()?
             keys.push("manualBranch")
@@ -91,7 +98,10 @@ priv fn permission(policy: OwnerPolicy, track: Track, context: Context, id: str,
         if g.operation != operation || g.repo != context.repo || "${g.repositoryId}" != id || g.track != track.name { continue }
         if context.event != g.event || context.workflow != "${g.repo}/.github/workflows/${g.workflow}@refs/heads/main" { return .None }
         if g.package != track.package { return .None }
-        if g.retirement.is_some() && !track.latest { return .None }
+        if (g.retirement.is_some() || (g.firstRelease ?? false)) && !track.latest { return .None }
+        if g.retirement is .Some(r) {
+            if r.previous.is_empty() && r.tag != "v${track.initialVersion ?? ""}" { return .None }
+        }
         if operation == "empty" && !track.assets.is_empty() { return .None }
         if operation != "empty" && operation != "npm" && track.assets.is_empty() { return .None }
         if (operation == "formula" || operation == "cask") && g.destination != track.destination { return .None }
@@ -114,6 +124,7 @@ priv fn authorize_operation(operation: str, pin: str, expected: str) -> Outcome 
     let id = std.sys.Env.var("GITHUB_REPOSITORY_ID") ?? ""
     let .Some(bound) = bound_track(expected)? else { return .Conflict }
     let .Some(grant) = permission(policy, bound.track, context, id, operation) else { return .Conflict }
+    if (operation == "publish" || operation == "empty") && !recovery_matches(bound, grant, pin) { return .Conflict }
     if operation == "formula" || operation == "cask" {
         let rules = Rules { track: bound.track.clone(), grant: grant.clone(), policy: pin.clone(), binding: expected.clone() }
         if granted_formula(rules).is_none() { return .Conflict }

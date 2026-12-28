@@ -1,6 +1,6 @@
 namespace lab
 
-priv fn planner_response(exe: str, args: Vec<str>, base: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+priv fn planner_response(exe: str, args: Vec<str>, base: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
     let fd = std.sys.Fs.open("requests", .Append)?
     defer std.sys.Fs.close(move fd)?
     if exe == "date" || exe.ends_with("/date") {
@@ -24,6 +24,9 @@ priv fn planner_response(exe: str, args: Vec<str>, base: str) -> u8 needs { std.
     assert exe == "gh" || exe.ends_with("/gh")
     let repo = std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
     let sha = std.sys.Env.var("GITHUB_SHA") ?? ""
+    if base.is_empty() && std.sys.Fs.exists("first-sha")? {
+        if first_planner_response(args, repo, std.sys.Fs.read_text("first-sha")?)? { return 0 }
+    }
     if args == ["api", "--hostname", "github.com", "--method", "GET", "-H", "Accept: application/vnd.github.raw+json",
         "repos/$repo/contents/wax.json?ref=$sha"] {
         std.sys.Fs.write_all(fd, "config\n")?
@@ -38,7 +41,11 @@ priv fn planner_response(exe: str, args: Vec<str>, base: str) -> u8 needs { std.
         std.sys.Fs.write_all(fd, "unexpected\n")?
         return 2
     }
-    if args[5] == "repos/$repo/releases/latest" {
+    if base.is_empty() && (args[5] == "repos/$repo/releases?per_page=2" || args[5] == "repos/$repo/tags?per_page=3") {
+        std.sys.Stdio.write_out("[]")?
+    } else if base.is_empty() && args[5] == "repos/$repo/commits/$sha" {
+        std.sys.Stdio.write_out(signed_commit(sha))?
+    } else if args[5] == "repos/$repo/releases/latest" {
         std.sys.Fs.write_all(fd, "latest\n")?
         std.sys.Stdio.write_out(r#"{"tag_name":"v1.2.3","immutable":true,"draft":false,"prerelease":false}"#)?
     } else if args[5] == "repos/$repo" {
@@ -85,10 +92,19 @@ priv struct History {
     priv base: str
 }
 
-priv fn history(dir: str) -> History needs { Host } fails { std.sys.IoError } {
+priv fn planner_history(dir: str) -> History needs { Host } fails { std.sys.IoError } {
+    history(dir, r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"conventionalcommits","patch":[],"preOne":true,"latest":true,"title":"{tag}","notes":"commits","manifest":"","assets":[],"package":"","destination":""}]}"#)?
+}
+
+priv fn history(dir: str, config: str = "") -> History needs { Host } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("$dir/bin")?
     for tool in ["gh", "date", "shasum"] { std.sys.Fs.symlink(std.sys.Process.self_path()?, "$dir/bin/$tool")? }
     let _ = git(dir, ["init", "-q", "-b", "main"])?
+    if !config.is_empty() {
+        std.sys.write_text("$dir/wax.json", config)?
+        std.sys.write_text("$dir/remote.json", config)?
+        let _ = git(dir, ["add", "wax.json"])?
+    }
     let tree = git(dir, ["write-tree"])?
     let base = git(dir, ["commit-tree", tree.clone(), "-m", "fix: previous release"])?
     let _ = git(dir, ["tag", "-a", "v1.2.3", "-m", "release", base.clone()])?
@@ -121,7 +137,7 @@ priv fn planner_command(h: History, head: str, binary: str, trace: bool = false,
     std.sys.write_text("$dir/output", "existing=1\n")?
     std.sys.write_text("$dir/requests", "")?
     let cmd = std.sys.command(binary)
-    cmd.args = ["plan", "cli", "."]
+    cmd.args = ["plan-track", "stable", "."]
     cmd.cwd = dir.clone()
     cmd.timeout_ns = if trace { 120000000000 } else { 30000000000 }
     let env = git_env(dir)
@@ -154,7 +170,7 @@ priv fn check_plan(dir: str, head: str, want: Expect, out: std.sys.Output) needs
     let requests = std.sys.Fs.read_text("$dir/requests")?
     if want is .Skip {
         assert out.status == .Code { code: 0 } && out.stdout == "{\"state\":\"skip\"}\n"
-        exact("requests", "latest\nbase\n", requests)?
+        exact("requests", "config\nlatest\nbase\n", requests)?
         exact("output", "existing=1\n", output)?
         assert !std.sys.Fs.exists("$dir/notes.md")?
         return
@@ -162,7 +178,7 @@ priv fn check_plan(dir: str, head: str, want: Expect, out: std.sys.Output) needs
     if want is .Reconcile { reason } {
         assert out.status == .Code { code: 1 } && out.stdout == "{\"state\":\"reconcile\"}\n"
         assert out.stderr.contains(reason)
-        exact("requests", "latest\n", requests)?
+        exact("requests", "config\nlatest\n", requests)?
         exact("output", "existing=1\n", output)?
         assert !std.sys.Fs.exists("$dir/notes.md")?
         return
@@ -174,10 +190,14 @@ priv fn check_plan(dir: str, head: str, want: Expect, out: std.sys.Output) needs
         fail std.sys.io(.Invalid, "planner version")
     }
     assert out.status == .Code { code: 0 }
-    exact("requests", "latest\nbase\nverify\ndate\nshasum\n", requests)?
+    exact("requests", "config\nlatest\nbase\nverify\ndate\nshasum\n", requests)?
     exact("notes.md", notes, std.sys.Fs.read_text("$dir/notes.md")?)?
     let hash = digest(std.bytes.of_str(notes))
-    exact("output", "existing=1\nprevious=v1.2.3\nversion=$version\nnotes_digest=$hash\n", output)?
+    let config = digest(std.sys.Fs.read("$dir/wax.json")?)
+    let binding = "{\"repo\":\"example/tool\",\"sha\":\"$head\",\"tag\":\"v$version\",\"track\":\"stable\",\"configuration\":\"$config\",\"notes\":\"$hash\"}"
+    exact("binding.json", binding, std.sys.Fs.read_text("$dir/binding.json")?)?
+    let bound = digest(std.bytes.of_str(binding))
+    exact("output", "existing=1\nprevious=v1.2.3\nversion=$version\nnotes_digest=$hash\nbinding_digest=$bound\n", output)?
 }
 
 priv fn trial(h: History, head: str, want: Expect) needs { Host } fails { std.sys.IoError, std.Malformed } {
@@ -193,7 +213,7 @@ priv fn trial(h: History, head: str, want: Expect) needs { Host } fails { std.sy
 priv fn retirement_trial() needs { Host } fails { std.sys.IoError, std.Malformed } {
     let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
     defer std.r#test.TempDir.close(move temp)?
-    let h = history(temp.path())?
+    let h = planner_history(temp.path())?
     let old = commit(h, "feat: pending feature", h.base)?
     let ci = commit(h, "ci: reserve version", old)?
     let head = commit(h, "fix: genuine repair", ci)?
@@ -204,6 +224,14 @@ priv fn retirement_trial() needs { Host } fails { std.sys.IoError, std.Malformed
     std.sys.write_text("${h.dir}/ref.json", "{\"object\":{\"sha\":\"$old\"}}")?
     let binary = std.sys.Fs.resolve("../../wax")?
     let limited = planner_command(h, head, binary)?
+    for kind in ["cli", "npm"] {
+        limited.args = ["plan", kind.clone(), "."]
+        exact("unconfigured planning", "{\"state\":\"usage\"}\n", std.sys.Process.run_status(limited)?.stdout)?
+    }
+    for flag in ["--retired", "--reserved"] {
+        limited.args = ["plan-track", "stable", ".", flag.clone(), record.clone()]
+        exact("untrusted reservation", "{\"state\":\"usage\"}\n", std.sys.Process.run_status(limited)?.stdout)?
+    }
     limited.args = ["plan", "cli", ".", "--retired", record.clone()]
     exact("legacy retirement", "{\"state\":\"usage\"}\n", std.sys.Process.run_status(limited)?.stdout)?
     limited.args = ["plan", "cli", ".", "--reserved", record.clone()]
@@ -222,7 +250,7 @@ priv fn planner_trials() needs { Host } fails { std.sys.IoError, std.Malformed }
     track_trials()?
     let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
     defer std.r#test.TempDir.close(move temp)?
-    let h = history(temp.path())?
+    let h = planner_history(temp.path())?
     let main = commit(h, "fix: main repair", h.base)?
     let side = commit(h, "feat: side feature", h.base)?
     let merge = commit(h, "fix: merge repair", main, side)?

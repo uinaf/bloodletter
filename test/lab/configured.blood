@@ -1,6 +1,8 @@
 namespace lab
 
 priv fn configured_writer() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    configured_attempt("no predecessor")?
+    configured_attempt("missing firstPolicy")?
     for state in ["tag", "draft", "partial"] { successor(state)? }
     configured_dispatch("upload lag")?
     configured_dispatch("last detail lag")?
@@ -14,7 +16,7 @@ priv fn configured_dispatch(fault: str) needs { Host } fails { std.sys.IoError, 
     s.plan.repo = "coast/atlas"
     s.workflow = "bootstrap.yml"
     s.existing = 876
-    let config = r#"{"version":1,"tracks":[{"name":"bootstrap","prefix":"native/v","preset":"conventionalcommits","patch":[],"preOne":false,"latest":false,"title":"Native bootstrap {version}","notes":"Native bootstrap from {sha}. Checkout pins advance separately.","manifest":"SHA256SUMS","assets":["dotfiles-Darwin-arm64.tar.gz","dotfiles-Linux-aarch64.tar.gz","dotfiles-Linux-x86_64.tar.gz"],"pins":[{"file":"Darwin-arm64.pin","archive":"dotfiles-Darwin-arm64.tar.gz"},{"file":"Linux-aarch64.pin","archive":"dotfiles-Linux-aarch64.tar.gz"},{"file":"Linux-x86_64.pin","archive":"dotfiles-Linux-x86_64.tar.gz"}],"package":"","destination":""}]}"#
+    let config = native_config()
     let policy = r#"{"version":1,"grants":[{"repo":"coast/atlas","repositoryId":789,"track":"bootstrap","event":"workflow_dispatch","manualBranch":"release-ready","workflow":"bootstrap.yml","signer":"coast/atlas/.github/workflows/bootstrap.yml","operation":"publish","package":"","destination":"","target":"","targetId":0,"path":""}]}"#
     let config_hash = digest(std.bytes.of_str(config))
     let notes_hash = digest(std.bytes.of_str(s.notes))
@@ -95,6 +97,10 @@ priv fn configured_attempt(fault: str) needs { Host } fails { std.sys.IoError, s
     s.workflow = "atlas.yml"
     let config = r#"{"version":1,"tracks":[{"name":"main","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"Atlas {version}","notes":"commits","manifest":"","assets":[],"package":"","destination":""}]}"#
     let policy = r#"{"version":1,"grants":[{"repo":"coast/atlas","repositoryId":789,"track":"main","event":"push","workflow":"atlas.yml","signer":"","operation":"empty","package":"","destination":"","target":"","targetId":0,"path":""}]}"#
+    if fault == "missing firstPolicy" {
+        config = config.replace("\"latest\":true", "\"latest\":true,\"initialVersion\":\"1.2.3\"")
+        policy = policy.replace("\"event\":\"push\"", "\"event\":\"push\",\"firstRelease\":true")
+    }
     let config_hash = digest(std.bytes.of_str(config))
     let notes_hash = digest(std.bytes.of_str(s.notes))
     let binding = "{\"repo\":\"coast/atlas\",\"sha\":\"${s.plan.sha}\",\"track\":\"main\",\"tag\":\"v1.2.3\",\"configuration\":\"$config_hash\",\"notes\":\"$notes_hash\"}"
@@ -118,6 +124,25 @@ priv fn configured_attempt(fault: str) needs { Host } fails { std.sys.IoError, s
     act(mut s, wrong, "conflict")?
     std.sys.write_text("${s.dir}/authority.json", policy)?
     assert s.traffic.is_empty()
+    if fault == "no predecessor" || fault == "missing firstPolicy" {
+        let prior = r#"{"id":1,"tag_name":"v1.2.2","immutable":true,"draft":false,"prerelease":false,"body":null,"assets":[{"digest":null}]}"#
+        for row in ["", prior.replace("\"draft\":false", "\"draft\":true"), prior.replace("true", "false"),
+            prior.replace("\"prerelease\":false", "\"prerelease\":true"), prior.replace("v1.2.2", "native/v1.2.2"),
+            prior.replace("v1.2.2", "v1.2.4"), prior.replace("v1.2.2", "v1.02.2"),
+            prior.replace("\"draft\":false,", ""), prior.replace("\"draft\":false", "\"draft\":false,\"draft\":true")] {
+            s.prior = row.clone()
+            s.existing = if row.is_empty() { 0 } else { 1 }
+            s.traffic.clear()
+            act(mut s, run, "conflict")?
+            assert s.traffic == ["GET /repos/coast/atlas/releases?per_page=100"]
+            assert s.tag_requests == 0 && s.requests.is_empty()
+        }
+        s.prior = prior
+        s.traffic.clear()
+        act(mut s, run, "complete")?
+        inventory_counts(s, true)?
+        return
+    }
     s.existing = 101
     if fault == "nested" {
         seed(mut s, 1, "nested")
@@ -141,4 +166,48 @@ priv fn configured_attempt(fault: str) needs { Host } fails { std.sys.IoError, s
     run.attempt = "2"
     act(mut s, run, if accepted { "complete" } else { "reconcile" })?
     inspection(s, start, "failed")
+}
+
+priv fn native_config() -> str {
+    r#"{"version":1,"tracks":[{"name":"bootstrap","prefix":"native/v","preset":"conventionalcommits","patch":[],"preOne":false,"latest":false,"title":"Native bootstrap {version}","notes":"Native bootstrap from {sha}. Checkout pins advance separately.","manifest":"SHA256SUMS","assets":["dotfiles-Darwin-arm64.tar.gz","dotfiles-Linux-aarch64.tar.gz","dotfiles-Linux-x86_64.tar.gz"],"pins":[{"file":"Darwin-arm64.pin","archive":"dotfiles-Darwin-arm64.tar.gz"},{"file":"Linux-aarch64.pin","archive":"dotfiles-Linux-aarch64.tar.gz"},{"file":"Linux-x86_64.pin","archive":"dotfiles-Linux-x86_64.tar.gz"}],"package":"","destination":""}]}"#
+}
+
+// Pin once per trial, including the separate working directory used by competing runs.
+priv fn writer(s: Lab, attempt: str = "1") -> Run needs { std.sys.Fs } fails { std.sys.IoError } {
+    let native = s.event == "workflow_dispatch"
+    let track = if native { "bootstrap" } else { "main" }
+    let empty = s.plan.assets.is_empty()
+    let manifest = if empty { "" } else { "SHA256SUMS" }
+    let archives: Vec<str> = []
+    for a in s.plan.assets {
+        if a.name != manifest && !a.name.ends_with(".pin") { archives.push(a.name.clone()) }
+    }
+    let config = if native { native_config() } else {
+        r#"{"version":1,"tracks":[{"name":"main","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"{tag}","notes":"commits","manifest":"SUMS","assets":FILES,"package":"","destination":""}]}"#
+            .replace("SUMS", manifest).replace("FILES", std.json.encode(archives))
+    }
+    let signer = if empty { "" } else { "${s.plan.repo}/.github/workflows/${s.workflow}" }
+    let operation = if empty { "empty" } else { "publish" }
+    let policy = r#"{"version":1,"grants":[{"repo":"REPO","repositoryId":789,"track":"TRACK","event":"EVENT","workflow":"WORKFLOW","signer":"SIGNER","operation":"OP","package":"","destination":"","target":"","targetId":0,"path":""}]}"#
+        .replace("REPO", s.plan.repo).replace("TRACK", track).replace("EVENT", s.event).replace("WORKFLOW", s.workflow)
+        .replace("SIGNER", signer).replace("OP", operation)
+    let config_hash = digest(std.bytes.of_str(config))
+    let notes_hash = digest(std.bytes.of_str(s.notes))
+    let binding = r#"{"repo":"REPO","sha":"SHA","track":"TRACK","tag":"TAG","configuration":"CONFIG","notes":"NOTES"}"#
+        .replace("REPO", s.plan.repo).replace("SHA", s.plan.sha).replace("TRACK", track).replace("TAG", s.plan.tag)
+        .replace("CONFIG", config_hash).replace("NOTES", notes_hash)
+    for dir in [s.dir.clone(), "${s.dir}/other"] {
+        std.sys.write_text("$dir/authority.json", policy)?
+        std.sys.write_text("$dir/remote.json", config)?
+        std.sys.write_text("$dir/binding.json", binding)?
+    }
+    Run { mode: "publish-track", owner: "123", attempt: attempt.clone(), policy: digest(std.bytes.of_str(policy)),
+        binding: digest(std.bytes.of_str(binding)), plan: digest(std.sys.Fs.read("${s.dir}/verified.json")?) }
+}
+
+priv fn retry_writer(run: Run, attempt: str, owner: str = "123") -> Run {
+    let next = run.clone()
+    next.attempt = attempt.clone()
+    next.owner = owner.clone()
+    next
 }
