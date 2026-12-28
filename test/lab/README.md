@@ -1,3 +1,29 @@
+# Publisher recovery
+
+Build with `mise run build`. From this directory run
+`mise exec -- blood run --release -- insertion`. The compiled `wax publish`
+uses synthetic plans, notes, assets and Actions history. The fake clients
+validate arguments and route HTTP to a local Unix socket. The regular case
+uses a main push through `verify.yml` without assets; native uses a simulated
+`workflow_dispatch` through `native.yml` with seven assets and a literal
+`"make_latest":"false"`. No dispatch or live attestation takes place.
+
+With 101 prior releases, `old first` returns IDs 1–100, then 100–101 after
+insertion. At v0.20.0 the duplicate stops the writer at `reconcile`, exit 1,
+with a draft and **0/0 attempted/accepted PATCHes**. HTTP 422 yields the same
+state and draft with **1/0**. Neither identifies a historical request.
+The opposite shift (`old second`) silently omits ID 100. A successful result
+there does not establish uniqueness across snapshots.
+
+For #60, change `old first` to require a new scan from page one, direct
+verification of the original draft, `complete` and **1/1** on the first run.
+The one stale page has already been consumed; v0.20.0 fails that expectation.
+Keep the HTTP rejection and lost-reply cases separate. The concurrent case
+holds the first PATCH open while another process inspects from a separate
+workspace, then closes without applying it. Each trial restarts inspection
+against failed writer history. This tests a specific interleaving, not durable
+writer exclusion.
+
 # Planner measurements
 
 On an idle Mac, run `mise run build` in two clean checkouts with the same
