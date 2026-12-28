@@ -51,6 +51,9 @@ priv fn workflow_context() -> Context needs { std.sys.Env } {
 }
 
 priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+    if args.len() == 5 && args[0] == "plan" && args[1] == "cli" && args[3] == "--retired" {
+        return plan_release("cli", args[2], "", .Some(std.json.decode<Retirement>(args[4])?))?
+    }
     if args.len() == 3 && args[0] == "plan" { return plan_release(args[1], args[2])? }
     if args.len() == 3 && args[0] == "plan-track" && leaf(args[1]) { return plan_release("cli", args[2], args[1])? }
     if args.len() == 2 && args[0] == "check-binding" {
@@ -179,6 +182,7 @@ priv fn help() -> str {
 Plan a main push in GitHub Actions:
   plan cli|npm CHECKOUT         Write notes.md and step outputs when due
   plan-track TRACK CHECKOUT     Plan from wax.json at the source commit
+  plan cli CHECKOUT --retired JSON   Reserve one reviewed legacy draft version
   bind-version TRACK VERSION    Bind a manual secondary track to its source
   check-binding DIGEST          Check binding.json against source and notes
   authorize OP POLICY BINDING   Check the owner's grant using pinned digests
