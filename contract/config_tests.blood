@@ -1,5 +1,55 @@
 namespace wax
 
+test "track prefixes, asset names and presentation templates follow the schema" {
+    let text = r#"{"version":1,"tracks":[{"name":"_tools","prefix":"tools/v","preset":"angular","patch":[],"preOne":false,"latest":false,"title":"{tag}","notes":"From {sha}","manifest":"SUMS","assets":["{version}.zip"],"package":"","destination":""}]}"#
+    for name in ["", "-tools", ".tools", "tools/bin"] {
+        assert selected(text.replace("_tools", name), name).is_none()
+    }
+    for prefix in ["tools/v", "_v", "a.b/tool-v"] {
+        assert selected(text.replace("tools/v", prefix), "_tools").is_some()
+    }
+    for prefix in [".v", "-v", "a/.v", "a/-v", "a..b/v", "a./v", "a.lock/v"] {
+        assert selected(text.replace("tools/v", prefix), "_tools").is_none()
+    }
+    for asset in [".tool.zip", "-tool.zip", "{tag}.zip", ".zip"] {
+        assert selected(text.replace("{version}.zip", asset), "_tools").is_none()
+    }
+    for bad in ["{tag}{ver{tag}sion}", "{tag}\\n", "{version}\\u007f", "{tag}}", "{sha}"] {
+        assert selected(text.replace("{tag}", bad), "_tools").is_none()
+    }
+    assert selected(text.replace("From {sha}", "{tag} {sha} {version}"), "_tools").is_some()
+    assert selected(text.replace("From {sha}", "{sha}{other}"), "_tools").is_none()
+    let title = "{tag}"
+    for _ in 0..507 { title.push("é") }
+    assert selected(text.replace("{tag}", title), "_tools").is_some()
+    assert selected(text.replace("{tag}", "${title}x"), "_tools").is_none()
+}
+
+test "track, asset and pin counts include a shared legacy pin only once" {
+    let row = r#"{"name":"tools","prefix":"tools/v","preset":"angular","patch":[],"preOne":false,"latest":false,"title":"{tag}","notes":"{sha}","manifest":"SUMS","assets":["tool.zip"],"package":"","destination":""}"#
+    let rows: Vec<str> = []
+    for i in 0..16 { rows.push(row.replace("tools", "tools$i")) }
+    let tracks = std.text.join(rows, ",")
+    assert selected("{\"version\":1,\"tracks\":[$tracks]}", "tools0").is_some()
+    assert selected("{\"version\":1,\"tracks\":[$tracks,$row]}", "tools0").is_none()
+    let .Some(t) = selected("{\"version\":1,\"tracks\":[$row]}", "tools") else { assert false; return }
+    let pins: Vec<Pin> = []
+    for i in 0..32 {
+        t.assets.push("$i.zip")
+        pins.push(Pin { file: "$i.pin", archive: "$i.zip" })
+    }
+    t.pins = .Some(pins)
+    assert !valid_track(t)
+    t.assets[0] = "0.pin"
+    assert valid_track(t)
+    for i in 1..32 { t.assets.push("$i.pin") }
+    assert valid_track(t)
+    t.pins = .None
+    assert valid_track(t)
+    t.assets.push("extra.zip")
+    assert !valid_track(t)
+}
+
 test "only npm tracks may select a relative package directory" {
     let text = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"{tag}","notes":"commits","manifest":"","assets":[],"package":"@garden/fern","packageDirectory":"modules/fern","destination":""}]}"#
     assert selected(text, "stable").is_some()
