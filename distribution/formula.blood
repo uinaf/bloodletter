@@ -38,7 +38,7 @@ priv fn formula_file(dir: str, file: str, folder: str = "Formula") -> bool needs
 priv struct FormulaAudit { priv proposal: str, priv original: str }
 priv struct TapCommit { priv path: str, priv oid: str, priv base: str, priv blob: str }
 
-priv struct FormulaRoute { priv source: str, priv destination: str, priv caller_id: str, priv destination_id: u64, priv folder: str = "Formula" }
+priv struct FormulaRoute { priv source: str, priv destination: str, priv caller_id: str, priv destination_id: u64, priv folder: str = "Formula", priv review: bool = false }
 priv struct FormulaCaller { priv repo: str, priv event: str, priv workflow: str, priv id: str }
 
 priv fn formula_routes() -> Vec<FormulaRoute> {
@@ -65,7 +65,9 @@ priv fn formula_route(routes: [FormulaRoute], caller: FormulaCaller, mode: str) 
         let repo = if dispatch { route.destination.clone() } else { route.source.clone() }
         if repo != caller.repo || route.caller_id != caller.id { continue }
         if selected.is_some() { return .None }
-        selected = .Some(route.clone())
+        let authorized = route.clone()
+        authorized.review = dispatch
+        selected = .Some(authorized)
     }
     selected
 }
@@ -152,8 +154,9 @@ priv fn formula_delivered(route: FormulaRoute, expected: TapCommit) -> bool need
     let repo = "repos/${route.destination}"
     let oid = expected.oid.clone()
     if !formula_commit(get("$repo/commits/$oid")?, expected)? { return false }
-    let branch = std.json.Cursor.new(get("$repo/git/ref/heads/main")?)
-    if !unambiguous(branch, ["ref", "object"])? || branch.field("ref")?.as_str()? != "refs/heads/main" { return false }
+    let name = if route.review { "wax-review" } else { "main" }
+    let branch = std.json.Cursor.new(get("$repo/git/ref/heads/$name")?)
+    if !unambiguous(branch, ["ref", "object"])? || branch.field("ref")?.as_str()? != "refs/heads/$name" { return false }
     let object = branch.field("object")?
     if !unambiguous(object, ["type", "sha"])? || object.field("type")?.as_str()? != "commit" { return false }
     let head = object.field("sha")?.as_str()?
@@ -228,7 +231,7 @@ priv fn formula_delivery(mode: str, rules: Option<Rules> = .None) -> Outcome nee
     if !formula_target(route, get("repos/${route.destination}")?)? { return .Conflict }
     if mode == "route" {
         let tap = route.destination.replace("/homebrew-", "/")
-        let writer = if caller.event == "workflow_dispatch" { "review" } else { "app" }
+        let writer = if route.review { "review" } else { "app" }
         let fd = std.sys.Fs.open(output, .Append)?
         defer std.sys.Fs.close(move fd)?
         std.sys.Fs.write_all(fd, "destination=${route.destination}\ntap=$tap\nwriter=$writer\n")?

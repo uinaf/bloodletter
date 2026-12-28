@@ -8,6 +8,7 @@ test "configured formula routes bind the declared manifest, target and exact fil
         target: "coast/homebrew-tools", targetId: 34, path: "Formula/mill.rb" }
     let rules = Rules { track, grant, binding: text_digest("binding"), policy: text_digest("policy") }
     let .Some(route) = granted_formula(rules) else { assert false; return }
+    provide { std.sys.Process.Test } { check_tap_history(route, "Formula/mill.rb", "main")? }
     assert formula_target(route, r#"{"full_name":"coast/homebrew-tools","id":34}"#)?
     assert !formula_target(route, r#"{"full_name":"coast/homebrew-tools","id":34,"id":35}"#)?
     let p = tap_plan()
@@ -50,7 +51,10 @@ priv fn check_dispatch(routes: [FormulaRoute], tap: str, id: str) fails { std.js
     let workflow = "$tap/.github/workflows/formula.yml@refs/heads/main"
     let caller = FormulaCaller { repo: tap.clone(), event: "workflow_dispatch", workflow: workflow.clone(), id: id.clone() }
     let .Some(route) = formula_route(routes, caller, "route") else { assert false; return }
-    for mode in ["prepare", "stage", "readback"] { assert formula_route(routes, caller, mode).is_some() }
+    for mode in ["prepare", "stage", "readback"] {
+        let .Some(review) = formula_route(routes, caller, mode) else { assert false; return }
+        assert review.review
+    }
     assert route.source == "uinaf/wax-canary" && route.destination == tap
     assert formula_target(route, "{\"full_name\":\"$tap\",\"id\":$id}")?
     assert !formula_target(route, "{\"full_name\":\"$tap\",\"id\":1}")?
@@ -83,6 +87,7 @@ test "only the isolated tap dispatch can select the canary release" {
         let push = FormulaCaller { repo: repo.clone(), event: "push", workflow: release, id }
         let .Some(target) = formula_route(routes, push, "route") else { assert false; return }
         assert target.source == repo && target.destination == "uinaf/homebrew-tap"
+        assert !target.review
         assert formula_route(routes, push, "readback").is_some()
         assert formula_route(routes, push, "prepare").is_none()
         assert formula_route(routes, push, "stage").is_none()
@@ -288,18 +293,18 @@ test "formula readback binds the signed commit to one staged blob and parent" {
     }
 }
 
-priv layer TapHistory(move scenario: str): std.sys.Process needs { std.sys.Process } {
+priv layer TapHistory(move scenario: str, move repo: str, move file: str, move branch: str): std.sys.Process needs { std.sys.Process } {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output {
         assert cmd.program == "gh" && cmd.args.contains("GET")
-        let repo = "repos/uinaf/homebrew-tap"
         let oid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         let tip = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         let path = cmd.args[cmd.args.len() - 1]
         let text = if path == "$repo/commits/$oid" {
-            r#"{"sha":"OID","commit":{"verification":{"verified":true,"reason":"valid"}},"parents":[{"sha":"base"}],"files":[{"filename":"Formula/recall.rb","status":"modified","sha":"blob"}]}"#.replace("OID", oid)
-        } else if path == "$repo/git/ref/heads/main" {
-            let head = if scenario == "tip" { oid.clone() } else { tip.clone() }
-            let name = if scenario == "wrong ref" { "other" } else { "main" }
+            r#"{"sha":"OID","commit":{"verification":{"verified":true,"reason":"valid"}},"parents":[{"sha":"base"}],"files":[{"filename":"FILE","status":"modified","sha":"blob"}]}"#.replace("OID", oid).replace("FILE", file)
+        } else if path == "$repo/git/ref/heads/$branch" {
+            let head = if scenario == "tip" || scenario == "wrong ref" { oid.clone() } else { tip.clone() }
+            let other = if branch == "main" { "wax-review" } else { "main" }
+            let name = if scenario == "wrong ref" { other } else { branch.clone() }
             "{\"ref\":\"refs/heads/$name\",\"object\":{\"type\":\"commit\",\"sha\":\"$head\"}}"
         } else {
             assert path == "$repo/compare/$oid...$tip?per_page=1"
@@ -312,13 +317,31 @@ priv layer TapHistory(move scenario: str): std.sys.Process needs { std.sys.Proce
     ..
 }
 
-test "a signed tap commit must be the remote main tip or its ancestor" {
-    let expected = TapCommit { path: "Formula/recall.rb", oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", base: "base", blob: "blob" }
-    for scenario in ["tip", "advanced", "unrelated", "wrong merge base", "wrong ref"] {
-        provide { std.sys.Process.Test, TapHistory(scenario.clone()) } {
-            assert formula_delivered(formula_routes()[0], expected)? == (scenario == "tip" || scenario == "advanced")
-        }
+priv fn check_tap_case(route: FormulaRoute, expected: TapCommit, branch: str, scenario: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    provide { TapHistory(scenario.clone(), "repos/${route.destination}", expected.path.clone(), branch.clone()) } {
+        assert formula_delivered(route, expected)? == (scenario == "tip" || scenario == "advanced")
     }
+}
+
+priv fn check_tap_history(route: FormulaRoute, file: str, branch: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let expected = TapCommit { path: file.clone(), oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", base: "base", blob: "blob" }
+    for scenario in ["tip", "advanced", "unrelated", "wrong merge base", "wrong ref"] {
+        check_tap_case(route, expected, branch, scenario)?
+    }
+}
+
+test "a signed tap commit must be the remote main tip or its ancestor" {
+    provide { std.sys.Process.Test } { check_tap_history(formula_routes()[0], "Formula/recall.rb", "main")? }
+}
+
+test "only authorized review dispatch proves delivery on wax-review even for the same source" {
+    let caller = FormulaCaller { repo: "uinaf/homebrew-wax-canary", event: "workflow_dispatch",
+        workflow: "uinaf/homebrew-wax-canary/.github/workflows/formula.yml@refs/heads/main", id: "1514157212" }
+    let .Some(review) = formula_route(formula_routes(), caller, "readback") else { assert false; return }
+    provide { std.sys.Process.Test } { check_tap_history(review, "Formula/wax-canary.rb", "wax-review")? }
+    let rules = formula_fixture("uinaf/wax-canary", 12, "SHA256SUMS", "x64")?
+    let .Some(production) = granted_formula(rules) else { assert false; return }
+    provide { std.sys.Process.Test } { check_tap_history(production, "Formula/wax-canary.rb", "main")? }
 }
 
 test "formula platforms match the two published CLI layouts" {

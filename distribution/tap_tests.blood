@@ -8,6 +8,7 @@ test "configured cask stages only the granted ZIP and file" {
         target: "coast/homebrew-apps", targetId: 34, path: "Casks/desk.rb" }
     let rules = Rules { track, grant, binding: text_digest("binding"), policy: text_digest("policy") }
     let .Some(route) = granted_formula(rules) else { assert false; return }
+    provide { std.sys.Process.Test } { check_tap_history(route, "Casks/desk.rb", "main")? }
     let p = example()
     p.repo = "forge/desk"
     p.tag = "v1.4.0"
