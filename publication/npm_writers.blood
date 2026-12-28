@@ -78,6 +78,14 @@ priv struct NpmRelease {
     priv body: str
 }
 
+priv fn npm_title_matches(text: str, expected: str) -> bool fails { std.json.Bad } {
+    let root = std.json.Cursor.new(text)
+    if !unambiguous(root, ["name"])? { return false }
+    let .Some(name) = root.get_field("name")? else { return false }
+    let title = name.as_str() catch { std.json.Bad { .. } => return false }
+    title == expected
+}
+
 priv fn finalize_npm(p: Npm, run: str, attempt: str, notes: str) -> Outcome needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     let base = "repos/${p.repo}"
     let tag = "v${p.version}"
@@ -104,7 +112,7 @@ priv fn finalize_npm(p: Npm, run: str, attempt: str, notes: str) -> Outcome need
         if current.draft || current.prerelease { return .Conflict }
         if !seen && current.tag_name == p.previous && current.immutable { continue }
         let release = std.json.decode<Release>(text)?
-        if p.title is .Some(title) && std.json.Cursor.new(text).field("name")?.as_str()? != title { return .Conflict }
+        if p.title is .Some(title) && !npm_title_matches(text, title)? { return .Conflict }
         if current.tag_name != tag || !release.assets.is_empty() || release.body != notes || !npm_tag_matches(p)? { return .Conflict }
         seen = true
         if !current.immutable { continue }

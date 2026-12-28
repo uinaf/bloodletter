@@ -22,6 +22,13 @@ priv fn npm_verified() -> str {
     "[{\"verificationResult\":{\"statement\":{\"subject\":[$subject],\"predicate\":{\"buildDefinition\":$build}}}}]"
 }
 
+test "configured npm readback requires exactly one matching title" {
+    assert npm_title_matches(r#"{"name":"Widget"}"#, "Widget")?
+    for raw in ["{}", r#"{"name":null}"#, r#"{"name":"Other"}"#, r#"{"name":"Widget","name":"Widget"}"#] {
+        assert !npm_title_matches(raw, "Widget")?
+    }
+}
+
 test "configured npm proof binds the caller workflow and uses the package basename" {
     let p = npm_example()
     let raw = r#"{"version":1,"grants":[{"repo":"Org/Tool","repositoryId":123,"track":"stable","event":"push","workflow":"build.yml","signer":"owner/tools/.github/workflows/npm.yml","operation":"npm","package":"@team/widget","destination":"","target":"","targetId":0,"path":""}]}"#
