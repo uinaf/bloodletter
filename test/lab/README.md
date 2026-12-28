@@ -14,6 +14,14 @@ uses a main push through `verify.yml` without assets; native uses a simulated
 `workflow_dispatch` through `native.yml` with seven assets and a literal
 `"make_latest":"false"`. No dispatch or live attestation takes place.
 
+Run `blood run -- npm` here to exercise configured reservation, upload
+decisions, inspection and finalization. The lab packs a local archive,
+then simulates the workflow upload by exposing its bytes on the socket.
+The fake `gh` checks verification arguments and returns synthetic statements.
+Controls change the binding, archive, caller workflow and release title.
+Lost responses after accepted tag and release writes must never cause another
+POST. A failed upload step blocks a retry; a skipped step permits it.
+
 With 101 prior releases, `old first` returns IDs 1–100, then 100–101 after
 insertion. At v0.20.0 the duplicate stops the writer at `reconcile`, exit 1,
 with a draft and **0/0 attempted/accepted PATCHes**. HTTP 422 yields the same

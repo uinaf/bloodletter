@@ -52,6 +52,7 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
         return read_failure(fd, 404)?
     }
     if s.read_error { return read_failure(fd, 503)? }
+    if !s.npm_hash.is_empty() { return npm_get(s, fd, path)? }
     if !s.reserved_sha.is_empty() {
         if path == "$base/git/matching-refs/tags/v" {
             let extra = if s.fault == "late tag" { ",{\"ref\":\"refs/tags/v1.3.2\"}" } else { "" }
@@ -171,6 +172,19 @@ priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { Host }
     }
     if !s.changes.is_empty() { s.stale = std.json.encode(s.release) }
     s.requests.push("${req.method} ${req.path}")
+    if !s.npm_hash.is_empty() {
+        assert req.auth && req.method == "POST" && req.path == "$base/releases"
+        assert s.changes.is_empty() && s.tag == s.plan.sha
+        let release = std.json.decode<NpmPost>(std.text.from_utf8(req.body)?)?
+        assert release.tag_name == s.plan.tag && release.target_commitish == s.plan.sha
+        assert release.name == "Widget 1.3.0" && release.body == s.notes
+        s.release.body = release.body.clone()
+        s.release.draft = false
+        s.release.immutable = true
+        s.changes.push("publish")
+        if s.fault == "loss" { return }
+        return reply(fd, 201, "{}")?
+    }
     if s.fault == "rejection" { return reply(fd, 422, "{}")? }
     if s.fault == "before draft" { return }
     if s.changes.is_empty() && req.method == "POST" && req.path == "$base/releases" {

@@ -58,6 +58,7 @@ priv struct Lab {
     priv history_reads: u64 = 0
     priv reserved_sha: str = ""
     priv reserved_draft: str = ""
+    priv npm_hash: str = ""
 }
 
 priv fn digest(data: [u8]) -> str {
@@ -172,7 +173,7 @@ priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.
     if !run.policy.is_empty() {
         cmd.args.push(run.policy.clone())
         cmd.args.push(run.binding.clone())
-        if run.mode != "prepare-track" { cmd.args.push(run.plan.clone()) }
+        if run.mode != "prepare-track" && !run.mode.ends_with("-npm") { cmd.args.push(run.plan.clone()) }
     } else if run.mode == "publish-track" || run.mode == "prepare-track" {
         for file in ["authority.json", "binding.json"] { cmd.args.push(digest(std.sys.Fs.read("${cmd.cwd}/$file")?)) }
         if run.mode == "publish-track" { cmd.args.push(digest(std.sys.Fs.read("${cmd.cwd}/verified.json")?)) }
@@ -184,7 +185,7 @@ priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.
         env.push("GITHUB_RUN_ATTEMPT=${run.attempt}")
         env.push("GITHUB_RUN_ID=${run.owner}")
     }
-    if run.mode == "publish" || run.mode == "publish-track" || run.mode == "prepare-track" || run.mode == "inspect-track" {
+    if run.mode == "publish" || run.mode == "publish-track" || run.mode == "prepare-track" || run.mode == "inspect-track" || run.mode.ends_with("-npm") {
         std.sys.write_text("${cmd.cwd}/waits", "")?
         if !std.sys.Fs.exists("${s.dir}/bin")? {
             std.sys.Fs.make_dir_all("${s.dir}/bin")?
@@ -192,12 +193,19 @@ priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.
                 std.sys.Fs.symlink(std.sys.Process.self_path()?, "${s.dir}/bin/$tool")?
             }
             std.sys.Fs.symlink("/usr/bin/shasum", "${s.dir}/bin/shasum")?
+            if run.mode.ends_with("-npm") { std.sys.Fs.symlink("/usr/bin/tar", "${s.dir}/bin/tar")? }
             std.sys.write_text("${s.dir}/notes.md", s.notes)?
             std.sys.write_text("${s.dir}/other/notes.md", s.notes)?
         }
         env.push("PATH=${s.dir}/bin")
         env.push("GITHUB_OUTPUT=${cmd.cwd}/output")
         env.push("GITHUB_REPOSITORY_ID=789")
+        if run.mode.ends_with("-npm") {
+            for item in ["DIGEST=${s.npm_hash}", "SIGNER_SHA=${npm_signer()}", "VERSION=1.3.0",
+                "NOTES_DIGEST=${digest(std.bytes.of_str(s.notes))}", "PREVIOUS=v1.2.3", "RESERVED_ATTEMPT=1"] {
+                env.push(item.clone())
+            }
+        }
         if s.bytes.contains("sample.zip") { env.push("ZIP_FIXTURE=1") }
         for item in ["GH_TOKEN=fixture", "GITHUB_REPOSITORY=${s.plan.repo}", "GITHUB_SHA=${s.plan.sha}",
             "GITHUB_ACTIONS=true", "GITHUB_EVENT_NAME=${s.event}", "GITHUB_REF=refs/heads/main",
@@ -325,7 +333,7 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
             check(s, out.stderr.contains("phase=inventory reason=duplicate-id page=2"), "missing overlap diagnostic")
         }
     }
-    let code: u8 = if got == "complete" || got == "superseded" { 0 } else { 1 }
+    let code: u8 = if got == "complete" || got == "superseded" || got == "reserved" || got == "eligible" { 0 } else { 1 }
     check(s, out.status == .Code { code }, "expected exit $code")
     if got == "unresolved" {
         if s.read_error || s.fault == "page error" || s.fault == "read outage" || s.fault == "after success" { check(s, out.stderr.contains("503"), "missing 503") }
@@ -376,7 +384,8 @@ priv fn run_lab() -> u8 needs { Host, std.sys.Clock } fails { std.sys.IoError, s
         assert args.len() == 1
         let prior = std.sys.Fs.read_text("waits")?
         let waits = "$prior${args[0]} "
-        assert "1 2 4 ".starts_with(waits)
+        let schedule = if std.sys.Env.var("DIGEST").is_some() { "2 4 8 16 30 30 30 30 30 " } else { "1 2 4 " }
+        assert schedule.starts_with(waits)
         std.sys.write_text("waits", waits)?
         return 0
     }
@@ -384,7 +393,7 @@ priv fn run_lab() -> u8 needs { Host, std.sys.Clock } fails { std.sys.IoError, s
     if exe == "gh" || exe.ends_with("/gh") { return transport(true, move args)? }
     if args == ["measure"] { return measure_planner()? }
     if args == ["publisher-sample"] { return publisher_sample()? }
-    let groups: Vec<str> = ["planner", "registry", "publish", "insertion", "scans", "attempts", "recovery", "orders", "delivery", "boundary"]
+    let groups: Vec<str> = ["planner", "registry", "npm", "publish", "insertion", "scans", "attempts", "recovery", "orders", "delivery", "boundary"]
     if args == ["groups"] {
         std.sys.Stdio.write_out("${std.text.join(groups, "\n")}\n")?
         return 0
@@ -396,6 +405,7 @@ priv fn run_lab() -> u8 needs { Host, std.sys.Clock } fails { std.sys.IoError, s
     std.sys.Stdio.eprintln("Wax ${digest(std.sys.Fs.read("../../wax")?)}")
     if args.is_empty() || args[0] == "planner" { planner_trials()? }
     if args.is_empty() || args[0] == "registry" { registry_trials()? }
+    if args.is_empty() || args[0] == "npm" { npm_trials()? }
     if args.is_empty() || args[0] == "publish" { publish()? }
     if args.is_empty() || args[0] == "insertion" { insertion()? }
     if args.is_empty() || args[0] == "scans" { scans()? }
