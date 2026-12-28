@@ -1,0 +1,154 @@
+namespace lab
+
+// Serve each page from either the pre-create or the post-create inventory.
+// Only the latter has the new release at index zero.
+priv fn inserted_page(mut s: Lab, page: u64) -> str {
+    let first = (page - 1) * 100
+    let fresh = !s.changes.is_empty()
+    if fresh && !s.injected && ((page == 1 && (s.fault == "old first" ||
+        (s.fault == "post shift" && s.release.immutable))) ||
+        (page == 2 && s.fault == "old second") || s.fault == "missing draft") {
+        fresh = false
+        if s.fault != "missing draft" || page == 2 { s.injected = true }
+    }
+    let items: Vec<str> = []
+    let old = s.release.clone()
+    old.assets.clear()
+    old.body = ""
+    old.draft = false
+    old.immutable = true
+    for i in first..first + 100 {
+        if fresh && i == 0 {
+            let item = std.json.encode(s.release)
+            if s.fault == "missing id" && !s.injected {
+                s.injected = true
+                items.push(item.replace("\"id\":${s.release.id},", ""))
+            } else { items.push(item) }
+            continue
+        }
+        let id = if fresh { i } else { i + 1 }
+        if id > s.existing { break }
+        old.id = id
+        old.tag_name = "v0.0.$id"
+        if fresh && i == 100 && s.fault == "duplicate id" {
+            old.id = s.release.id
+            s.injected = true
+        }
+        items.push(std.json.encode(old))
+    }
+    "[${std.text.join(items, ",")}]"
+}
+
+priv fn profile(dir: str, native: bool) -> Lab needs { Host } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s = setup(dir, ".github")?
+    s.plan.repo = "altaywtf/dotfiles"
+    s.plan.tag = if native { "native/v1.2.3" } else { "v1.2.3" }
+    s.release.tag_name = s.plan.tag.clone()
+    s.workflow = if native { "native.yml" } else { "verify.yml" }
+    if native {
+        std.sys.write_text("$dir/attestations", "")?
+        s.event = "workflow_dispatch"
+        s.notes = "Native bootstrap from ${s.plan.sha}. Checkout pins advance separately."
+        let sums = ""
+        for platform in ["Darwin-arm64", "Linux-aarch64", "Linux-x86_64"] {
+            let name = "dotfiles-$platform.tar.gz"
+            let data = std.bytes.of_str(platform)
+            let hash = digest(data)
+            sums.push("${hash[7..]}  $name\n")
+            s.bytes.insert(name, move data)
+            s.bytes.insert("$platform.pin", std.bytes.of_str("1.2.3 ${hash[7..]} ${hash[7..]}\n"))
+        }
+        s.bytes.insert("SHA256SUMS", std.bytes.of_str(sums))
+        std.sys.Fs.make_dir_all("$dir/input")?
+        for key in s.bytes.keys_view() {
+            let .Some(data) = s.bytes.get_view(key) else { fail std.Malformed { at: 0 } }
+            std.sys.Fs.write("$dir/input/$key", data)?
+            s.plan.assets.push(Input { name: key.clone(), digest: digest(data.view_of()) })
+        }
+    }
+    std.sys.write_text("$dir/verified.json", std.json.encode(s.plan))?
+    std.sys.write_text("$dir/other/verified.json", std.json.encode(s.plan))?
+    s
+}
+
+priv fn writer(attempt: str) -> Run {
+    Run { mode: "publish", owner: "123", attempt: attempt.clone() }
+}
+
+priv fn insertion() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    for fault in ["old first", "old second", "post shift", "missing draft", "duplicate id", "missing id", "detail lag", "final lag", "before patch",
+        "loss", "after success", "concurrent", "success", "native"] {
+        replay(fault, 0)?
+    }
+    for code in [403u64, 409u64, 422u64, 429u64, 500u64, 503u64] { replay("status", code)? }
+    replay("old first", 0, 876)?
+    replay("status", 422, 876)?
+    workflow_edges()?
+}
+
+priv fn replay(fault: str, status: u64, existing: u64 = 101) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    // macOS sockaddr_un cannot hold a full generated TMPDIR path.
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let native = fault == "native"
+    let s = profile(temp.path(), native)?
+    s.existing = existing
+    s.fault = fault.clone()
+    s.status = status
+    if fault == "loss" { s.boundary = 2 }
+    if native || fault == "success" {
+        let wrong = if native { "verify.yml" } else { "native.yml" }
+        for invalid in ["GITHUB_WORKFLOW_REF=${s.plan.repo}/.github/workflows/$wrong@refs/heads/main",
+            if native { "GITHUB_EVENT_NAME=push" } else { "GITHUB_EVENT_NAME=workflow_dispatch" }] {
+            let run = writer("1")
+            run.invalid = invalid.clone()
+            act(mut s, run, "usage")?
+            assert s.traffic.is_empty()
+        }
+        act(mut s, writer("2"), "reconcile")?
+        assert s.history_reads == 1 && s.tag_requests == 0 && s.requests.is_empty()
+    }
+    let start = s.traffic.len()
+    let history = s.history_reads
+    let stopped = fault == "old first" || fault == "duplicate id" || fault == "missing id"
+    let lost = fault == "loss" || fault == "before patch" || fault == "concurrent" || fault == "after success"
+    let accepted = !stopped && status == 0 && fault != "before patch" && fault != "concurrent"
+    let want = if lost || fault == "missing id" { "unresolved" } else if stopped || status != 0 || fault == "post shift" { "reconcile" } else { "complete" }
+    act(mut s, writer("1"), want)?
+    if native || fault == "success" || status != 0 || fault == "after success" { inventory_counts(s, true, start)? }
+    if native { attestations(s)? }
+    if fault == "post shift" {
+        let end = s.traffic.len()
+        assert s.injected && s.traffic[end - 3].starts_with("PATCH ")
+        assert s.traffic.slice(end - 2, end) == listing(s)
+    }
+    if fault == "old first" || fault == "old second" || fault == "duplicate id" || fault == "missing draft" ||
+        fault == "detail lag" || fault == "after success" || fault == "concurrent" { assert s.injected }
+    let patches = if stopped { 0u64 } else { 1u64 }
+    let assets = if native { 7u64 } else { 0u64 }
+    assert s.history_reads == history + (if fault == "concurrent" { 1 } else { 0 })
+    assert s.tag_requests == 1 && s.tag == s.plan.sha && s.release.target_commitish == s.plan.sha
+    assert s.release.draft != accepted && s.release.immutable == accepted && s.release.assets.len() == assets
+    assert s.requests.len() == assets + 1 + patches && s.changes.len() == assets + (if accepted { 2 } else { 1 })
+    assert s.rejected == (if status == 0 { 0 } else { 1 })
+    if accepted { assert s.release.body == s.notes }
+    let prior = s.traffic.len()
+    let stored = std.json.encode(s.release)
+    s.fault = ""
+    s.status = 0
+    seed(mut s, 1, "writer failed")
+    act(mut s, writer("2"), if accepted { "complete" } else { "reconcile" })?
+    inspection(s, prior, "failed")
+    if native { attestations(s)? }
+    assert stored == std.json.encode(s.release)
+    for i in prior..s.traffic.len() { assert s.traffic[i].starts_with("GET ") }
+    let count = 0u64
+    for request in s.traffic {
+        if request == "PATCH /repos/${s.plan.repo}/releases/${s.release.id}" { count += 1 }
+    }
+    assert count == patches
+    let applied = 0u64
+    for change in s.changes { if change == "publish" { applied += 1 } }
+    assert applied == (if accepted { 1 } else { 0 })
+    std.sys.Stdio.eprintln("$existing $fault $status: $want PATCH attempted=$count accepted=$applied draft=${s.release.draft}")
+}

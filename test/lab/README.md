@@ -1,3 +1,87 @@
+# Publisher recovery
+
+Build with `mise run build`. From this directory run
+`mise exec -- blood run --release -- insertion`. The compiled `wax publish`
+uses synthetic plans, notes, assets and Actions history. The fake clients
+validate arguments and route HTTP to a local Unix socket. The regular case
+uses a main push through `verify.yml` without assets; native uses a simulated
+`workflow_dispatch` through `native.yml` with seven assets and a literal
+`"make_latest":"false"`. No dispatch or live attestation takes place.
+
+With 101 prior releases, `old first` returns IDs 1–100, then 100–101 after
+insertion. At v0.20.0 the duplicate stops the writer at `reconcile`, exit 1,
+with a draft and **0/0 attempted/accepted PATCHes**. HTTP 422 yields the same
+state and draft with **1/0**. Neither identifies a historical request.
+The same two outcomes are checked at 876 prior releases. This models the
+observed inventory size without assuming its historical order. A stale first
+page only after publication (`post shift`) gives `reconcile` with **1/1** and
+an immutable release. The opposite shift (`old second`) silently omits ID 100. A successful result
+there does not establish uniqueness across snapshots.
+
+For #60, change `old first` to require a new scan from page one, direct
+verification of the original draft, `complete` and **1/1** on the first run.
+The one stale page has already been consumed; v0.20.0 fails that expectation.
+`duplicate id` persists throughout attempt one. For #60 require a bounded
+rescan from page one and `reconcile` with **0/0** if duplicates persist.
+Set the request and elapsed limits across all retries. After `post shift`
+only reads may repeat. For transient stale detail at either check the lab
+requires a new inventory and both fresh detail reads before PATCH.
+
+The concurrent case holds the first PATCH open while an unfinished attempt
+is inspected from another workspace. A competing fresh run must see the
+original ID and conflict. The socket then closes without applying the PATCH.
+After restart the prior writer has failed. The lab checks history, all pages,
+tag and detail for each inspection separately. This tests a specific
+interleaving, not durable writer exclusion. A skipped writer permits attempt
+two on both tracks. Native publication requires one attestation check per
+archive before tag creation. A divergent verified branch blocks it even
+when main matches.
+
+## Publisher counts and controls
+
+`scans` runs under `mise run verify`. The socket records every request before
+handling it. The lab compares methods and paths in order, including the final
+short or empty listing page. With no assets, a successful run has three scans
+(before creation, after creation, after publication) plus twelve other requests:
+one main read, five tag reads, three detail reads and three writes.
+
+| Prior releases | Result | Listing pages | Total HTTP requests |
+| ---: | --- | ---: | ---: |
+| 875 | complete | 27 | 39 |
+| 999 | complete | 32 | 44 |
+| 4,998 | complete | 150 | 162 |
+| 4,999 | reconcile | 50 | 50 |
+| 5,000 | reconcile | 50 | 50 |
+
+The generic `boundary` trials still refuse at 999. Their simulator uses a
+different page limit and one asset. `insertion` checks the regular and native
+success sequences separately, including all seven uploads and both sets of
+downloads. Local attestation and checksum commands are outside HTTP counts.
+
+Build the lab once with `blood build --release -o /absolute/path/to/lab`
+here. In a disposable checkout, edit [step](../../publication/github.blood)
+one control at a time. Rebuild Wax with the pinned compiler after each edit
+and restoration. From that checkout's `test/lab`, run the compiled lab with
+`scans`. Save patches, revisions, compiler version, binary hashes and logs.
+
+1. Send `.Publish` twice and return the first status. Expect 40 requests
+   instead of 39, even though the second PATCH is rejected.
+2. Repeat the listing GET for every page, discarding the extra response.
+   Expect 66 requests instead of 39.
+3. Call `digest("verified.json")?` once more before computing `owner` in
+   each step. Counts must still pass. Use `publisher-sample` separately
+   to measure the three extra checksum processes.
+
+`publisher-sample` times one compiled `wax publish` at 875 prior releases,
+from socket setup through exit and output checks. Fixture creation and the
+request comparison are outside `wall_ns`. Use separate checkout paths for
+baseline, slowdown and restored binaries. On one idle host, record first
+runs separately, then two baseline/baseline batches, baseline/slowdown and
+baseline/restored. Each batch has 30 pairs, alternating AB and BA. Keep
+raw samples and exit codes. Use the paired median and bootstrap rules below
+(`lower_bound` in [measure.blood](measure.blood)). Withhold comparisons on
+excessive baseline noise. Never gate routine verification on wall time.
+
 # Planner measurements
 
 On an idle Mac, run `mise run build` in two clean checkouts with the same

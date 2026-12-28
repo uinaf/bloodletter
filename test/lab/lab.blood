@@ -33,6 +33,14 @@ priv struct Lab {
     priv tag: str = ""
     priv main_sha: str
     priv existing: u64 = 0
+    priv workflow: str = "release.yml"
+    priv event: str = "push"
+    priv notes: str = "Release notes\n"
+    priv traffic: Vec<str> = []
+    priv status: u64 = 0
+    priv injected: bool = false
+    priv lag_at: u64 = 0
+    priv details: u64 = 0
     priv changes: Vec<str> = []
     priv requests: Vec<str> = []
     priv tag_requests: u64 = 0
@@ -172,14 +180,15 @@ priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.
             }
             std.sys.Fs.symlink("/usr/bin/shasum", "${s.dir}/bin/shasum")?
             std.sys.Fs.symlink("/bin/sleep", "${s.dir}/bin/sleep")?
-            std.sys.write_text("${s.dir}/notes.md", "Release notes\n")?
+            std.sys.write_text("${s.dir}/notes.md", s.notes)?
+            std.sys.write_text("${s.dir}/other/notes.md", s.notes)?
         }
         env.push("PATH=${s.dir}/bin")
-        env.push("GITHUB_OUTPUT=${s.dir}/output")
+        env.push("GITHUB_OUTPUT=${cmd.cwd}/output")
         if s.bytes.contains("sample.zip") { env.push("ZIP_FIXTURE=1") }
         for item in ["GH_TOKEN=fixture", "GITHUB_REPOSITORY=${s.plan.repo}", "GITHUB_SHA=${s.plan.sha}",
-            "GITHUB_ACTIONS=true", "GITHUB_EVENT_NAME=push", "GITHUB_REF=refs/heads/main",
-            "GITHUB_WORKFLOW_REF=${s.plan.repo}/.github/workflows/release.yml@refs/heads/main"] {
+            "GITHUB_ACTIONS=true", "GITHUB_EVENT_NAME=${s.event}", "GITHUB_REF=refs/heads/main",
+            "GITHUB_WORKFLOW_REF=${s.plan.repo}/.github/workflows/${s.workflow}@refs/heads/main"] {
             if !run.invalid.is_empty() && item.split("=")[0] == run.invalid.split("=")[0] { env.push(run.invalid.clone()) }
             else { env.push(item.clone()) }
         }
@@ -203,6 +212,17 @@ priv fn serve(mut s: Lab, listener: std.os.Fd, mut child: std.sys.IoChild) needs
         s.trace.operation = "receive"
         std.sys.Net.set_nonblocking(fd, false)?
         let req = receive(fd, mut s.trace)?
+        s.traffic.push("${req.method} ${req.path}")
+        if s.fault == "concurrent" && req.method == "PATCH" && !s.injected {
+            s.injected = true
+            seed(mut s, 1, "unfinished")
+            let start = s.traffic.len()
+            run_child(mut s, listener, Run { mode: "publish", owner: "123", attempt: "2", other: true }, "reconcile")?
+            inspection(s, start, "unfinished")
+            let next = s.traffic.len()
+            run_child(mut s, listener, Run { mode: "publish", owner: "124", attempt: "1", other: true }, "conflict")?
+            inspection(s, next, "competing")
+        }
         if s.fault == "race" && req.path.ends_with("/git/refs") {
             s.fault = ""
             run_child(mut s, listener, Run { mode: "start", owner: "run2", other: true }, "inspect")?
@@ -273,7 +293,8 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
     check(s, got == want, "unexpected child state, expected $want")
     if run.mode == "publish" {
         s.trace.operation = "read output"
-        check(s, std.sys.Fs.read_text("${s.dir}/output")? == "state=$got\n", "expected state=$got in output")
+        let output = if run.other { "${s.dir}/other/output" } else { "${s.dir}/output" }
+        check(s, std.sys.Fs.read_text(output)? == "state=$got\n", "expected state=$got in output")
         s.trace.operation = "verify publish diagnostics"
         if got == "usage" { check(s, out.stderr.contains("wax --help"), "missing usage hint") }
         if got == "reconcile" || got == "unresolved" {
@@ -288,7 +309,8 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
     let code: u8 = if got == "complete" || got == "superseded" { 0 } else { 1 }
     check(s, out.status == .Code { code }, "expected exit $code")
     if got == "unresolved" {
-        if s.read_error || s.fault == "page error" || s.fault == "read outage" { check(s, out.stderr.contains("503"), "missing 503") }
+        if s.read_error || s.fault == "page error" || s.fault == "read outage" || s.fault == "after success" { check(s, out.stderr.contains("503"), "missing 503") }
+        else if s.fault == "missing id" { check(s, out.stderr.contains("invalid JSON data"), "missing JSON error") }
         else if run.other && !std.sys.Fs.exists("${s.dir}/other/verified.json")? { check(s, out.stderr.contains("verified.json: not found"), "missing verified.json cause") }
         else { check(s, out.stderr.contains("Empty reply") || out.stderr.contains("reset by peer"), "missing connection loss cause") }
     }
@@ -334,7 +356,8 @@ priv fn run_lab() -> u8 needs { Host, std.sys.Clock } fails { std.sys.IoError, s
     if exe == "curl" || exe.ends_with("/curl") { return transport(false, move args)? }
     if exe == "gh" || exe.ends_with("/gh") { return transport(true, move args)? }
     if args == ["measure"] { return measure_planner()? }
-    let groups: Vec<str> = ["planner", "registry", "publish", "attempts", "recovery", "orders", "delivery", "boundary"]
+    if args == ["publisher-sample"] { return publisher_sample()? }
+    let groups: Vec<str> = ["planner", "registry", "publish", "insertion", "scans", "attempts", "recovery", "orders", "delivery", "boundary"]
     if args.len() > 1 || (!args.is_empty() && !groups.contains(args[0])) {
         std.sys.Stdio.eprintln("Expected one of: ${std.text.join(groups, ", ")}")
         return 2
@@ -343,6 +366,8 @@ priv fn run_lab() -> u8 needs { Host, std.sys.Clock } fails { std.sys.IoError, s
     if args.is_empty() || args[0] == "planner" { planner_trials()? }
     if args.is_empty() || args[0] == "registry" { registry_trials()? }
     if args.is_empty() || args[0] == "publish" { publish()? }
+    if args.is_empty() || args[0] == "insertion" { insertion()? }
+    if args.is_empty() || args[0] == "scans" { scans()? }
     if args.is_empty() || args[0] == "attempts" { attempts()? }
     if args.is_empty() || args[0] == "recovery" { recovery()? }
     if args.is_empty() || args[0] == "orders" { orders()? }
@@ -357,6 +382,7 @@ priv fn run_lab() -> u8 needs { Host, std.sys.Clock } fails { std.sys.IoError, s
         act(mut s, Run { mode: "deliver", owner: "123", attempt: "1" }, if allowed { "complete" } else { "reconcile" })?
         assert s.tag_requests == (if allowed { 1 } else { 0 })
         verify_changes(s, if allowed { 3 } else { 0 })
+        inventory_counts(s, allowed)?
         if n == 99 {
             s.duplicate = true
             act(mut s, Run { mode: "deliver", owner: "123", attempt: "1" }, "conflict")?

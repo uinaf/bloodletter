@@ -1,0 +1,89 @@
+namespace lab
+
+priv fn inventory_counts(s: Lab, allowed: bool, start: u64 = 0) needs { Host } fails { std.sys.IoError } {
+    let base = "/repos/${s.plan.repo}"
+    let draft = "$base/releases/${s.release.id}"
+    let tag = "GET $base/git/ref/tags/${s.plan.tag}"
+    let list = "GET $base/releases?per_page=100"
+    let expected: Vec<str> = []
+    let pages = 0u64
+    let assets = s.plan.assets.len()
+    let stopped_at_patch = s.status != 0 || s.fault == "after success"
+    let scans = if !allowed { 1u64 } else if stopped_at_patch { assets + 2 } else { assets + 3 }
+    for scan in 0..scans {
+        let size = if scan == 0 { s.existing } else { s.existing + 1 }
+        let count = if !allowed && size % 100 == 0 { size / 100 } else { size / 100 + 1 }
+        pages += count
+        expected.push(list.clone())
+        for page in 2..count + 1 { expected.push("$list&page=$page") }
+        if !allowed { break }
+        if scan == 0 {
+            if s.workflow == "native.yml" { expected.push("GET $base/git/ref/heads/verified") }
+            if s.workflow != "release.yml" { expected.push("GET $base/git/ref/heads/main") }
+            expected.push("POST $base/git/refs")
+            expected.push(tag.clone())
+            expected.push("POST $base/releases")
+        } else {
+            expected.push(tag.clone())
+            expected.push("GET $draft")
+            if scan <= assets {
+                expected.push("POST $draft/assets?name=${s.plan.assets[scan - 1].name}")
+                continue
+            }
+            for a in s.release.assets { expected.push("GET $base/releases/assets/${a.id}") }
+            expected.push(tag.clone())
+            if scan == assets + 1 {
+                expected.push("GET $draft")
+                expected.push("PATCH $draft")
+            }
+        }
+    }
+    let actual = s.traffic.slice(start, s.traffic.len())
+    if s.fault == "after success" {
+        // curl may exhaust its retry time budget before the third GET.
+        assert actual.len() > expected.len() && actual.len() <= expected.len() + 3
+        for _ in expected.len()..actual.len() { expected.push(list.clone()) }
+    }
+    if actual != expected {
+        std.sys.Stdio.eprintln("${s.existing} prior: expected ${expected.len()} requests, got ${actual.len()}")
+        for i in 0..std.num.min(actual.len(), expected.len()) {
+            if expected[i] == actual[i] { continue }
+            std.sys.Stdio.eprintln("request $i expected ${expected[i]}, got ${actual[i]}")
+            break
+        }
+        fail std.sys.io(.Invalid, "inventory traffic")
+    }
+    if !stopped_at_patch {
+        std.sys.Stdio.eprintln("${s.existing} prior: allowed=$allowed scans=$scans pages=$pages requests=${actual.len()} assets=$assets")
+    }
+}
+
+priv fn scans() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    for n in [875u64, 999u64, 4998u64, 4999u64, 5000u64] {
+        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let s = profile(temp.path(), false)?
+        s.existing = n
+        let allowed = n < 4999
+        act(mut s, writer("1"), if allowed { "complete" } else { "reconcile" })?
+        inventory_counts(s, allowed)?
+        assert s.tag_requests == (if allowed { 1 } else { 0 })
+        verify_changes(s, if allowed { 2 } else { 0 })
+        if allowed { assert !s.release.draft && s.release.immutable && s.release.body == s.notes }
+    }
+}
+
+// One observation per process; the caller alternates binaries outside verification.
+priv fn publisher_sample() -> u8 needs { Meter } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let s = profile(temp.path(), false)?
+    s.existing = 875
+    let start = std.sys.Clock.now()
+    act(mut s, writer("1"), "complete")?
+    let elapsed = std.sys.Clock.now() - start
+    inventory_counts(s, true)?
+    verify_changes(s, 2)
+    std.sys.Stdio.write_out("wall_ns=$elapsed\n")?
+    0
+}

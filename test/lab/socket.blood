@@ -63,14 +63,24 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
         s.fault = ""
         return read_failure(fd, 503)?
     }
-    if path == "$base/git/ref/heads/main" || path == "$base/git/ref/tags/${s.plan.tag}" {
-        let sha = if path.ends_with("/heads/main") { s.main_sha.clone() } else { s.tag.clone() }
+    if path == "$base/git/ref/heads/main" || path == "$base/git/ref/heads/verified" || path == "$base/git/ref/tags/${s.plan.tag}" {
+        let sha = if path.contains("/heads/") { s.main_sha.clone() } else { s.tag.clone() }
+        if path.ends_with("/heads/verified") && s.fault == "verified divergence" {
+            sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
         return reply(fd, 200, "{\"object\":{\"type\":\"commit\",\"sha\":\"$sha\"}}")?
     }
     let current = if s.changes.is_empty() { "" } else { std.json.encode(s.release) }
-    for page in 1u64..11 {
+    for page in 1u64..51 {
         let suffix = if page == 1 { "" } else { "&page=$page" }
         if path != "$base/releases?per_page=100$suffix" { continue }
+        if s.workflow != "release.yml" {
+            if s.fault == "after success" && s.release.immutable && !current.is_empty() {
+                s.injected = true
+                return read_failure(fd, 503)?
+            }
+            return reply(fd, 200, inserted_page(mut s, page))?
+        }
         let start = (page - 1) * 100
         if page == 2 && s.fault == "page error" { return read_failure(fd, 503)? }
         let items: Vec<str> = []
@@ -96,6 +106,15 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
         return reply(fd, 200, "[${std.text.join(items, ",")}]")?
     }
     if !current.is_empty() && path == "$base/releases/${s.release.id}" {
+        s.details += 1
+        if (s.fault == "detail lag" && s.details == 1) || (s.fault == "final lag" && s.details == 2) {
+            assert s.release.draft
+            s.injected = true
+            s.lag_at = s.traffic.len()
+            let lag = s.release.clone()
+            lag.body = ""
+            return reply(fd, 200, std.json.encode(lag))?
+        }
         if s.stale_detail { return reply(fd, 200, s.stale)? }
         return reply(fd, 200, current)?
     }
@@ -117,6 +136,7 @@ priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { Host }
     let base = "/repos/${s.plan.repo}"
     let path = "$base/releases/${s.release.id}"
     if req.method == "POST" && req.path == "$base/git/refs" {
+        if s.workflow == "native.yml" { attestations(s)? }
         if s.fault == "advance main" { s.main_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
         s.tag_requests += 1
         check(s, std.text.from_utf8(req.body)? == "{\"ref\":\"refs/tags/${s.plan.tag}\",\"sha\":\"${s.plan.sha}\"}", "invalid tag request")
@@ -136,6 +156,13 @@ priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { Host }
         check(s, s.tag == s.plan.sha, "wrong tag target")
         let draft = std.json.decode<Draft>(std.text.from_utf8(req.body)?)?
         check(s, draft.draft && draft.tag_name == s.plan.tag && draft.target_commitish == s.plan.sha, "invalid draft")
+        if s.workflow != "release.yml" {
+            let hash = digest(std.sys.Fs.read("${s.dir}/verified.json")?)
+            let marker = "<!-- bloodletter:${s.plan.repo}:${s.plan.tag}:${s.plan.sha}:123:$hash -->"
+            check(s, draft.body == marker && std.json.encode(draft) == std.text.from_utf8(req.body)?, "wrong draft payload")
+            if s.fault == "draft rejected" { s.rejected += 1; return reply(fd, 422, "{}")? }
+            if s.fault == "draft dropped" { return }
+        }
         s.release.body = draft.body.clone()
         s.release.target_commitish = s.plan.sha.clone()
         s.release.draft = true
@@ -158,17 +185,26 @@ priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { Host }
         s.reads = Set.new()
         s.changes.push("upload:$key")
     } else if req.method == "PATCH" && req.path == path && !s.changes.is_empty() {
+        if s.fault == "old second" { assert s.injected }
+        if s.fault == "detail lag" || s.fault == "final lag" { rechecked(s) }
         if s.release.immutable {
             s.rejected += 1
             return reply(fd, 422, "{}")?
         }
-        let expected = if req.auth { "{\"name\":\"${s.plan.tag}\",\"body\":\"Release notes\\n\",\"draft\":false}" }
+        let expected = if s.workflow == "native.yml" {
+            "{\"name\":\"Native bootstrap 1.2.3\",\"body\":\"${s.notes}\",\"draft\":false,\"make_latest\":\"false\"}"
+        } else if req.auth { "{\"name\":\"${s.plan.tag}\",\"body\":\"Release notes\\n\",\"draft\":false}" }
             else { r#"{"draft":false}"# }
         check(s, std.text.from_utf8(req.body)? == expected, "wrong publication payload")
         check(s, s.release.assets.len() == s.bytes.len() && !s.damage && s.tag == s.plan.sha, "incomplete or damaged release")
         for a in s.release.assets { check(s, s.reads.contains(a.id), "asset was not read before publication") }
+        if s.status != 0 {
+            s.rejected += 1
+            return reply(fd, s.status, "{}")?
+        }
+        if s.fault == "before patch" || s.fault == "concurrent" { return }
         s.release.draft = false
-        if req.auth { s.release.body = "Release notes\n" }
+        if req.auth { s.release.body = s.notes.clone() }
         s.release.immutable = true
         s.changes.push("publish")
     } else { fail std.sys.io(.Invalid, route(req.method, req.path)) }
