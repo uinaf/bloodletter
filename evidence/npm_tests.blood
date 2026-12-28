@@ -22,6 +22,25 @@ priv fn npm_verified() -> str {
     "[{\"verificationResult\":{\"statement\":{\"subject\":[$subject],\"predicate\":{\"buildDefinition\":$build}}}}]"
 }
 
+test "configured npm readback requires exactly one matching title" {
+    assert npm_title_matches(r#"{"name":"Widget"}"#, "Widget")?
+    for raw in ["{}", r#"{"name":null}"#, r#"{"name":"Other"}"#, r#"{"name":"Widget","name":"Widget"}"#] {
+        assert !npm_title_matches(raw, "Widget")?
+    }
+}
+
+test "configured npm proof binds the caller workflow and uses the package basename" {
+    let p = npm_example()
+    let raw = r#"{"version":1,"grants":[{"repo":"Org/Tool","repositoryId":123,"track":"stable","event":"push","workflow":"build.yml","signer":"owner/tools/.github/workflows/npm.yml","operation":"npm","package":"@team/widget","destination":"","target":"","targetId":0,"path":""}]}"#
+    let .Some(policy) = owner_policy(raw, text_digest(raw))? else { assert false; return }
+    p.grant = .Some(policy.grants[0].clone())
+    assert npm_name(p) == "@team/widget"
+    assert npm_tarball(p, npm_name(p)) == "https://registry.npmjs.org/@team/widget/-/widget-2.0.0.tgz"
+    assert !npm_statement(npm_verified(), p)?
+    assert npm_statement(npm_verified().replace("release.yml", "build.yml"), p)?
+    assert npm_tarball(p, "widget") == "https://registry.npmjs.org/widget/-/widget-2.0.0.tgz"
+}
+
 test "npm rejects ambiguous package and registry identity" {
     let manifest = r#"{"name":"@org/tool","name":"other","version":"2.0.0","publishConfig":{"access":"public"}}"#
     let accepted = npm_manifest(manifest, "@org/tool", "2.0.0") catch { std.json.Bad { .. } => false }
