@@ -364,24 +364,8 @@ step outputs. Check the digest after packaging. On `skip`, leave downstream jobs
 On `reconcile`, inspect the original run and tags. A full rerun of a tagged
 commit cannot recreate the original artifacts.
 
-When the owner permanently retires an unpublished, asset-free legacy draft,
-pass `plan cli CHECKOUT --retired JSON` with a literal record in the reviewed
-workflow. Pin `repo`, `previous` (last published tag), `tag`, `sha`, numeric
-draft `id`, original `run` (string) and `plan` (`sha256:` digest) independently
-of the live draft. Wax checks the original marker, both tag refs, ancestry and
-draft state. Other outstanding tags still block planning.
-
-GitHub can deny a read-only Actions token access to an unpublished draft.
-In that case use `plan cli CHECKOUT --reserved "$RETIRED"` for the public
-history checks and run `wax check-retired "$RETIRED"` in the protected
-writer immediately before `wax publish`. Supply the same reviewed record to
-both steps. The second command checks the live tag and private draft again
-and must succeed before publishing. Keep the planner read-only.
-
-Only changes since the reserved tag trigger a release and determine the bump.
-Notes include everything since the last published release. For example, after
-retiring `v1.3.0`, a CI change skips and a fix publishes `v1.3.1`. Remove the
-record once the new immutable release is verified. Never publish the old draft.
+Legacy planning stops at outstanding tags. Only the credential owner can
+[reserve a configured version](#move-past-an-interrupted-configured-release).
 
 Put `BREAKING CHANGE:` before any Git metadata. A line like `- see docs -`
 starts a metadata block in the shared parser. Indent examples such as

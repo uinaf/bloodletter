@@ -51,9 +51,6 @@ priv fn planner_response(exe: str, args: Vec<str>, base: str) -> u8 needs { std.
         std.sys.Stdio.write_out("{\"sha\":\"$base\"}")?
     } else if args[5] == "repos/$repo/git/ref/tags/v1.3.0" {
         std.sys.Stdio.write_out(std.sys.Fs.read("ref.json")?)?
-    } else if args[5] == "repos/$repo/releases/91" {
-        if !std.sys.Fs.exists("draft.json")? { return 1 }
-        std.sys.Stdio.write_out(std.sys.Fs.read("draft.json")?)?
     } else {
         std.sys.Fs.write_all(fd, "unexpected\n")?
         return 2
@@ -204,43 +201,20 @@ priv fn retirement_trial() needs { Host } fails { std.sys.IoError, std.Malformed
     let _ = git(h.dir, ["update-ref", "refs/remotes/origin/main", head.clone()])?
     let hash = digest(std.bytes.of_str("plan"))
     let record = "{\"repo\":\"example/tool\",\"previous\":\"v1.2.3\",\"tag\":\"v1.3.0\",\"sha\":\"$old\",\"id\":91,\"run\":\"19\",\"plan\":\"$hash\"}"
-    let draft = "{\"id\":91,\"tag_name\":\"v1.3.0\",\"target_commitish\":\"$old\",\"author\":{\"login\":\"github-actions[bot]\"},\"draft\":true,\"immutable\":false,\"prerelease\":false,\"assets\":[],\"body\":\"<!-- bloodletter:example/tool:v1.3.0:$old:19:$hash -->\"}"
     std.sys.write_text("${h.dir}/ref.json", "{\"object\":{\"sha\":\"$old\"}}")?
     let binary = std.sys.Fs.resolve("../../wax")?
     let limited = planner_command(h, head, binary)?
     limited.args = ["plan", "cli", ".", "--retired", record.clone()]
-    assert std.sys.Process.run_status(limited)?.status != .Code { code: 0 }
+    exact("legacy retirement", "{\"state\":\"usage\"}\n", std.sys.Process.run_status(limited)?.stdout)?
     limited.args = ["plan", "cli", ".", "--reserved", record.clone()]
-    exact("public history", "{\"state\":\"planned\",\"version\":\"1.3.1\"}\n", std.sys.Process.run_status(limited)?.stdout)?
+    exact("legacy reservation", "{\"state\":\"usage\"}\n", std.sys.Process.run_status(limited)?.stdout)?
     limited.args = ["check-retired", record.clone()]
-    assert std.sys.Process.run_status(limited)?.status != .Code { code: 0 }
-    std.sys.write_text("${h.dir}/draft.json", draft)?
-    assert std.sys.Process.run_status(limited)?.status == .Code { code: 0 }
+    exact("legacy draft", "{\"state\":\"usage\"}\n", std.sys.Process.run_status(limited)?.stdout)?
     for candidate in [ci.clone(), head.clone()] {
         let cmd = planner_command(h, candidate, binary)?
         assert std.sys.Process.run_status(cmd)?.stdout == "{\"state\":\"reconcile\"}\n"
-        cmd.args = ["plan", "cli", ".", "--retired", record.clone()]
-        let result = std.sys.Process.run_status(cmd)?
-        if candidate == ci {
-            exact("ci", "{\"state\":\"skip\"}\n", result.stdout)?
-            assert !std.sys.Fs.exists("${h.dir}/notes.md")?
-        } else {
-            exact("next", "{\"state\":\"planned\",\"version\":\"1.3.1\"}\n", result.stdout)?
-            let notes = std.sys.Fs.read_text("${h.dir}/notes.md")?
-            assert notes.contains("pending feature") && notes.contains("genuine repair") && notes.contains("v1.2.3...v1.3.1")
-        }
+        assert !std.sys.Fs.exists("${h.dir}/notes.md")?
     }
-    let cmd = planner_command(h, head, binary)?
-    cmd.args = ["plan", "cli", ".", "--retired", record.clone()]
-    for bad in [draft.replace(":19:", ":20:"), draft.replace("91,", "92,"), draft.replace("true", "false")] {
-        std.sys.write_text("${h.dir}/draft.json", bad)?
-        assert std.sys.Process.run_status(limited)?.stdout == "{\"state\":\"conflict\"}\n"
-        assert std.sys.Process.run_status(cmd)?.stdout == "{\"state\":\"reconcile\"}\n"
-    }
-    std.sys.write_text("${h.dir}/draft.json", draft)?
-    let _ = git(h.dir, ["tag", "v1.3.2", ci.clone()])?
-    assert std.sys.Process.run_status(cmd)?.stdout == "{\"state\":\"reconcile\"}\n"
-    assert !std.sys.Fs.exists("${h.dir}/notes.md")?
 }
 
 priv fn planner_trials() needs { Host } fails { std.sys.IoError, std.Malformed } {
