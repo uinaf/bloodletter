@@ -78,7 +78,7 @@ priv fn valid_track(t: Track) -> bool {
         let linked = Set.new<str>()
         let files = Set.new<str>()
         for pin in pins {
-            if !leaf(pin.file) || !pin.file.ends_with(".pin") || pin.file == t.manifest || !files.insert(pin.file.clone()) ||
+            if !leaf(pin.file.replace("{version}", "0")) || !pin.file.ends_with(".pin") || pin.file == t.manifest || !files.insert(pin.file.clone()) ||
                 !archive_name(pin.archive) || !t.assets.contains(pin.archive) || !linked.insert(pin.archive.clone()) { return false }
             let _ = names.insert(pin.file.clone())
         }
@@ -95,7 +95,10 @@ priv fn resolved_assets(t: Track, version: str) -> Option<Vec<str>> {
         if !leaf(name) || !names.insert(name.clone()) { return .None }
     }
     if t.pins is .Some(pins) {
-        for pin in pins { if !t.assets.contains(pin.file) && !names.insert(pin.file.clone()) { return .None } }
+        for pin in pins {
+            let file = pin.file.replace("{version}", version)
+            if !leaf(file) || (!t.assets.contains(pin.file) && !names.insert(file.clone())) { return .None }
+        }
     }
     let result: Vec<str> = []
     for entry in names.items_view() { result.push(entry.clone()) }

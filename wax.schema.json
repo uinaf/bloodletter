@@ -49,7 +49,7 @@
             "items": {
               "type": "object", "required": ["file", "archive"], "additionalProperties": false,
               "properties": {
-                "file": { "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*\\.pin$" },
+                "file": { "type": "string", "pattern": "^([A-Za-z0-9_]|\\{version\\})([A-Za-z0-9_.-]|\\{version\\})*\\.pin$" },
                 "archive": { "type": "string", "pattern": "^([A-Za-z0-9_.-]|\\{version\\})+\\.(tar\\.gz|zip)$" }
               }
             }

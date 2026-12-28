@@ -66,7 +66,7 @@ priv fn checksums(p: Plan, dir: str) -> bool needs { std.sys.Fs } fails { std.sy
             if p.rules is .Some(r) {
                 let .Some(pins) = r.track.pins else { return false }
                 for link in pins {
-                    if link.file == asset.name { archive = link.archive.replace("{version}", pin[0]) }
+                    if link.file.replace("{version}", pin[0]) == asset.name { archive = link.archive.replace("{version}", pin[0]) }
                 }
             } else { archive = "dotfiles-${asset.name.split(".")[0]}.tar.gz" }
             if !p.assets.contains(Asset { name: archive, digest: "sha256:${pin[1]}" }) { return false }
