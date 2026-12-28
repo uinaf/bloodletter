@@ -34,8 +34,7 @@ dir = "test/lab"
 run = [
   "mise run unit:lab",
   "blood build --release -o .blood/lab",
-  ".blood/lab groups > .blood/groups",
-  "xargs -n 1 -P 3 .blood/lab < .blood/groups",
+  "bash ../run-lab-groups.sh",
 ]
 
 [tasks.check-live]
@@ -71,6 +70,7 @@ run = ["blood check", "blood lint", "blood test --release"]
 description = "Check, lint and unit test every package without building release binaries"
 env.BLOOD_NO_VERDICT_CACHE = "1"
 run = [
+  "bash test/ci.sh",
   "mise run unit:wax",
   "mise run check-live",
   "mise run unit:packaging",
@@ -82,6 +82,7 @@ run = [
 description = "Check Blood and run isolated delivery and recovery trials"
 env.BLOOD_NO_VERDICT_CACHE = "1"
 run = [
+  "bash test/ci.sh",
   "mise run unit:wax",
   "mise run build",
   "mise run packaging",
