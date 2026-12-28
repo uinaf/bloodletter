@@ -237,7 +237,8 @@ checks their build attestations before it reserves the tag.
 <details>
 <summary><code>prepare-workflow</code> · Release shared workflows</summary>
 
-Only [uinaf/.github](https://github.com/uinaf/.github) releases without assets.
+Only [uinaf/.github](https://github.com/uinaf/.github) and regular
+[dotfiles](https://github.com/altaywtf/dotfiles) releases publish without assets.
 In a fresh directory with no `input/`, run:
 
 ```sh
@@ -248,6 +249,14 @@ This writes `verified.json` with an empty `assets` array. Pass it and `notes.md`
 to `publish`. Keep the original `notes.md` beside `verified.json` for `inspect`.
 Wax checks the exact release body, immutability, signed source commit and absence
 of uploaded assets.
+
+Dotfiles publishes `v*` from `verify.yml` on main pushes. Its CLI plan also
+bumps patches for `chore`, `build`, `refactor` and `revert`. A separate
+`native.yml` dispatch uses `prepare` with `native/vX.Y.Z`, `SHA256SUMS`, three
+platform archives and their three `.pin` files. Wax checks each pin against
+the version and archive hash, writes `notes.md`, requires matching `verified`
+and `main` heads and publishes with `make_latest=false`. Both paths scan up
+to 50 pages to accommodate the combined release history.
 
 </details>
 

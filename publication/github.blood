@@ -10,9 +10,9 @@ priv struct Context {
 }
 
 priv fn authorized(p: Plan, context: Context) -> bool {
-    valid(p) && context.actions == "true" && context.event == "push" &&
+    valid(p) && context.actions == "true" && context.event == publication_event(p) &&
         context.repo == p.repo && context.sha == p.sha && context.branch == "refs/heads/main" &&
-        context.workflow == "${p.repo}/.github/workflows/release.yml@refs/heads/main"
+        context.workflow == "${p.repo}/.github/workflows/${publisher(p)}@refs/heads/main"
 }
 
 @derive(std.Json)
@@ -20,6 +20,23 @@ priv struct Publication {
     priv name: str
     priv body: str
     priv draft: bool
+}
+
+@derive(std.Json)
+priv struct NativePublication {
+    priv name: str
+    priv body: str
+    priv draft: bool
+    priv make_latest: str
+}
+
+priv fn publication(p: Plan, notes: str) -> str {
+    if native_bootstrap(p) {
+        return std.json.encode(NativePublication {
+            name: "Native bootstrap ${p.tag[8..]}", body: notes.clone(), draft: false, make_latest: "false"
+        })
+    }
+    std.json.encode(Publication { name: p.tag.clone(), body: notes.clone(), draft: false })
 }
 
 priv fn archive_name(name: str) -> bool {
@@ -33,6 +50,11 @@ priv fn checksums(p: Plan, dir: str) -> bool needs { std.sys.Fs } fails { std.sy
         if asset.name == "SHA256SUMS" || asset.name == "checksums.txt" {
             if !list.is_empty() { return false }
             list = asset.name.clone()
+        } else if native_bootstrap(p) && asset.name.ends_with(".pin") {
+            let pin = std.sys.Fs.read_text("$dir/${asset.name}")?.trim().split(" ")
+            if pin.len() != 3 || pin[0] != p.tag[8..] || !sha256_digest("sha256:${pin[2]}") { return false }
+            let platform = asset.name.split(".")[0].clone()
+            if !p.assets.contains(Asset { name: "dotfiles-$platform.tar.gz", digest: "sha256:${pin[1]}" }) { return false }
         } else {
             if !archive_name(asset.name) { return false }
             expected.insert("${asset.digest[7..]}  ${asset.name}")
@@ -40,7 +62,7 @@ priv fn checksums(p: Plan, dir: str) -> bool needs { std.sys.Fs } fails { std.sy
     }
     if list.is_empty() || p.assets.len() < 2 { return false }
     let rows = std.sys.Fs.read_text("$dir/$list")?.lines()
-    if rows.len() != p.assets.len() - 1 { return false }
+    if rows.len() != expected.len() { return false }
     let seen = Set.new<str>()
     for row in rows {
         if !expected.contains(row) || !seen.insert(row.clone()) { return false }
@@ -161,9 +183,13 @@ priv fn start(p: Plan, base: str, owner: str, source: Source) -> Progress needs 
     }
     let body = "{\"ref\":\"refs/tags/${p.tag}\",\"sha\":\"${p.sha}\"}"
     if source is .GitHub {
+        if native_bootstrap(p) && std.json.decode<TagRef>(get("$base/git/ref/heads/verified")?)?.object.sha != p.sha { return .Conflict }
         let head = std.json.decode<TagRef>(get("$base/git/ref/heads/main")?)?
         if head.object.sha.len() != 40 || !in_alphabet(head.object.sha, "0123456789abcdef") { return .Conflict }
-        if head.object.sha != p.sha { return .Superseded }
+        if head.object.sha != p.sha {
+            if native_bootstrap(p) { return .Conflict }
+            return .Superseded
+        }
     }
     let status = write(source, "$base/git/refs", .Create { json: body })?
     if status != "201" { return outcome(status, "201") }
@@ -226,7 +252,8 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source) -> Progress needs { 
     let tag = "$base/git/ref/tags/${p.tag}"
     let seen = Set.new<u64>()
     let found: Option<Release> = .None
-    for page in 1u64..11 {
+    let pages = if p.repo == "altaywtf/dotfiles" { 50u64 } else { 10u64 }
+    for page in 1u64..pages + 1 {
         let suffix = if page == 1 { "" } else { "&page=$page" }
         let releases = std.json.decode<Vec<Release>>(request(source, "$base/releases?per_page=100$suffix", ["--fail"], .Read)?)?
         if releases.len() > 100 { return .Reconcile }
@@ -238,10 +265,10 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source) -> Progress needs { 
             }
         }
         if releases.len() < 100 { break }
-        if page == 10 { return .Reconcile }
+        if page == pages { return .Reconcile }
     }
     let .Some(listed) = found else {
-        if mode == .Reconcile || seen.len() >= 999 { return .Reconcile }
+        if mode == .Reconcile || seen.len() >= pages * 100 - 1 { return .Reconcile }
         if mode != .Start && mode != .Fresh { return .Wait }
         return start(p, base, owner, source)?
     }

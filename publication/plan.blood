@@ -63,16 +63,32 @@ priv fn leaf(s: str) -> bool {
         in_alphabet(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
 }
 
+priv fn native_bootstrap(p: Plan) -> bool {
+    p.repo == "altaywtf/dotfiles" && p.tag.starts_with("native/v")
+}
+
 priv fn workflow_repo(p: Plan) -> bool {
-    p.repo == "uinaf/.github"
+    p.repo == "uinaf/.github" || (p.repo == "altaywtf/dotfiles" && p.tag.starts_with("v"))
+}
+
+priv fn publisher(p: Plan) -> str {
+    if native_bootstrap(p) { return "native.yml" }
+    if p.repo == "altaywtf/dotfiles" { return "verify.yml" }
+    "release.yml"
+}
+
+priv fn publication_event(p: Plan) -> str {
+    if native_bootstrap(p) { "workflow_dispatch" } else { "push" }
 }
 
 priv fn valid_source(p: Plan) -> bool {
     let hex = "0123456789abcdef"
     let repo = p.repo.split("/")
     if !workflow_repo(p) && (repo.len() != 2 || !leaf(repo[0]) || !leaf(repo[1])) { return false }
-    if p.sha.len() != 40 || !in_alphabet(p.sha, hex) || !p.tag.starts_with("v") { return false }
-    let version = p.tag[1..].clone()
+    if p.sha.len() != 40 || !in_alphabet(p.sha, hex) { return false }
+    let tag = if native_bootstrap(p) { p.tag[7..].clone() } else { p.tag.clone() }
+    if !tag.starts_with("v") { return false }
+    let version = tag[1..].clone()
     let parts = version.split(".")
     if parts.len() != 3 { return false }
     for part in parts {
@@ -92,6 +108,12 @@ priv fn valid(p: Plan) -> bool {
     for a in p.assets {
         if !leaf(a.name) || !names.insert(a.name.clone()) { return false }
         if !sha256_digest(a.digest) { return false }
+    }
+    if native_bootstrap(p) {
+        if names.len() != 7 || !names.contains("SHA256SUMS") { return false }
+        for platform in ["Darwin-arm64", "Linux-aarch64", "Linux-x86_64"] {
+            if !names.contains("$platform.pin") || !names.contains("dotfiles-$platform.tar.gz") { return false }
+        }
     }
     !p.assets.is_empty()
 }

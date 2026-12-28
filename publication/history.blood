@@ -72,8 +72,8 @@ priv fn history(p: Plan, run: str, attempt: str, source: Source) -> bool needs {
         let path = "repos/${p.repo}/actions/runs/$run/attempts/$n"
         let prior = std.json.decode<Attempt>(history_read(source, path)?)?
         if "${prior.id}" != run || prior.run_attempt != n || prior.repository.full_name != p.repo ||
-            prior.head_sha != p.sha || prior.head_branch != "main" || prior.event != "push" ||
-            prior.path != ".github/workflows/release.yml" || prior.status != "completed" { return false }
+            prior.head_sha != p.sha || prior.head_branch != "main" || prior.event != publication_event(p) ||
+            prior.path != ".github/workflows/${publisher(p)}" || prior.status != "completed" { return false }
         let page = std.json.decode<Jobs>(history_read(source, "$path/jobs?per_page=100")?)?
         if !skipped_writer(prior, page) || prior.conclusion != "failure" { return false }
     }

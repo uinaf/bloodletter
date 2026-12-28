@@ -103,8 +103,7 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.s
             if !authorized(plan, context) || (std.sys.Env.var("GH_TOKEN") ?? "").is_empty() { return .Usage }
             let notes = std.sys.Fs.read_text("notes.md")?
             if notes.trim().is_empty() { return .Conflict }
-            let publication = Publication { name: plan.tag.clone(), body: notes, draft: false }
-            std.sys.write_text("publication.json", std.json.encode(publication))?
+            std.sys.write_text("publication.json", publication(plan, notes))?
         }
         let source: Source = if args[0] == "publish" { .GitHub } else { .Simulator }
         return publication_result(deliver(plan, run, attempt, source)?)
@@ -157,7 +156,7 @@ Check a release:
 
 Prepare and publish:
   prepare OWNER/REPO TAG COMMIT CHECKSUMS ARCHIVE...
-  prepare-workflow uinaf/.github TAG COMMIT
+  prepare-workflow uinaf/.github|altaywtf/dotfiles TAG COMMIT
   publish                       Run in the serialized GitHub Actions writer
   sign-macos BINARY IDENTIFIER QUILL_PATH
   verify-macos BINARY IDENTIFIER TEAM_ID

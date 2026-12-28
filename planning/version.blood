@@ -20,7 +20,7 @@ priv struct Commit { priv hash: str, priv message: str }
 @derive(Copy)
 priv enum Preset { Angular, Conventional }
 @derive(Copy)
-priv enum Policy { Semver, Cli, App }
+priv enum Policy { Semver, Cli, App, Dotfiles }
 @derive(Copy, std.Eq)
 priv enum Bump { None, Patch, Minor, Major }
 
@@ -84,6 +84,7 @@ priv fn change(message: str, preset: Preset, policy: Policy) -> Bump {
     if prefix.ends_with("!") { return .Major }
     let kind = prefix.split("(")[0].clone()
     if kind == "feat" || kind == "FEAT" { return .Minor }
+    if policy is .Dotfiles && (kind == "chore" || kind == "build" || kind == "refactor" || kind == "revert") { return .Patch }
     if kind == "fix" || kind == "FIX" || kind == "perf" ||
         (policy is .App && kind == "refactor") { return .Patch }
     .None
