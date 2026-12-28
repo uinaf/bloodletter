@@ -1,5 +1,30 @@
 namespace wax
 
+test "configured formula routes bind the declared manifest, target and exact file" {
+    let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"{tag}","notes":"commits","manifest":"SUMS","assets":["mill-{version}-macos-arm64.tar.gz","mill-{version}-linux-arm64.tar.gz","mill-{version}-linux-x86_64.tar.gz"],"package":"","destination":"tools"}]}"#
+    let .Some(track) = selected(config, "stable") else { assert false; return }
+    let grant = Grant { repo: "forge/mill", repositoryId: 12, track: "stable", workflow: "build.yml", event: "push",
+        signer: "forge/mill/.github/workflows/build.yml", operation: "formula", package: "", destination: "tools",
+        target: "coast/homebrew-tools", targetId: 34, path: "Formula/mill.rb" }
+    let rules = Rules { track, grant, binding: text_digest("binding"), policy: text_digest("policy") }
+    let .Some(route) = granted_formula(rules) else { assert false; return }
+    assert formula_target(route, r#"{"full_name":"coast/homebrew-tools","id":34}"#)?
+    assert !formula_target(route, r#"{"full_name":"coast/homebrew-tools","id":34,"id":35}"#)?
+    let p = tap_plan()
+    p.repo = "forge/mill"
+    p.rules = .Some(rules.clone())
+    for i in 0..p.assets.len() { p.assets[i].name = p.assets[i].name.replace("recall", "mill").replace("linux-x64", "linux-x86_64") }
+    p.assets.push(Asset { name: "SUMS", digest: text_digest("checksums") })
+    assert formula_assets(p).contains("mill-0.10.0-linux-x86_64.tar.gz")
+    let current = recall_formula().replace("uinaf/recall", "forge/mill").replace("recall-", "mill-")
+    assert tap(p, current) is .Update { .. }
+    rules.grant.path = "Formula/peer.rb"
+    assert granted_formula(rules).is_none()
+    rules.grant.path = "Formula/mill.rb"
+    rules.track.destination = "peer"
+    assert granted_formula(rules).is_none()
+}
+
 priv fn check_dispatch(routes: [FormulaRoute], tap: str, id: str) fails { std.json.Bad } {
     let workflow = "$tap/.github/workflows/formula.yml@refs/heads/main"
     let caller = FormulaCaller { repo: tap.clone(), event: "workflow_dispatch", workflow: workflow.clone(), id: id.clone() }

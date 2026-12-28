@@ -482,6 +482,13 @@ can dispatch `formula.yml` on main to check the latest immutable `uinaf/wax-cana
 The tap and CLI have different commits. Wax resolves the CLI tag before
 verifying the archives and reads signed history only from the isolated tap.
 
+For a configured main push, pass `"$POLICY" "$BINDING"` after each
+`formula` subcommand. Restore the original binding and notes, supply
+`VERSION` and the pinned owner policy, and keep the same grant through
+readback. The grant must allow `Formula/<repository>.rb` in the exact
+target repository. The stable track supplies the checksum manifest and
+three platform archives. Isolated tap dispatch still uses its existing route.
+
 Run `wax formula route` before checkout. It writes `destination`, `tap` and
 `writer` to `GITHUB_OUTPUT`. [Formula routes](distribution/formula.blood)
 check the caller's repository ID, event and workflow. Every step verifies
