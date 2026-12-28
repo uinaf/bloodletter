@@ -86,23 +86,33 @@ priv struct Retirement {
     priv plan: str
 }
 
-// Only a reviewed, asset-free legacy draft can reserve a version this way.
-priv fn retired_draft(c: Candidate, dir: str, r: Retirement) -> bool needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
-    if r.repo != c.repo || r.sha.len() != 40 || !in_alphabet(r.sha, "0123456789abcdef") ||
-        r.id == 0 || !valid_run(r.run) || !sha256_digest(r.plan) || r.sha == c.sha { return false }
+priv fn valid_retirement(repo: str, r: Retirement) -> bool {
+    r.repo == repo && repository_name(repo) && r.sha.len() == 40 && in_alphabet(r.sha, "0123456789abcdef") &&
+        r.id != 0 && valid_run(r.run) && sha256_digest(r.plan) &&
+        numeric_tag(r.tag) && stable_version(r.tag[1..]).len() == 3 &&
+        numeric_tag(r.previous) && stable_version(r.previous[1..]).len() == 3 &&
+        blocks_release(r.tag, stable_version(r.previous[1..]))
+}
+
+priv fn retired_tag(c: Candidate, dir: str, r: Retirement) -> bool needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    if r.sha == c.sha { return false }
     let base = git(dir, ["rev-parse", "refs/tags/${r.previous}^{commit}"])?.trim()
     if base == r.sha || git(dir, ["merge-base", base.clone(), r.sha.clone()])?.trim() != base { return false }
     let remote = std.json.decode<TagRef>(get("repos/${c.repo}/git/ref/tags/${r.tag}")?)?
     if remote.object.sha != r.sha || git(dir, ["rev-parse", "refs/tags/${r.tag}"])?.trim() != r.sha ||
         git(dir, ["merge-base", r.sha.clone(), c.sha.clone()])?.trim() != r.sha { return false }
-    let draft = std.json.decode<Release>(get("repos/${c.repo}/releases/${r.id}")?)?
+    true
+}
+
+priv fn retired_draft(r: Retirement) -> bool needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let draft = std.json.decode<Release>(get("repos/${r.repo}/releases/${r.id}")?)?
     draft.id == r.id && draft.tag_name == r.tag && draft.target_commitish == r.sha &&
         draft.draft && !draft.immutable && !draft.prerelease && draft.assets.is_empty() &&
         draft.author.login == "github-actions[bot]" &&
         draft.body == "<!-- bloodletter:${r.repo}:${r.tag}:${r.sha}:${r.run}:${r.plan} -->"
 }
 
-priv fn release_history(c: Candidate, dir: str, retirement: Option<Retirement> = .None) -> HistoryDecision needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+priv fn release_history(c: Candidate, dir: str, retirement: Option<Retirement> = .None, defer_draft: bool = false) -> HistoryDecision needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     let latest = std.json.decode<Predecessor>(get("repos/${c.repo}/releases/latest")?)?
     let tag = latest.tag_name.clone()
     if !latest.immutable || latest.draft || latest.prerelease || !numeric_tag(tag) {
@@ -111,9 +121,7 @@ priv fn release_history(c: Candidate, dir: str, retirement: Option<Retirement> =
     let version = stable_version(tag[1..])
     if version.len() != 3 { return .Blocked { reason: "Invalid stable release version." } }
     if retirement is .Some(r) {
-        if r.repo != c.repo || !numeric_tag(r.tag) || stable_version(r.tag[1..]).len() != 3 ||
-            !numeric_tag(r.previous) || stable_version(r.previous[1..]).len() != 3 ||
-            !blocks_release(r.tag, stable_version(r.previous[1..])) {
+        if !valid_retirement(c.repo, r) {
             return .Blocked { reason: "Invalid retired release range." }
         }
     }
@@ -124,7 +132,7 @@ priv fn release_history(c: Candidate, dir: str, retirement: Option<Retirement> =
     for other in git(dir, ["tag", "--list"])?.lines() {
         if blocks_release(other, version) {
             if retirement is .Some(r) {
-                if r.previous == tag && other == r.tag && retired_draft(c, dir, r)? {
+                if r.previous == tag && other == r.tag && retired_tag(c, dir, r)? && (defer_draft || retired_draft(r)?) {
                     matched = true
                     continue
                 }
