@@ -397,6 +397,18 @@ priv fn reservation_matches(p: Plan, r: Retirement, listed: Option<Release>, sou
         stable_version(latest.tag_name[1..]).len() != 3 { return false }
     if !p.recovering { return blocks_release(latest.tag_name, stable_version(r.tag[1..])) }
     if latest.tag_name != r.previous || !blocks_release(p.tag, stable_version(r.tag[1..])) || p.sha == r.sha { return false }
+    let refs = std.json.Cursor.new(read_release(mut budget, source, "$base/git/matching-refs/tags/v", ["--fail"])?)
+    let previous = stable_version(r.previous[1..])
+    let predecessor = false
+    let reserved = false
+    while refs.next_elem()? is .Some(item) {
+        let name = item.field("ref")?.as_str()?
+        if !name.starts_with("refs/tags/v") { return false }
+        if name == "refs/tags/${r.previous}" { predecessor = true }
+        if name == "refs/tags/${r.tag}" { reserved = true }
+        else if blocks_release(name[10..], previous) { return false }
+    }
+    if !predecessor || !reserved { return false }
     let tag = std.json.decode<TagRef>(read_release(mut budget, source, "$base/git/ref/tags/${r.tag}", ["--fail"])?)?
     if tag.object.sha != r.sha { return false }
     if r.id == 0 { return listed.is_none() }
@@ -448,6 +460,9 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source, mut budget: Publicat
                 found = .Some(std.json.decode<Release>(std.text.from_utf8_slice(item.raw()?)?)?)
             }
             if reservation is .Some(r) {
+                if p.recovering && name != r.tag && name != p.tag && blocks_release(name, stable_version(r.previous[1..])) {
+                    return .Conflict
+                }
                 if p.recovering && (name == r.tag || id == r.id) {
                     if retired.is_some() { return .Conflict }
                     retired = .Some(std.json.decode<Release>(std.text.from_utf8_slice(item.raw()?)?)?)

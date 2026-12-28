@@ -109,6 +109,11 @@ priv fn successor(state: str) needs { Host } fails { std.sys.IoError, std.Malfor
         }
         s.reserved_draft = draft.clone()
     }
+    for fault in ["late draft", "late tag"] {
+        s.fault = fault.clone()
+        act(mut s, run, "conflict")?
+    }
+    s.fault = ""
     assert s.tag_requests == 0 && s.requests.is_empty()
     act(mut s, run, "complete")?
     assert s.tag_requests == 1 && s.requests.len() == 6 && s.release.immutable && s.release.assets.len() == 4

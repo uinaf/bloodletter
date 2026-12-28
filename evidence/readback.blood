@@ -20,10 +20,7 @@ priv fn verify_track(pin: str, binding: str, plan: str, historical: bool) -> Out
     let operation = if bound.track.assets.is_empty() { "empty" } else { "publish" }
     for g in policy.grants {
         if g.repo != p.repo || g.track != bound.track.name || g.operation != operation || g.package != bound.track.package { continue }
-        if bound.binding.recovery is .Some(recovery) {
-            let .Some(r) = g.retirement else { continue }
-            if recovery.policy != pin || recovery.tag != r.tag || recovery.previous != r.previous { continue }
-        }
+        if !recovery_matches(bound, g, pin) { continue }
         if !identity(g.repo, g.repositoryId)? { continue }
         p.rules = .Some(Rules { track: bound.track, grant: g.clone(), policy: pin.clone(), binding: binding.clone() })
         return inspect(p, bound.notes, "received", historical)?

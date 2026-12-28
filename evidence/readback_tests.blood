@@ -78,6 +78,22 @@ test "portable track readback checks the pinned inputs and signer without granti
     }
 }
 
+test "secondary tracks cannot use a retirement grant even for historical verification" {
+    let config = r#"{"version":1,"tracks":[{"name":"main","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"{tag}","notes":"commits","manifest":"","assets":[],"package":"","destination":""}]}"#
+    let .Some(track) = selected(config, "main") else { assert false; return }
+    let sha = example().sha.clone()
+    let hash = text_digest("original")
+    let grant = Grant { repo: "org/tool", repositoryId: 789, track: "main", workflow: "release.yml", event: "push",
+        signer: "", operation: "empty", package: "", destination: "", target: "", targetId: 0, path: "",
+        retirement: .Some(Retirement { repo: "org/tool", previous: "v1.0.0", tag: "v1.1.0", sha: sha.clone(), run: "19",
+            id: 0, plan: hash.clone(), binding: .Some(hash.clone()), policy: .Some(hash.clone()), assets: .Some([]) }) }
+    let binding = Binding { repo: "org/tool", sha, tag: "v1.1.1", track: "main", configuration: text_digest(config), notes: hash.clone() }
+    let bound = BoundTrack { track, binding, notes: "original" }
+    assert valid_grant(grant) && recovery_matches(bound, grant, hash)
+    bound.track.latest = false
+    assert !recovery_matches(bound, grant, hash)
+}
+
 test "secondary tracks must differ from latest by both release ID and tag" {
     for fault in ["ok", "newer"] {
         provide { std.sys.Process.Test, TrackFixture("", fault.clone()) } {

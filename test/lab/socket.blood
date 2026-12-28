@@ -53,6 +53,10 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
     }
     if s.read_error { return read_failure(fd, 503)? }
     if !s.reserved_sha.is_empty() {
+        if path == "$base/git/matching-refs/tags/v" {
+            let extra = if s.fault == "late tag" { ",{\"ref\":\"refs/tags/v1.3.2\"}" } else { "" }
+            return reply(fd, 200, "[{\"ref\":\"refs/tags/v1.2.3\"},{\"ref\":\"refs/tags/v1.3.0\"}$extra]")?
+        }
         if path == "$base/releases/latest" {
             if s.release.immutable && !s.changes.is_empty() { return reply(fd, 200, std.json.encode(s.release))? }
             return reply(fd, 200, r#"{"tag_name":"v1.2.3","draft":false,"prerelease":false,"immutable":true}"#)?
