@@ -34,19 +34,41 @@ priv fn formula_file(dir: str, file: str) -> bool needs { std.sys.Fs } fails { s
 priv struct FormulaAudit { priv proposal: str, priv original: str }
 priv struct TapCommit { priv path: str, priv oid: str, priv base: str, priv blob: str }
 
-priv fn formula_tap(repo: str) -> str {
-    if repo == "uinaf/wax-canary" { "uinaf/homebrew-wax-canary" } else { "uinaf/homebrew-tap" }
+priv struct FormulaRoute { priv source: str, priv destination: str }
+priv struct FormulaCaller { priv repo: str, priv event: str, priv workflow: str, priv id: str }
+
+priv fn formula_routes() -> Vec<FormulaRoute> {
+    [
+        FormulaRoute { source: "uinaf/recall", destination: "uinaf/homebrew-tap" },
+        FormulaRoute { source: "uinaf/git-ship", destination: "uinaf/homebrew-tap" }
+    ]
 }
 
-priv fn formula_source(caller: str, event: str, workflow: str, id: str) -> str {
-    if caller == "uinaf/homebrew-wax-canary" && id == "1514157212" && event == "workflow_dispatch" &&
-        workflow == "$caller/.github/workflows/formula.yml@refs/heads/main" { return "uinaf/wax-canary" }
-    if (caller == "uinaf/recall" || caller == "uinaf/git-ship") && event == "push" &&
-        workflow == "$caller/.github/workflows/release.yml@refs/heads/main" { return caller.clone() }
-    ""
+priv fn formula_route(routes: [FormulaRoute], caller: FormulaCaller) -> Option<FormulaRoute> {
+    if caller.repo == "uinaf/homebrew-wax-canary" && caller.id == "1514157212" && caller.event == "workflow_dispatch" &&
+        caller.workflow == "${caller.repo}/.github/workflows/formula.yml@refs/heads/main" {
+        return .Some(FormulaRoute { source: "uinaf/wax-canary", destination: caller.repo.clone() })
+    }
+    if caller.event != "push" || caller.workflow != "${caller.repo}/.github/workflows/release.yml@refs/heads/main" { return .None }
+    let selected: Option<FormulaRoute> = .None
+    for route in routes {
+        if route.source != caller.repo { continue }
+        if selected.is_some() { return .None }
+        selected = .Some(route.clone())
+    }
+    selected
 }
 
-priv fn formula_stage(p: Plan, file: str, audit: FormulaAudit, output: str, dir: str = "homebrew-tap") -> Outcome needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+priv fn formula_checkout(dir: str, route: FormulaRoute) -> bool needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let expected = "https://github.com/${route.destination}"
+    let origin = git(dir, ["remote", "get-url", "--all", "origin"])?
+    if origin != "$expected\n" && origin != "$expected.git\n" { return false }
+    git(dir, ["remote", "get-url", "--push", "--all", "origin"])? == origin
+}
+
+priv fn formula_stage(p: Plan, route: FormulaRoute, audit: FormulaAudit, output: str, dir: str = "homebrew-tap") -> Outcome needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+    if p.repo != route.source || !formula_checkout(dir, route)? { return .Conflict }
+    let file = "${route.source.split("/")[1]}.rb"
     let path = "Formula/$file"
     let base = git(dir, ["rev-parse", "HEAD"])?.trim()
     if base.len() != 40 || !in_alphabet(base, "0123456789abcdef") ||
@@ -73,7 +95,7 @@ priv fn formula_stage(p: Plan, file: str, audit: FormulaAudit, output: str, dir:
             if git(dir, ["diff", "--cached", "--name-only"])? != "$path\n" ||
                 git(dir, ["show", ":$path"])? != bytes { return .Conflict }
         } else {
-            let remote = formula_tap(p.repo)
+            let remote = route.destination.clone()
             let history = get("repos/$remote/commits?path=$path&sha=$base&per_page=1")?
             let item = std.json.Cursor.new(history).index(0)?
             let oid = item.field("sha")?.as_str()?
@@ -109,35 +131,42 @@ priv fn formula_commit(text: str, expected: TapCommit) -> bool fails { std.json.
         file.field("sha")?.as_str()? == expected.blob && !files.next_elem()?.is_some()
 }
 
-priv fn formula_readback(remote: str, file: str, audited: str) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+priv fn formula_readback(route: FormulaRoute, audited: str) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     let oid = std.sys.Env.var("TAP_OID") ?? ""
     let base = std.sys.Env.var("BASE") ?? ""
     for hash in [oid.clone(), base.clone()] {
         if hash.len() != 40 || !in_alphabet(hash, "0123456789abcdef") { return .Usage }
     }
+    if !formula_checkout("homebrew-tap", route)? { return .Conflict }
+    let file = "${route.source.split("/")[1]}.rb"
     let path = "Formula/$file"
     if !formula_file("homebrew-tap", file)? { return .Conflict }
     let bytes = git("homebrew-tap", ["show", ":$path"])?
     if std.enc.base64_str(bytes, .Standard) != audited { return .Conflict }
     let blob = git("homebrew-tap", ["rev-parse", ":$path"])?.trim()
     let expected = TapCommit { path, oid: oid.clone(), base, blob }
-    if !formula_commit(get("repos/$remote/commits/$oid")?, expected)? { return .Conflict }
+    if !formula_commit(get("repos/${route.destination}/commits/$oid")?, expected)? { return .Conflict }
     .Complete
 }
 
 priv fn formula_delivery(mode: str) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
-    let repo = formula_source(std.sys.Env.var("GITHUB_REPOSITORY") ?? "", std.sys.Env.var("GITHUB_EVENT_NAME") ?? "",
-        std.sys.Env.var("GITHUB_WORKFLOW_REF") ?? "", std.sys.Env.var("GITHUB_REPOSITORY_ID") ?? "")
+    let caller = FormulaCaller {
+        repo: std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
+        event: std.sys.Env.var("GITHUB_EVENT_NAME") ?? ""
+        workflow: std.sys.Env.var("GITHUB_WORKFLOW_REF") ?? ""
+        id: std.sys.Env.var("GITHUB_REPOSITORY_ID") ?? ""
+    }
+    let .Some(route) = formula_route(formula_routes(), caller) else { return .Usage }
+    let repo = route.source.clone()
     let sha = std.sys.Env.var("GITHUB_SHA") ?? ""
     let version = std.sys.Env.var("VERSION") ?? ""
     let .Some(output) = std.sys.Env.var("GITHUB_OUTPUT") else { return .Usage }
     let p = Plan { repo: repo.clone(), tag: "v$version", sha, assets: [] }
-    if repo.is_empty() || !valid_source(p) ||
+    if !valid_source(p) ||
         stable_version(version).len() != 3 || (std.sys.Env.var("GITHUB_ACTIONS") ?? "") != "true" ||
         (std.sys.Env.var("GITHUB_REF") ?? "") != "refs/heads/main" { return .Usage }
     let audited = std.sys.Env.var("PROPOSAL") ?? ""
-    let file = "${repo.split("/")[1]}.rb"
-    if mode == "readback" { return formula_readback(formula_tap(repo), file, audited)? }
+    if mode == "readback" { return formula_readback(route, audited)? }
     if mode == "prepare" {
         if !audited.is_empty() { return .Usage }
     } else if mode != "stage" || audited.is_empty() { return .Usage }
@@ -162,5 +191,5 @@ priv fn formula_delivery(mode: str) -> Outcome needs { std.sys.Env, std.sys.Proc
         if fresh != .Complete { return fresh }
     }
     let audit = FormulaAudit { proposal: audited, original }
-    formula_stage(verified, file, audit, output)?
+    formula_stage(verified, route, audit, output)?
 }

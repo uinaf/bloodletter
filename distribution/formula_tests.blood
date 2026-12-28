@@ -3,17 +3,101 @@ namespace wax
 test "only the isolated tap dispatch can select the canary release" {
     let tap = "uinaf/homebrew-wax-canary"
     let workflow = "$tap/.github/workflows/formula.yml@refs/heads/main"
-    let source = formula_source(tap, "workflow_dispatch", workflow, "1514157212")
-    assert source == "uinaf/wax-canary" && formula_tap(source) == tap
-    assert formula_source(tap, "push", workflow, "1514157212").is_empty()
-    assert formula_source(tap, "workflow_dispatch", workflow, "1").is_empty()
-    assert formula_source(source, "workflow_dispatch", workflow, "1514157212").is_empty()
-    assert formula_source(tap, "workflow_dispatch", workflow.replace("main", "other"), "1514157212").is_empty()
+    let routes = formula_routes()
+    let caller = FormulaCaller { repo: tap.clone(), event: "workflow_dispatch", workflow: workflow.clone(), id: "1514157212" }
+    let .Some(route) = formula_route(routes, caller) else { assert false; return }
+    assert route.source == "uinaf/wax-canary" && route.destination == tap
+    caller.event = "push"
+    assert !formula_route(routes, caller).is_some()
+    caller.event = "workflow_dispatch"
+    caller.id = "1"
+    assert !formula_route(routes, caller).is_some()
+    caller.id = "1514157212"
+    caller.repo = route.source.clone()
+    assert !formula_route(routes, caller).is_some()
+    caller.repo = tap.clone()
+    caller.workflow = workflow.replace("main", "other")
+    assert !formula_route(routes, caller).is_some()
     for repo in ["uinaf/recall", "uinaf/git-ship"] {
         let release = "$repo/.github/workflows/release.yml@refs/heads/main"
-        assert formula_source(repo, "push", release, "") == repo
-        assert formula_tap(repo) == "uinaf/homebrew-tap"
-        assert formula_source(repo, "workflow_dispatch", release, "1514157212").is_empty()
+        let push = FormulaCaller { repo: repo.clone(), event: "push", workflow: release, id: "" }
+        let .Some(target) = formula_route(routes, push) else { assert false; return }
+        assert target.source == repo && target.destination == "uinaf/homebrew-tap"
+        push.event = "workflow_dispatch"
+        push.id = "1514157212"
+        assert !formula_route(routes, push).is_some()
+    }
+}
+
+priv fn fixture_commit(dir: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = git(dir, ["-c", "user.email=test@example.org", "-c", "user.name=Fixture", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"])?
+}
+
+test "independent formula callers deliver only to their own taps" {
+    let routes = [
+        FormulaRoute { source: "fixture-east/recall", destination: "east-packages/homebrew-tools" },
+        FormulaRoute { source: "fixture-west/recall", destination: "west-packages/homebrew-tools" }
+    ]
+    provide { std.sys.Host } {
+        let work = std.r#test.TempDir.new()?
+        defer work.close()?
+        let path = "Formula/recall.rb"
+        for i in 0..2 {
+            let caller = routes[i].source.clone()
+            let workflow = "$caller/.github/workflows/release.yml@refs/heads/main"
+            let other = routes[1 - i].clone()
+            let push = FormulaCaller { repo: caller.clone(), event: "push", workflow, id: "" }
+            let .Some(route) = formula_route(routes, push) else { assert false; return }
+            assert route.destination == routes[i].destination
+            assert !formula_route(formula_routes(), push).is_some()
+            let ambiguous = [route.clone(), FormulaRoute { source: caller.clone(), destination: other.destination.clone() }]
+            assert !formula_route(ambiguous, push).is_some()
+            push.repo = other.source.clone()
+            assert !formula_route(routes, push).is_some()
+            let dir = work.join("checkout-$i")?
+            let output = work.join("output-$i")?
+            let dest = work.join("tap-$i")?
+            std.sys.Fs.make_dir_all("$dir/Formula")?
+            std.sys.Fs.make_dir_all(dest)?
+            std.sys.write_text(output, "")?
+            let p = tap_plan()
+            p.repo = caller.clone()
+            let current = recall_formula().replace("uinaf/recall", caller)
+            std.sys.write_text("$dir/$path", current)?
+            let _ = git(dir, ["init", "-q"])?
+            let _ = git(dir, ["add", path.clone()])?
+            fixture_commit(dir)?
+            let original = git(dir, ["rev-parse", "HEAD:$path"])?.trim()
+            let .Update { formula } = tap(p, current) else { assert false; return }
+            let audit = FormulaAudit { original: original.clone(), proposal: std.enc.base64_str(formula, .Standard) }
+            let url = "https://github.com/${route.destination}.git"
+            let wrong = "https://github.com/${other.destination}.git"
+            let _ = git(dir, ["remote", "add", "origin", wrong.clone()])?
+            assert formula_stage(p, route, audit, output, dir)? == .Conflict
+            let _ = git(dir, ["remote", "set-url", "origin", url.clone()])?
+            let _ = git(dir, ["remote", "set-url", "--push", "origin", wrong.clone()])?
+            assert formula_stage(p, route, audit, output, dir)? == .Conflict
+            let _ = git(dir, ["config", "--unset", "remote.origin.pushurl"])?
+            let swapped = FormulaAudit { original, proposal: std.enc.base64_str(formula.replace(caller, other.source), .Standard) }
+            assert formula_stage(p, route, swapped, output, dir)? == .Conflict
+            assert formula_stage(p, other, audit, output, dir)? == .Conflict
+            assert git(dir, ["status", "--porcelain"])?.is_empty()
+            assert std.sys.Fs.read_text(output)?.is_empty()
+            assert formula_stage(p, route, audit, output, dir)? == .Complete
+            fixture_commit(dir)?
+            let _ = git(dest, ["init", "--bare", "-q"])?
+            let _ = git(dir, ["-c", "protocol.https.allow=never", "-c", "protocol.file.allow=always",
+                "-c", "url.$dest.insteadOf=$url", "push", "origin", "HEAD:refs/heads/main"])?
+        }
+        for i in 0..2 {
+            let dest = work.join("tap-$i")?
+            let delivered = git(dest, ["show", "refs/heads/main:$path"])?
+            let p = tap_plan()
+            p.repo = routes[i].source.clone()
+            assert tap(p, delivered) == .Current
+            p.repo = routes[1 - i].source.clone()
+            assert tap(p, delivered) == .Conflict
+        }
     }
 }
 
@@ -55,19 +139,21 @@ test "formula stage refuses an altered proposal or changed template before touch
         let file = "Formula/recall.rb"
         std.sys.write_text("$dir/$file", recall_formula())?
         let _ = git(dir, ["init", "-q"])?
+        let route = formula_routes()[0].clone()
+        let _ = git(dir, ["remote", "add", "origin", "https://github.com/uinaf/homebrew-tap"])?
         let _ = git(dir, ["add", file.clone()])?
-        let _ = git(dir, ["-c", "user.email=test@example.org", "-c", "user.name=Fixture", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"])?
+        fixture_commit(dir)?
         let blob = git(dir, ["rev-parse", "HEAD:$file"])?.trim()
         let p = tap_plan()
         let .Update { formula } = tap(p, recall_formula()) else { assert false; return }
         let proposal = std.enc.base64_str(formula, .Standard)
         for audit in [FormulaAudit { proposal: "wrong", original: blob.clone() }, FormulaAudit { proposal: proposal.clone(), original: "wrong" }] {
-            assert formula_stage(p, "recall.rb", audit, output, dir)? == .Conflict
+            assert formula_stage(p, route, audit, output, dir)? == .Conflict
             assert git(dir, ["status", "--porcelain"])?.is_empty()
             assert std.sys.Fs.read_text(output)?.is_empty()
         }
         let accepted = FormulaAudit { proposal, original: blob }
-        assert formula_stage(p, "recall.rb", accepted, output, dir)? == .Complete
+        assert formula_stage(p, route, accepted, output, dir)? == .Complete
         assert git(dir, ["show", ":$file"])? == formula
         assert std.sys.Fs.read_text(output)?.starts_with("state=changed\n")
     }
