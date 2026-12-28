@@ -331,6 +331,13 @@ draft `id`, original `run` (string) and `plan` (`sha256:` digest) independently
 of the live draft. Wax checks the original marker, both tag refs, ancestry and
 draft state. Other outstanding tags still block planning.
 
+GitHub can deny a read-only Actions token access to an unpublished draft.
+In that case use `plan cli CHECKOUT --reserved "$RETIRED"` for the public
+history checks and run `wax check-retired "$RETIRED"` in the protected
+writer immediately before `wax publish`. Supply the same reviewed record to
+both steps. The second command checks the live tag and private draft again
+and must succeed before publishing. Keep the planner read-only.
+
 Only changes since the reserved tag trigger a release and determine the bump.
 Notes include everything since the last published release. For example, after
 retiring `v1.3.0`, a CI change skips and a fix publishes `v1.3.1`. Remove the
