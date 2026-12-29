@@ -14,7 +14,25 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  setup:
+    needs: verify
+    if: needs.verify.outputs.docs != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./setup/pinned
+      - run: test "$(wax --version)" = "wax 1.0.1"
+      - run: bash test/setup.sh
+
   verify:
+    outputs:
+      docs: ${{ steps.scope.outputs.docs }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
