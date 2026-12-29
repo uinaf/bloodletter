@@ -1,6 +1,6 @@
 namespace lab
 
-priv bundle Meter = { Host, std.sys.Clock }
+priv bundle Meter = { Host }
 
 priv fn median(values: Vec<i64>) -> i64 {
     (values[14] + values[15]) / 2

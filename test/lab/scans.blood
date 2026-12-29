@@ -9,13 +9,17 @@ priv fn inventory_counts(s: Lab, allowed: bool, start: u64 = 0) needs { Host } f
     let pages = 0u64
     let assets = s.plan.assets.len()
     let stopped_at_patch = s.status != 0 || s.fault == "after success"
-    let scans = if !allowed { 1u64 } else if stopped_at_patch { assets + 2 } else { assets + 3 }
-    for scan in 0..scans {
+    let steps = if !allowed { 1u64 } else if stopped_at_patch { assets + 2 } else { assets + 3 }
+    let scans = 0u64
+    for scan in 0..steps {
         let size = if scan == 0 { s.existing } else { s.existing + 1 }
         let count = if !allowed && size % 100 == 0 { size / 100 } else { size / 100 + 1 }
-        pages += count
-        expected.push(list.clone())
-        for page in 2..count + 1 { expected.push("$list&page=$page") }
+        if scan <= 1 || scan > assets {
+            scans += 1
+            pages += count
+            expected.push(list.clone())
+            for page in 2..count + 1 { expected.push("$list&page=$page") }
+        }
         if !allowed { break }
         if scan == 0 {
             if s.event == "workflow_dispatch" { expected.push("GET $base/git/ref/heads/verified") }
@@ -58,6 +62,44 @@ priv fn inventory_counts(s: Lab, allowed: bool, start: u64 = 0) needs { Host } f
     }
 }
 
+priv fn upload_checks() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    for n in [875u64, 1u64, 99u64] {
+        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        defer temp.close()?
+        let s = profile(temp.path(), true)?
+        s.existing = n
+        let run = writer(s)?
+        act(mut s, run, "complete")?
+        inventory_counts(s, true)?
+        assert s.traffic.len() == (if n == 875 { 84 } else if n == 99 { 55 } else { 52 })
+        verify_changes(s, 9)
+        attestations(s)?
+    }
+    upload_faults()?
+    for fault in ["draft busy", "draft 404 deleted", "draft 404 replaced", "draft 404 transient"] {
+        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        defer temp.close()?
+        let s = profile(temp.path(), true)?
+        s.existing = 875
+        s.fault = fault.clone()
+        let run = writer(s)?
+        if fault == "draft busy" {
+            act(mut s, run, "complete")?
+            assert s.injected && s.tag_requests == 1 && s.traffic.len() == 85
+            assert s.traffic[s.lag_at] == "GET /repos/${s.plan.repo}/releases/${s.release.id}"
+            verify_changes(s, 9)
+            continue
+        }
+        let deleted = fault == "draft 404 deleted"
+        let transient = fault == "draft 404 transient"
+        act(mut s, run, if deleted { "reconcile" } else if transient { "complete" } else { "conflict" })?
+        assert s.injected && s.tag_requests == 1
+        verify_changes(s, if transient { 9 } else { 4 })
+        assert s.traffic.slice(s.lag_at, s.lag_at + 9) == listing(s)
+        assert std.sys.Fs.read_text("${s.dir}/waits")? == (if deleted { "1 2 4 " } else { "1 " })
+    }
+}
+
 priv fn scans() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     // The same inventory fits an empty release but cannot cover seven
     // assets and three final-detail retries with redirected downloads.
@@ -80,6 +122,34 @@ priv fn scans() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overf
         assert s.tag_requests == (if allowed { 1 } else { 0 })
         verify_changes(s, if allowed { 2 } else { 0 })
         if allowed { assert !s.release.draft && s.release.immutable && s.release.body == s.notes }
+    }
+}
+
+priv fn upload_faults() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    for fault in ["late duplicate", "upload tag moved", "upload owner changed", "upload stale count", "loss", "draft forbidden"] {
+        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        defer temp.close()?
+        let s = profile(temp.path(), true)?
+        s.existing = 875
+        s.fault = fault.clone()
+        if fault == "loss" { s.boundary = 4 }
+        let run = writer(s)?
+        let stale = fault == "upload stale count"
+        act(mut s, run, if stale { "complete" } else if fault == "loss" || fault == "draft forbidden" { "unresolved" } else { "conflict" })?
+        assert s.tag_requests == 1 && (s.injected || fault == "loss")
+        verify_changes(s, if stale { 9 } else if fault == "late duplicate" { 8 } else { 4 })
+        assert s.release.draft != stale && s.release.immutable == stale
+        if stale {
+            assert s.traffic.slice(s.lag_at, s.lag_at + 9) == listing(s)
+            assert std.sys.Fs.read_text("${s.dir}/waits")? == "1 "
+        }
+        if fault == "loss" {
+            let start = s.traffic.len()
+            seed(mut s, 1, "writer failed")
+            act(mut s, retry_writer(run, "2"), "reconcile")?
+            inspection(s, start, "failed")
+            verify_changes(s, 4)
+        }
     }
 }
 

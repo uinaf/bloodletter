@@ -1,6 +1,6 @@
 namespace lab
 
-priv bundle Host = { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Env, std.sys.Stdio }
+priv bundle Host = { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Env, std.sys.Stdio, std.sys.Clock }
 
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     provide { std.sys.Host } {
@@ -29,7 +29,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, std.js
     }
 }
 
-priv fn run_lab() -> u8 needs { Host, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+priv fn run_lab() -> u8 needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     let args = std.os.args()
     let exe = (std.os.argv0_bytes() ?? std.bytes.Bytes.new()).to_str()?
     if std.sys.Env.var("TAP_LAB") is .Some(sha) && (exe == "gh" || exe.ends_with("/gh")) {
@@ -56,7 +56,8 @@ priv fn run_lab() -> u8 needs { Host, std.sys.Clock } fails { std.sys.IoError, s
     if exe == "gh" || exe.ends_with("/gh") { return transport(true, move args)? }
     if args == ["measure"] { return measure_planner()? }
     if args == ["publisher-sample"] { return publisher_sample()? }
-    let groups: Vec<str> = ["planner", "first-release", "registry", "npm", "tap", "publish", "insertion", "scans", "attempts", "recovery", "orders", "delivery", "boundary"]
+    if args == ["publisher-profile"] { return publisher_profile()? }
+    let groups: Vec<str> = ["planner", "first-release", "registry", "npm", "tap", "publish", "insertion", "scans", "uploads", "attempts", "recovery", "orders", "delivery", "boundary"]
     if args == ["groups"] {
         std.sys.Stdio.write_out("${std.text.join(groups, "\n")}\n")?
         return 0
@@ -74,6 +75,7 @@ priv fn run_lab() -> u8 needs { Host, std.sys.Clock } fails { std.sys.IoError, s
     if args.is_empty() || args[0] == "publish" { publish()? }
     if args.is_empty() || args[0] == "insertion" { insertion()? }
     if args.is_empty() || args[0] == "scans" { scans()? }
+    if args.is_empty() || args[0] == "uploads" { upload_checks()? }
     if args.is_empty() || args[0] == "attempts" { attempts()? }
     if args.is_empty() || args[0] == "recovery" { recovery()? }
     if args.is_empty() || args[0] == "orders" { orders()? }

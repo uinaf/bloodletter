@@ -111,6 +111,9 @@ priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, 
             assert options.slice(0, 4) == ["--retry", "2", "--retry-max-time", "5"]
             let read = options.slice(4, options.len())
             if npm { assert read == ["--write-out", ":%{http_code}"] }
+            else if read == ["-o", "response", "-w", "%{http_code}"] {
+                assert path.starts_with("/repos/$repo/releases/") && !path.contains("/assets/")
+            }
             else { assert read == ["--fail"] || read == ["--fail", "-H", "Accept: application/octet-stream", "-o", "download", "--location", "--max-redirs", "3"] }
         }
     }
@@ -119,6 +122,12 @@ priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, 
     args.push("github.sock")
     args.push("http://localhost$path")
     let cmd = std.sys.command("/usr/bin/curl")
+    if std.sys.Env.var("LAB_LATENCY").is_some() {
+        let delay = std.sys.command("/bin/sleep")
+        delay.args = ["0.075"]
+        delay.timeout_ns = 2000000000
+        assert std.sys.Process.run_status(delay)?.status == .Code { code: 0 }
+    }
     cmd.timeout_ns = 13_000_000_000
     cmd.args = move args
     cmd.stdout = .Inherit
@@ -193,6 +202,10 @@ priv fn archive_trials(name: str) needs { Host } fails { std.sys.IoError, std.Ma
         let want = if s.boundary > 0 { "unresolved" } else if scenario == "success" || scenario == "advance main" { "complete" }
             else if scenario == "stale" { "superseded" } else { "conflict" }
         act(mut s, first, want)?
+        if scenario == "success" {
+            // Four one-page scans, twelve fixed requests, five per asset.
+            check(s, s.traffic.len() == 16 + 5 * s.plan.assets.len(), "unexpected publication request count")
+        }
         if scenario == "advance main" { check(s, s.main_sha != s.tag && s.tag == s.plan.sha, "tag did not preserve planned SHA") }
         let writes: u64 = if scenario == "stale" { 0 } else if scenario == "changed draft" { 1 }
             else if s.damage { total - 1 } else if scenario == "lost upload" { 2 } else { total }

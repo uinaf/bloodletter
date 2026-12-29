@@ -479,6 +479,18 @@ skipped the writer. Otherwise it can only confirm a completed release.
 If the writer failed during setup, even before a write, a retry only reads.
 If no tag or draft exists, the next eligible push can publish the pending changes.
 
+For a configured release with assets, Wax scans the release list before
+creating the tag, before the first upload, before publishing and after
+publication. Between uploads it checks the tag and reads the same private
+draft by ID. Its owner, marker, source and uploaded assets must still
+match. A stale read requires a full scan before another upload. First
+releases and retirement recovery keep scanning before every upload.
+
+A second draft for the same tag can appear during uploads. Wax may finish
+uploading to its original draft before detecting the duplicate. A duplicate
+visible in the pre-publication scan blocks publication. A transient duplicate
+between scans can go unseen. GitHub pagination does not provide a snapshot.
+
 Wax discards overlapping release pages and starts again at page one. All
 visibility checks share three retries (1, 2 and 4 seconds). The publisher
 reserves up to 2,400 reads for the release transaction, counting possible

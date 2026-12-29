@@ -37,6 +37,8 @@ priv struct Lab {
     priv event: str = "push"
     priv notes: str = "Release notes\n"
     priv traffic: Vec<str> = []
+    priv timed: bool = false
+    priv arrivals: Vec<u64> = []
     priv status: u64 = 0
     priv injected: bool = false
     priv lag_at: u64 = 0

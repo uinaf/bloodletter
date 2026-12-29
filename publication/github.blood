@@ -170,7 +170,7 @@ priv fn transact(p: Plan, run: str, attempt: str, source: Source, mut budget: Pu
     let retries = 0u64
     for _ in 0..p.assets.len() + 3 {
         let delays = ["1", "2", "4"]
-        let result = step(p, run, mode, source, mut budget, delays.len() - retries)?
+        let result = step(p, run, mode, source, mut budget, delays.len() - retries, true)?
         while source is .GitHub && (result == .Overlap || (eligible && result == .Wait)) && retries < delays.len() {
             reserve(mut budget, 0, 15)?
             let _ = command("sleep", [delays[retries].clone()])?
@@ -203,11 +203,40 @@ priv fn transact(p: Plan, run: str, attempt: str, source: Source, mut budget: Pu
     .Reconcile
 }
 
-priv fn step(p: Plan, run: str, mode: Mode, source: Source, mut budget: PublicationBudget, retries_left: u64 = 0) -> Progress needs { Publisher, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn upload(p: Plan, source: Source, mut budget: PublicationBudget, id: u64, index: u64) -> Progress needs { Publisher } fails { std.sys.IoError, std.sys.Nonzero } {
+    let name = p.assets[index].name.clone()
+    budget.trail.stage = .Write
+    if digest("input/$name")? != p.assets[index].digest { return .Conflict }
+    reserve(mut budget, 0, 65)?
+    let path = "repos/${p.repo}/releases/$id/assets?name=$name"
+    let result = send(source, path, .Upload { name }, .Upload, mut budget)?
+    if result == .Inspect { return .Advanced { id } }
+    result
+}
+
+priv fn step(p: Plan, run: str, mode: Mode, source: Source, mut budget: PublicationBudget, retries_left: u64 = 0, between_uploads: bool = false) -> Progress needs { Publisher, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     if !valid(p) || !leaf(run) { return .Conflict }
     budget.trail.stage = .Inputs
     let owner = "$run:${digest("verified.json")?}"
     let base = "repos/${p.repo}"
+    // Only a confirmed private draft can take this path. Creation, publication,
+    // readback and every visibility retry still require a complete inventory.
+    if mode is .Continue { count, id } {
+        if between_uploads && source is .GitHub && p.rules.is_some() && !p.first && !p.recovering &&
+            count > 0 && count < p.assets.len() {
+            if !tag_matches(p, source, mut budget)? { return .Conflict }
+            budget.trail.stage = .Detail
+            // curl can discard a failed attempt's body in a file, but not on stdout.
+            let status = read_release(mut budget, source, "$base/releases/$id", ["-o", "response", "-w", "%{http_code}"])?
+            if status == "404" { return .Wait }
+            if status != "200" { fail std.sys.io(.Invalid, "draft HTTP $status") }
+            let draft = std.json.decode<Release>(std.sys.Fs.read_text("response")?)?
+            if draft.id != id { return .Conflict }
+            if draft.assets.len() != count || decide(p, owner, draft) != (.UploadAsset { index: count }) { return .Wait }
+            confirm_draft(mut budget.trail, id, count)
+            return upload(p, source, mut budget, id, count)?
+        }
+    }
     let seen = Set.new<u64>()
     let found: Option<Release> = .None
     let retired: Option<Release> = .None
@@ -330,15 +359,7 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source, mut budget: Publicat
         .Conflict => .Conflict,
         .Wait => .Wait,
         .Complete => .Complete,
-        .UploadAsset { index } => {
-            let name = p.assets[index].name.clone()
-            budget.trail.stage = .Write
-            if digest("input/$name")? != p.assets[index].digest { return .Conflict }
-            reserve(mut budget, 0, 65)?
-            let result = send(source, "$path/assets?name=$name", .Upload { name: name }, .Upload, mut budget)?
-            if result == .Inspect { return .Advanced { id: current.id } }
-            result
-        },
+        .UploadAsset { index } => upload(p, source, mut budget, current.id, index)?,
         .Publish => {
             if p.first && !first_inventory(p, true, .Some(current.clone()), source, mut budget)? { return .Conflict }
             budget.trail.stage = .Detail

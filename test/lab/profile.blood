@@ -1,0 +1,32 @@
+namespace lab
+
+priv fn publisher_profile() -> u8 needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let tmp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer tmp.close()?
+    let s = profile(tmp.path(), true, true)?
+    s.existing = 875
+    s.timed = true
+    let run = writer(s)?
+    let start = std.sys.Clock.now()
+    act(mut s, run, "complete")?
+    let end = std.sys.Clock.now()
+    verify_changes(s, 9)
+    attestations(s)?
+    let uploads: Vec<u64> = []
+    let pages = 0u64
+    let downloads = 0u64
+    for i in 0..s.traffic.len() {
+        let path = s.traffic[i]
+        if path.contains("/assets?name=") { uploads.push(i) }
+        if path.contains("/releases?per_page=100") { pages += 1 }
+        if path.contains("/releases/assets/") { downloads += 1 }
+    }
+    assert uploads.len() == 7 && downloads == 14 && s.release.immutable
+    let first = uploads[0]
+    let last = uploads[6]
+    let before = (s.arrivals[first] - start) / 1000000
+    let during = (s.arrivals[last] - s.arrivals[first]) / 1000000
+    let after = (end - s.arrivals[last]) / 1000000
+    std.sys.Stdio.write_out("requests=${s.traffic.len()} pages=$pages downloads=$downloads phases=$first/${last - first}/${s.traffic.len() - last} ms=$before/$during/$after total_ms=${(end - start) / 1000000}\n")?
+    0
+}

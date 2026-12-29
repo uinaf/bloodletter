@@ -5,6 +5,7 @@ namespace lab
 priv fn inserted_page(mut s: Lab, page: u64) -> str {
     let first = (page - 1) * 100
     let fresh = !s.changes.is_empty()
+    if s.fault == "draft 404 deleted" && s.injected { fresh = false }
     if fresh && !s.injected && ((page == 1 && (s.fault == "old first" ||
         (s.fault == "post shift" && s.release.immutable))) ||
         (page == 2 && s.fault == "old second") || s.fault == "missing draft") {
@@ -46,6 +47,13 @@ priv fn inserted_page(mut s: Lab, page: u64) -> str {
         }
         old.id = id
         old.tag_name = "v0.0.$id"
+        if id == 850 && s.release.assets.len() >= 3 && s.fault == "late duplicate" {
+            s.injected = true
+            let duplicate = s.release.clone()
+            duplicate.id = id
+            items.push(std.json.encode(duplicate))
+            continue
+        }
         if fresh && i == 100 && s.fault == "duplicate id" {
             old.id = s.release.id
             s.injected = true
@@ -55,7 +63,7 @@ priv fn inserted_page(mut s: Lab, page: u64) -> str {
     "[${std.text.join(items, ",")}]"
 }
 
-priv fn profile(dir: str, native: bool) -> Lab needs { Host } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+priv fn profile(dir: str, native: bool, large: bool = false) -> Lab needs { Host } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let s = setup(dir, ".github")?
     s.plan.repo = "altaywtf/dotfiles"
     s.plan.tag = if native { "native/v1.2.3" } else { "v1.2.3" }
@@ -69,6 +77,14 @@ priv fn profile(dir: str, native: bool) -> Lab needs { Host } fails { std.sys.Io
         for platform in ["Darwin-arm64", "Linux-aarch64", "Linux-x86_64"] {
             let name = "dotfiles-$platform.tar.gz"
             let data = std.bytes.of_str(platform)
+            if large {
+                let block = "x"
+                for _ in 0..16 { block = "$block$block" }
+                let body = ""
+                for _ in 0..43 { body.push(block) }
+                body.push(platform)
+                data = std.bytes.of_str(body)
+            }
             let hash = digest(data)
             sums.push("${hash[7..]}  $name\n")
             s.bytes.insert(name, move data)
