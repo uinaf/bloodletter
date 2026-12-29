@@ -54,6 +54,28 @@ the registry archive with the tested bytes and verifies its provenance.
 ## Install
 
 <details>
+<summary>GitHub Actions · Ubuntu 24.04 x64</summary>
+
+Pin [setup/pinned](setup/pinned) to a reviewed full Wax commit SHA.
+The action includes the Linux x64 archive and its build attestation. It
+checks the build locally and verifies the release with GitHub before adding
+`wax` to `PATH`. Each job needs network access and its own read token.
+
+```yaml
+permissions:
+  contents: read
+  attestations: read
+steps:
+  - uses: uinaf/wax/setup/pinned@<full-commit-sha>
+  - run: wax --version
+```
+
+The original [setup](setup/action.yml) action still accepts `version` and
+`sha256` for callers that select the release separately.
+
+</details>
+
+<details>
 <summary>Linux · x64 or ARM64</summary>
 
 Sign in with [GitHub CLI](https://cli.github.com/) (`gh auth login`).

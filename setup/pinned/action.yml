@@ -1,5 +1,5 @@
 name: Verify and install Wax
-description: Linux x64 setup experiment using runner tools
+description: Verify and install Wax 1.0.1 on Linux x64 using the bundled archive and live GitHub release proof
 runs:
   using: composite
   steps:

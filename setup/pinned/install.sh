@@ -10,7 +10,7 @@ commit=e8bbcd5396e12c7c9900762a68417e0cce5586ce
 cp "$GITHUB_ACTION_PATH/$file" "$GITHUB_ACTION_PATH/roots.jsonl" "$GITHUB_ACTION_PATH/build.json" .
 echo "$digest  $file" | sha256sum --check
 echo "b751601b8a079b8cbacff365715fa4f4dd769f90aed105cf517debc3903fcd91  roots.jsonl" | sha256sum --check
-timeout 30s gh attestation verify "$file" -R uinaf/wax --bundle build.json --custom-trusted-root roots.jsonl \
+timeout 30s env -u GH_TOKEN -u GITHUB_TOKEN gh attestation verify "$file" -R uinaf/wax --bundle build.json --custom-trusted-root roots.jsonl \
   --source-digest "$commit" --source-ref refs/heads/main \
   --signer-workflow uinaf/wax/.github/workflows/release.yml --format json |
   jq -e 'length==1 and (.[0].verificationResult.signature.certificate |
