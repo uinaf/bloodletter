@@ -6,7 +6,7 @@
       "prefix": "v",
       "preset": "conventionalcommits",
       "patch": [],
-      "preOne": true,
+      "preOne": false,
       "latest": true,
       "title": "{tag}",
       "notes": "commits",

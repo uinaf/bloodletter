@@ -164,6 +164,8 @@ priv fn publication_result(progress: Progress) -> Outcome {
 
 priv fn help() -> str {
     r#"Usage: wax COMMAND [ARGUMENTS]
+       wax --version
+       wax --help
 
 Plan a main push in GitHub Actions:
   plan-track TRACK CHECKOUT [POLICY]  Plan from wax.json; owner grant for first release or recovery
@@ -246,6 +248,10 @@ priv fn diagnostic(args: Vec<str>, state: Outcome) -> str {
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let args = std.os.args()
+    if args.len() == 1 && args[0] == "--version" {
+        std.sys.Stdio.write_out("wax $VERSION\n") catch { std.sys.IoError { .. } => return 2 }
+        return 0
+    }
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
         std.sys.Stdio.write_out(help()) catch { std.sys.IoError { .. } => return 2 }
         return 0
