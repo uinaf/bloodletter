@@ -59,11 +59,17 @@ priv struct Asset { priv name: str, priv digest: str }
 @derive(std.Json)
 priv struct Plan { priv repo: str, priv sha: str, priv tag: str, priv assets: Vec<Asset> }
 
-priv fn checksum(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("input/$name")?))
+priv fn checksum(path: str) -> str needs { std.sys.Process } fails { Rejected, std.sys.IoError, std.sys.Nonzero } {
+    let result = command("shasum", ["-a", "256", path.clone()])?
+    let hash = result.split("  ")[0]
+    if hash.len() != 64 || result != "$hash  $path" { fail Rejected { reason: "Invalid shasum output" } }
+    for c in hash.chars() {
+        if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { fail Rejected { reason: "Invalid SHA-256" } }
+    }
+    hash.clone()
 }
 
-priv fn collect(version: str, repo: str, sha: str) needs { std.sys.Fs } fails { Rejected, std.sys.IoError } {
+priv fn collect(version: str, repo: str, sha: str) needs { std.sys.Fs, std.sys.Process } fails { Rejected, std.sys.IoError, std.sys.Nonzero } {
     let names = [archive(version, "arm64"), archive(version, "x64")]
     let files = std.sys.Fs.list("input")?
     if files.len() != names.len() { fail Rejected { reason: "Expected two release archives" } }
@@ -75,12 +81,12 @@ priv fn collect(version: str, repo: str, sha: str) needs { std.sys.Fs } fails { 
     let sums = ""
     let assets: Vec<Asset> = []
     for name in names {
-        let digest = checksum(name)?
+        let digest = checksum("input/$name")?
         sums = "$sums$digest  $name\n"
         assets.push(Asset { name: name.clone(), digest: "sha256:$digest" })
     }
     std.sys.write_text("input/SHA256SUMS", sums)?
-    assets.push(Asset { name: "SHA256SUMS", digest: "sha256:${checksum("SHA256SUMS")?}" })
+    assets.push(Asset { name: "SHA256SUMS", digest: "sha256:${checksum("input/SHA256SUMS")?}" })
     let plan = Plan { repo: repo.clone(), sha: sha.clone(), tag: "v$version", assets: move assets }
     std.sys.write_text("verified.json", std.json.encode(plan))?
 }

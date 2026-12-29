@@ -80,7 +80,7 @@ test "a literal patch can trigger a release without adding a notes section" {
 }
 
 test "configured secondary preparation resolves versioned pins and checks the linked archive" {
-    provide { std.sys.MemFs } {
+    provide { FixtureDigests, std.sys.MemFs } {
         let text = r#"{"version":1,"tracks":[{"name":"portable","prefix":"tools/v","preset":"angular","patch":[],"preOne":false,"latest":false,"title":"Tools {version}","notes":"From {sha}","manifest":"SUMS","assets":["tool-{version}.zip","tool-{version}.pin"],"pins":[{"file":"tool-{version}.pin","archive":"tool-{version}.zip"}],"package":"","destination":""}]}"#
         let .Some(t) = selected(text, "portable") else { assert false; return }
         let .Some(files) = resolved_assets(t, "1.2.3") else { assert false; return }

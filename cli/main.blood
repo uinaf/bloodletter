@@ -50,7 +50,7 @@ priv fn workflow_context() -> Context needs { std.sys.Env } {
     }
 }
 
-priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+priv fn run(args: Vec<str>) -> Outcome needs { Digests, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
     if args.len() == 3 && args[0] == "plan-track" && leaf(args[1]) { return plan_release(args[2], args[1])? }
     if args.len() == 4 && args[0] == "plan-track" && leaf(args[1]) && sha256_digest(args[3]) {
         return plan_release(args[2], args[1], args[3])?
@@ -256,7 +256,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         std.sys.Stdio.write_out(help()) catch { std.sys.IoError { .. } => return 2 }
         return 0
     }
-    let state = run(args) catch {
+    let state = provide { Shasum } { run(args)? } catch {
         std.sys.IoError { path, kind } => {
             let reason = match kind {
                 .NotFound => "not found",

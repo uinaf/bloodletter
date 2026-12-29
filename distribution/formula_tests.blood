@@ -47,7 +47,7 @@ priv fn formula_fixture(repo: str, id: u64, manifest: str, intel: str) -> Rules 
     Rules { track, grant, binding: text_digest("binding"), policy: text_digest("policy") }
 }
 
-priv fn formula_routes() -> Vec<FormulaRoute> fails { std.json.Bad } {
+priv fn formula_routes() -> Vec<FormulaRoute> needs { Digests } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     let recall = formula_fixture("uinaf/recall", 1504695109, "SHA256SUMS", "x64")?
     let ship = formula_fixture("uinaf/git-ship", 1504674175, "checksums.txt", "x86_64")?
     let routes = inspection_routes(OwnerPolicy { version: 1, grants: [recall.grant.clone(), ship.grant.clone()] })
@@ -58,17 +58,19 @@ priv fn formula_routes() -> Vec<FormulaRoute> fails { std.json.Bad } {
 }
 
 test "review authority pins a distinct source, unique isolated tap and exact file" {
-    let item = r#"{"source":"forge/mill","sourceId":12,"target":"coast/homebrew-tools","targetId":34,"path":"Formula/mill.rb"}"#
-    let raw = "[$item]"
-    assert review_routes(raw, text_digest(raw))?.is_some()
-    assert review_routes("$raw ", text_digest(raw))?.is_none()
-    for bad in ["[]", "[$item,$item]", "[$item,${item.replace("34", "35")}]",
-        "[$item,${item.replace("tools", "other")}]", raw.replace("34", "12"), raw.replace("12", "0"),
-        raw.replace("mill.rb", "tool.rb"), raw.replace("Formula/", "Casks/"),
-        raw.replace("coast/homebrew-tools", "forge/mill"), raw.replace("forge/mill", "../mill"),
-        raw.replace("\"targetId\":34", "\"targetId\":34,\"targetId\":34"),
-        raw.replace("\"targetId\":34", "\"targetId\":34,\"branch\":\"main\"")] {
-        assert review_routes(bad, text_digest(bad))?.is_none()
+    provide { std.sys.MemFs, FixtureDigests } {
+        let item = r#"{"source":"forge/mill","sourceId":12,"target":"coast/homebrew-tools","targetId":34,"path":"Formula/mill.rb"}"#
+        let raw = "[$item]"
+        assert review_routes(raw, text_digest(raw))?.is_some()
+        assert review_routes("$raw ", text_digest(raw))?.is_none()
+        for bad in ["[]", "[$item,$item]", "[$item,${item.replace("34", "35")}]",
+            "[$item,${item.replace("tools", "other")}]", raw.replace("34", "12"), raw.replace("12", "0"),
+            raw.replace("mill.rb", "tool.rb"), raw.replace("Formula/", "Casks/"),
+            raw.replace("coast/homebrew-tools", "forge/mill"), raw.replace("forge/mill", "../mill"),
+            raw.replace("\"targetId\":34", "\"targetId\":34,\"targetId\":34"),
+            raw.replace("\"targetId\":34", "\"targetId\":34,\"branch\":\"main\"")] {
+            assert review_routes(bad, text_digest(bad))?.is_none()
+        }
     }
 }
 
@@ -121,24 +123,26 @@ test "unbound inspection accepts shared tracks only for the same tap identity" {
 }
 
 test "only the isolated tap dispatch can select the canary release" {
-    let routes = formula_routes()?
-    check_dispatch(routes, "uinaf/homebrew-wax-canary", "1514157212")?
-    check_dispatch(routes, "uinaf/homebrew-wax-canary-secondary", "1514482893")?
-    check_dispatch(routes, "altaywtf/homebrew-wax-canary", "1514727698")?
-    for repo in ["uinaf/recall", "uinaf/git-ship"] {
-        let release = "$repo/.github/workflows/release.yml@refs/heads/main"
-        let id = if repo == "uinaf/recall" { "1504695109" } else { "1504674175" }
-        let push = FormulaCaller { repo: repo.clone(), event: "push", workflow: release, id }
-        let .Some(target) = formula_route(routes, push, "route") else { assert false; return }
-        assert target.source == repo && target.destination == "uinaf/homebrew-tap"
-        assert target.review_source_id.is_none()
-        assert formula_route(routes, push, "readback").is_some()
-        assert formula_route(routes, push, "prepare").is_none()
-        assert formula_route(routes, push, "stage").is_none()
-        push.id = "1514157212"
-        assert !formula_route(routes, push, "route").is_some()
-        push.event = "workflow_dispatch"
-        assert !formula_route(routes, push, "route").is_some()
+    provide { std.sys.MemFs, FixtureDigests } {
+        let routes = formula_routes()?
+        check_dispatch(routes, "uinaf/homebrew-wax-canary", "1514157212")?
+        check_dispatch(routes, "uinaf/homebrew-wax-canary-secondary", "1514482893")?
+        check_dispatch(routes, "altaywtf/homebrew-wax-canary", "1514727698")?
+        for repo in ["uinaf/recall", "uinaf/git-ship"] {
+            let release = "$repo/.github/workflows/release.yml@refs/heads/main"
+            let id = if repo == "uinaf/recall" { "1504695109" } else { "1504674175" }
+            let push = FormulaCaller { repo: repo.clone(), event: "push", workflow: release, id }
+            let .Some(target) = formula_route(routes, push, "route") else { assert false; return }
+            assert target.source == repo && target.destination == "uinaf/homebrew-tap"
+            assert target.review_source_id.is_none()
+            assert formula_route(routes, push, "readback").is_some()
+            assert formula_route(routes, push, "prepare").is_none()
+            assert formula_route(routes, push, "stage").is_none()
+            push.id = "1514157212"
+            assert !formula_route(routes, push, "route").is_some()
+            push.event = "workflow_dispatch"
+            assert !formula_route(routes, push, "route").is_some()
+        }
     }
 }
 
@@ -196,7 +200,7 @@ test "independent formula callers deliver only to their own taps" {
         FormulaRoute { source: "fixture-east/recall", destination: "east-packages/homebrew-tools", caller_id: "1", destination_id: 3 },
         FormulaRoute { source: "fixture-west/recall", destination: "west-packages/homebrew-tools", caller_id: "2", destination_id: 4 }
     ]
-    provide { std.sys.Host } {
+    provide { FixtureDigests, std.sys.Host } {
         let work = std.r#test.TempDir.new()?
         defer work.close()?
         let path = "Formula/recall.rb"
@@ -375,17 +379,21 @@ priv fn check_tap_history(route: FormulaRoute, file: str, branch: str) needs { s
 }
 
 test "a signed tap commit must be the remote main tip or its ancestor" {
-    provide { std.sys.Process.Test } { check_tap_history(formula_routes()?[0], "Formula/recall.rb", "main")? }
+    provide { std.sys.MemFs, FixtureDigests } {
+        provide { std.sys.Process.Test } { check_tap_history(formula_routes()?[0], "Formula/recall.rb", "main")? }
+    }
 }
 
 test "only authorized review dispatch proves delivery on wax-review even for the same source" {
-    let caller = FormulaCaller { repo: "uinaf/homebrew-wax-canary", event: "workflow_dispatch",
-        workflow: "uinaf/homebrew-wax-canary/.github/workflows/formula.yml@refs/heads/main", id: "1514157212" }
-    let .Some(review) = formula_route(formula_routes()?, caller, "readback") else { assert false; return }
-    provide { std.sys.Process.Test } { check_tap_history(review, "Formula/wax-canary.rb", "wax-review")? }
-    let rules = formula_fixture("uinaf/wax-canary", 12, "SHA256SUMS", "x64")?
-    let .Some(production) = granted_formula(rules) else { assert false; return }
-    provide { std.sys.Process.Test } { check_tap_history(production, "Formula/wax-canary.rb", "main")? }
+    provide { std.sys.MemFs, FixtureDigests } {
+        let caller = FormulaCaller { repo: "uinaf/homebrew-wax-canary", event: "workflow_dispatch",
+            workflow: "uinaf/homebrew-wax-canary/.github/workflows/formula.yml@refs/heads/main", id: "1514157212" }
+        let .Some(review) = formula_route(formula_routes()?, caller, "readback") else { assert false; return }
+        provide { std.sys.Process.Test } { check_tap_history(review, "Formula/wax-canary.rb", "wax-review")? }
+        let rules = formula_fixture("uinaf/wax-canary", 12, "SHA256SUMS", "x64")?
+        let .Some(production) = granted_formula(rules) else { assert false; return }
+        provide { std.sys.Process.Test } { check_tap_history(production, "Formula/wax-canary.rb", "main")? }
+    }
 }
 
 test "formula platforms match the two published CLI layouts" {

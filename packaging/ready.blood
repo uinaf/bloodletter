@@ -35,8 +35,12 @@ priv fn newer_version(version: str, reserved: str) -> bool {
 
 priv struct ExpectedRelease { priv repo: str, priv sha: str, priv version: str }
 
-priv fn checked_binding(text: str, pin: str, expected: ExpectedRelease) -> Option<Recovery> fails { Rejected, std.json.Bad } {
-    if "sha256:${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text)))}" != pin { fail Rejected { reason: "Changed planning artifact" } }
+priv fn checked_binding(text: str, pin: str, expected: ExpectedRelease) -> Option<Recovery> needs { std.sys.Fs, std.sys.Process } fails { Rejected, std.json.Bad, std.sys.IoError, std.sys.Nonzero } {
+    let tmp = std.r#test.TempDir.new_in("/tmp", "wax-")?
+    defer tmp.close()?
+    let path = tmp.join("binding")?
+    std.sys.write_text(path, text)?
+    if "sha256:${checksum(path)?}" != pin { fail Rejected { reason: "Changed planning artifact" } }
     let b = std.json.decode<Binding>(text)?
     let version = expected.version
     if b.repo != expected.repo || b.sha != expected.sha || b.tag != "v$version" { fail Rejected { reason: "Wrong planning artifact" } }

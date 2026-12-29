@@ -28,11 +28,11 @@ priv fn latest_matches(repo: str, release: Release, expected: bool) -> bool need
 }
 
 // Read identity from the pinned artifacts. No Actions context or writer entry point.
-priv fn verify_track(pin: str, binding: str, plan: str, historical: bool) -> Outcome needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+priv fn verify_track(pin: str, binding: str, plan: str, historical: bool) -> Outcome needs { Digests, std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
     let .Some(policy) = owner_policy(std.sys.Fs.read_text("authority.json")?, pin)? else { return .Conflict }
     let .Some(b) = pinned_binding(binding, "")? else { return .Conflict }
     let saved = std.sys.Fs.read_text("verified.json")?
-    if text_digest(saved) != plan { return .Conflict }
+    if Digests.text(saved)? != plan { return .Conflict }
     let p = decode_plan(saved)?
     if p.repo != b.repo || p.tag != b.tag || p.sha != b.sha { return .Conflict }
     let .Some(bound) = resolve_binding(move b, "")? else { return .Conflict }
