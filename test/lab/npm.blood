@@ -45,23 +45,28 @@ priv fn npm_get(s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
     if path == "$base/commits/tags/v1.3.0" { return reply(fd, 200, "{\"sha\":\"${s.tag}\"}")? }
     let registry = "$base/registry"
     if path == "$registry/@grove%2fwidget" {
+        if s.fault == "metadata" {
+            return reply(fd, 200, r#"{"dist-tags":{"latest":"1.2.3"},"versions":{}}"#)?
+        }
         let .Some(record) = s.bytes.get_view("metadata") else {
             return reply(fd, 200, r#"{"dist-tags":{"latest":"1.2.3"},"versions":{}}"#)?
         }
         return reply(fd, 200, record.view_of())?
     }
     if path == "$registry/@grove/widget/-/widget-1.3.0.tgz" {
+        if s.fault == "tarball" { return read_failure(fd, 404)? }
         let .Some(data) = s.bytes.get_view("package.tgz") else { return read_failure(fd, 404)? }
         return reply(fd, 200, data.view_of())?
     }
     if path == "$registry/-/npm/v1/attestations/@grove%2fwidget@1.3.0" {
+        if s.fault == "provenance" { return reply(fd, 200, r#"{"attestations":[]}"#)? }
         return reply(fd, 200, r#"{"attestations":[{"predicateType":"https://slsa.dev/provenance/v1","bundle":{"fixture":true}}]}"#)?
     }
     fail std.sys.io(.Invalid, path)
 }
 
 priv fn npm_trials() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
-    for fault in ["tag response", "upload interrupted", "loss", "normal"] { npm_trial(fault)? }
+    for fault in ["tag response", "upload interrupted", "loss", "normal", "metadata", "tarball", "provenance"] { npm_trial(fault)? }
     std.sys.Stdio.eprintln("npm: configured publication and interrupted writes passed")
 }
 
@@ -111,7 +116,8 @@ priv fn npm_trial(fault: str) needs { Host } fails { std.sys.IoError, std.Malfor
         assert s.traffic.is_empty() && std.sys.Fs.read_text("$dir/output")?.is_empty()
         std.sys.write_text("$dir/payload/binding.json", binding)?
     }
-    s.fault = fault.clone()
+    let delayed = fault == "metadata" || fault == "tarball" || fault == "provenance"
+    if !delayed { s.fault = fault.clone() }
     if fault == "tag response" {
         act(mut s, run, "unresolved")?
         assert s.tag == s.plan.sha && s.tag_requests == 1
@@ -167,6 +173,17 @@ priv fn npm_trial(fault: str) needs { Host } fails { std.sys.IoError, std.Malfor
     }
     std.sys.write_text("$dir/statement.json", statement)?
     run.mode = "inspect-npm"
+    if delayed {
+        let reads = if fault == "metadata" { 1u64 } else if fault == "tarball" { 2u64 } else { 3u64 }
+        s.fault = fault.clone()
+        let before = s.traffic.len()
+        act(mut s, run, "reconcile")?
+        assert std.sys.Fs.read_text("$dir/waits")? == "2 4 8 16 30 30 30 30 30 30 30 "
+        assert s.traffic.len() == before + 1 + 12 * reads
+        assert s.requests.is_empty() && s.tag_requests == 1
+        s.fault = "normal"
+        run.attempt = "2"
+    }
     let start = s.traffic.len()
     act(mut s, run, "complete")?
     let base = "GET /repos/coast/atlas"
@@ -175,6 +192,10 @@ priv fn npm_trial(fault: str) needs { Host } fails { std.sys.IoError, std.Malfor
         "$base/registry/@grove/widget/-/widget-1.3.0.tgz",
         "$base/registry/-/npm/v1/attestations/@grove%2fwidget@1.3.0", "$base/commits/tags/v1.3.0"]
     assert s.requests.is_empty()
+    if delayed {
+        assert s.tag_requests == 1 && s.changes.is_empty()
+        return
+    }
     run.mode = "finalize-npm"
     if fault == "loss" {
         act(mut s, run, "unresolved")?

@@ -127,7 +127,7 @@ priv layer NpmFixture(move fault: str, legacy: bool): std.sys.Process needs { st
         let archive = if legacy { "react-json-logic/-/react-json-logic" } else { "@org/tool/-/tool" }
         let args = cmd.args.clone()
         let count = delays.load(.Relaxed)
-        let schedule = ["2", "4", "8", "16", "30", "30", "30", "30", "30"]
+        let schedule = ["2", "4", "8", "16", "30", "30", "30", "30", "30", "30", "30"]
         let output = if cmd.program == "gh" && args.contains("repos/Org/Tool/contents/wax.json?ref=${p.sha}") {
             npm_config()
         } else if cmd.program == "gh" && args.contains("repos/Org/Tool") {
@@ -160,7 +160,8 @@ priv layer NpmFixture(move fault: str, legacy: bool): std.sys.Process needs { st
                 return std.sys.Output { status: .Code { code: 28 }, stdout: "partial", stderr: "timeout" }
             }
             if fault == "brief" && count == 0 { "\n503" }
-            else if fault == "pending" && count < schedule.len() { "\n429" }
+            else if fault == "pending" && count < 9 { "\n429" }
+            else if fault == "late" && count < 11 { "{\"dist-tags\":{\"latest\":\"1.9.9\"},\"versions\":{}}\n200" }
             else if fault == "missing" { "\n404" }
             else if fault == "unavailable" { "\n503" }
             else if fault == "denied" { "\n403" }
@@ -179,7 +180,7 @@ priv layer NpmFixture(move fault: str, legacy: bool): std.sys.Process needs { st
             if fault == "proof" { "{\"attestations\":[]}\n200" }
             else { "{\"attestations\":[{\"predicateType\":\"https://slsa.dev/provenance/v1\",\"bundle\":{\"test\":true}}]}\n200" }
         } else if cmd.program == "sleep" && count < schedule.len() && args[0] == schedule[count] &&
-            (fault == "brief" || fault == "pending" || fault == "missing" || fault == "unavailable" || fault == "proof" || fault == "timeout" ||
+            (fault == "brief" || fault == "pending" || fault == "late" || fault == "missing" || fault == "unavailable" || fault == "proof" || fault == "timeout" ||
             fault == "lost" || fault == "partial" || fault == "denied-history" || fault == "unowned" || fault == "future") {
             delays.store(count + 1, .Relaxed)
             ""
@@ -296,7 +297,7 @@ test "npm inspection retries pending evidence within budget and propagates verif
         std.sys.Env.Test.set("PREVIOUS", p.previous)
         std.sys.Env.Test.set("VERSION", p.version)
         std.sys.Env.Test.set("DIGEST", p.hash)
-        for cause in ["ok", "pending", "timeout", "missing", "unavailable", "proof", "denied", "payload/package.tgz", "registry.tgz", "tag", "signature", "unscoped"] {
+        for cause in ["ok", "pending", "late", "timeout", "missing", "unavailable", "proof", "denied", "payload/package.tgz", "registry.tgz", "tag", "signature", "unscoped"] {
             let fault = cause.clone()
             provide { NpmFixture(move fault, false), std.sys.SystemStdio } {
                 let result = inspect_npm() catch {
@@ -306,7 +307,7 @@ test "npm inspection retries pending evidence within budget and propagates verif
                     },
                     _ => ?
                 }
-                if cause == "ok" || cause == "pending" || cause == "timeout" {
+                if cause == "ok" || cause == "pending" || cause == "late" || cause == "timeout" {
                     assert result == .Complete
                     assert std.sys.Fs.read_text("provenance.json")? == r#"{"test":true}"#
                 } else if cause == "missing" || cause == "unavailable" || cause == "proof" {

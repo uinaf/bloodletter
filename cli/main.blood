@@ -219,6 +219,12 @@ Inputs, credentials and recovery: https://github.com/uinaf/wax#readme
 priv fn diagnostic(args: Vec<str>, state: Outcome) -> str {
     if state == .Usage { return "Check the arguments and environment. Run wax --help." }
     if args.is_empty() { return "" }
+    if args[0] == "inspect-npm" {
+        if state == .Reconcile || state == .Unresolved {
+            return "Retry inspection with the original archive and inputs. Do not repeat the upload."
+        }
+        if state == .Conflict { return "Check the binding, tag, archive and provenance. Do not replace the package." }
+    }
     if args[0] == "formula" {
         if state == .Conflict { return "Compare the audited formula, signed tap commit and release assets. Do not overwrite a changed formula." }
         if state == .Reconcile || state == .Unresolved { return "Check the latest immutable release and tap history. Re-run failed jobs with the original proposal." }

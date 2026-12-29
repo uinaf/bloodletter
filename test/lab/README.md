@@ -23,6 +23,9 @@ The fake `gh` checks verification arguments and returns synthetic statements.
 Controls change the binding, archive, caller workflow and release title.
 Lost responses after accepted tag and release writes must never cause another
 POST. A failed upload step blocks a retry; a skipped step permits it.
+Separate trials hold back metadata, the tarball or provenance until the
+inspection budget expires. Each checks the diagnostic and request count,
+then restores the evidence and repeats only inspection on attempt two.
 
 Run `blood run -- tap` here for the configured formula and cask lifecycles.
 The compiled Wax routes, prepares and stages each update in a local Git

@@ -317,6 +317,10 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
     s.trace.operation = "verify ${run.mode} state"
     if got != want && s.trace.group.is_empty() { std.sys.Stdio.eprintln("${run.mode} ${s.fault} ${s.boundary}: $got expected $want ${out.stderr}") }
     check(s, got == want, "unexpected child state, expected $want")
+    if run.mode == "inspect-npm" && got == "reconcile" {
+        check(s, out.stderr.contains("pending: ${s.fault}"), "missing npm evidence stage")
+        check(s, out.stderr.contains("Do not repeat the upload"), "missing npm recovery warning")
+    }
     if run.mode == "publish-track" {
         s.trace.operation = "read output"
         let output = if run.other { "${s.dir}/other/output" } else { "${s.dir}/output" }
@@ -393,7 +397,7 @@ priv fn run_lab() -> u8 needs { Host, std.sys.Clock } fails { std.sys.IoError, s
         assert args.len() == 1
         let prior = std.sys.Fs.read_text("waits")?
         let waits = "$prior${args[0]} "
-        let schedule = if std.sys.Env.var("DIGEST").is_some() { "2 4 8 16 30 30 30 30 30 " } else { "1 2 4 " }
+        let schedule = if std.sys.Env.var("DIGEST").is_some() { "2 4 8 16 30 30 30 30 30 30 30 " } else { "1 2 4 " }
         assert schedule.starts_with(waits)
         std.sys.write_text("waits", waits)?
         return 0

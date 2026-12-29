@@ -172,25 +172,33 @@ priv fn npm_delay(seconds: str) needs { std.sys.Process } fails { std.sys.IoErro
     let _ = std.sys.Process.run(sleep)?
 }
 
-priv fn npm_evidence(p: Npm, name: str) -> Outcome needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn npm_evidence(p: Npm, name: str, last: bool) -> Outcome needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     let registry = "https://registry.npmjs.org"
     let path = name.replace("/", "%2f")
     let tarball = npm_tarball(p, name)
-    for url in ["$registry/$path", tarball.clone(), "$registry/-/npm/v1/attestations/$path@${p.version}"] {
-        match npm_read(url, url == tarball)? {
-            .Pending => return .Wait,
-            .Refused => return .Unresolved,
+    let metadata = "$registry/$path"
+    for url in [metadata.clone(), tarball.clone(), "$registry/-/npm/v1/attestations/$path@${p.version}"] {
+        let state: Outcome = match npm_read(url, url == tarball)? {
+            .Pending => .Wait,
+            .Refused => .Unresolved,
             .Found { body } => {
                 if url == tarball {
-                    if !npm_archive("registry.tgz", p.hash)? { return .Conflict }
-                } else if url == "$registry/$path" {
-                    let state = npm_publication(body, p, tarball)?
-                    if state != .Inspect { return state }
+                    if npm_archive("registry.tgz", p.hash)? { .Inspect } else { .Conflict }
+                } else if url == metadata {
+                    npm_publication(body, p, tarball)?
                 } else {
-                    return npm_proof(body, p)?
+                    npm_proof(body, p)?
                 }
             },
         }
+        if state == .Inspect { continue }
+        let stage = if url == metadata { "metadata" } else if url == tarball { "tarball" } else { "provenance" }
+        if state == .Wait && last {
+            std.sys.Stdio.eprintln("$name@${p.version}: local archive and tag verified; pending: $stage")
+        } else if state == .Conflict || state == .Unresolved {
+            std.sys.Stdio.eprintln("$name@${p.version}: could not verify $stage")
+        }
+        return state
     }
     .Unresolved
 }
@@ -227,11 +235,15 @@ priv fn npm_inspection(p: Npm, decide: bool) -> Outcome needs { std.sys.Env, std
         if (std.sys.Env.var("GITHUB_EVENT_NAME") ?? "") != "push" { return .Usage }
         return decide_npm(p, name)?
     }
-    let result = npm_evidence(p, name)?
-    for seconds in npm_waits() {
+    let result = npm_evidence(p, name, false)?
+    let waits = npm_waits()
+    // Allow two more reads after upload without extending upload authorization.
+    waits.push("30")
+    waits.push("30")
+    for i in 0..waits.len() {
         if result != .Wait { break }
-        npm_delay(seconds)?
-        result = npm_evidence(p, name)?
+        npm_delay(waits[i])?
+        result = npm_evidence(p, name, i + 1 == waits.len())?
     }
     if result == .Wait { return .Reconcile }
     if result == .Complete && std.json.decode<ObjectRef>(get(tag)?)?.sha != p.sha { return .Conflict }
