@@ -35,11 +35,6 @@ priv fn legacy_native_assets(names: Set<str>) -> bool {
     true
 }
 
-priv fn legacy_pages(p: Plan) -> u64 {
-    let kind = legacy_release(p)
-    if kind == .Native || kind == .Dotfiles { 50 } else { 10 }
-}
-
 priv fn npm_workflow(p: Npm) -> str {
     if p.grant is .Some(g) { return g.workflow.clone() }
     if p.repo == "uinaf/react-json-logic" { "ci.yml" } else { "release.yml" }

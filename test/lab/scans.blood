@@ -1,6 +1,6 @@
 namespace lab
 
-priv fn inventory_counts(s: Lab, allowed: bool, start: u64 = 0) needs { Host } fails { std.sys.IoError } {
+priv fn inventory_counts(s: Lab, allowed: bool, start: u64 = 0, simulator: bool = false) needs { Host } fails { std.sys.IoError } {
     let base = "/repos/${s.plan.repo}"
     let draft = "$base/releases/${s.release.id}"
     let tag = "GET $base/git/ref/tags/${s.plan.tag}"
@@ -14,7 +14,7 @@ priv fn inventory_counts(s: Lab, allowed: bool, start: u64 = 0) needs { Host } f
     for scan in 0..steps {
         let size = if scan == 0 { s.existing } else { s.existing + 1 }
         let count = if !allowed && size % 100 == 0 { size / 100 } else { size / 100 + 1 }
-        if scan <= 1 || scan > assets {
+        if simulator || scan <= 1 || scan > assets {
             scans += 1
             pages += count
             expected.push(list.clone())

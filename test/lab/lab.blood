@@ -111,5 +111,23 @@ priv fn run_lab() -> u8 needs { Host } fails { std.sys.IoError, std.Malformed, s
             if fault == "overlap" { "reconcile" } else { "unresolved" })?
         assert s.tag_requests == 0 && s.requests.is_empty()
     }
+    // These repositories once had a larger simulator page limit.
+    for native in [false, true] {
+        for n in [998u64, 999u64] {
+            let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+            defer std.r#test.TempDir.close(move temp)?
+            let s = profile(temp.path(), native)?
+            // The simulator sends an unauthenticated draft without a workflow binding.
+            s.workflow = "release.yml"
+            s.event = "push"
+            s.existing = n
+            let allowed = n < 999
+            act(mut s, Run { mode: "deliver", owner: "123", attempt: "1" }, if allowed { "complete" } else { "reconcile" })?
+            assert s.tag_requests == (if allowed { 1 } else { 0 })
+            verify_changes(s, if allowed { s.plan.assets.len() + 2 } else { 0 })
+            inventory_counts(s, allowed, 0, true)?
+            std.sys.Stdio.eprintln("${s.plan.tag}: $n releases passed")
+        }
+    }
     0
 }
