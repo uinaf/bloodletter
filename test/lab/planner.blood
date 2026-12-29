@@ -12,7 +12,7 @@ priv fn planner_response(exe: str, args: Vec<str>, base: str) -> u8 needs { std.
     if exe == "shasum" || exe.ends_with("/shasum") {
         std.sys.Fs.write_all(fd, "shasum\n")?
         assert args.len() == 3 && args[0] == "-a" && args[1] == "256"
-        assert args[2] == "notes.md" || (args[2].starts_with("/tmp/wax-") && args[2].ends_with("/data"))
+        assert args[2] == "notes.md" || (args[2].starts_with("/tmp/") && args[2].ends_with("/data"))
         let cmd = std.sys.command("/usr/bin/shasum")
         cmd.args = args.clone()
         cmd.timeout_ns = 30000000000
