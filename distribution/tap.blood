@@ -107,14 +107,17 @@ priv fn platform_formula(p: Plan, formula: str, slots: [FormulaArchive], source_
         if line.starts_with("version ") { versions.push(i) }
         if line.starts_with("revision ") { return .Conflict }
     }
-    if urls.len() != slots.len() + 1 || hashes.len() != urls.len() || versions.len() != 1 { return .Conflict }
+    if urls.len() != slots.len() + 1 || hashes.len() != urls.len() || versions.len() > 1 { return .Conflict }
     let home = "https://github.com/${p.repo}"
     let source = urls[0]
-    if source == 0 || lines[source - 1] != "  homepage \"$home\"" || versions[0] != source + 1 || hashes[0] != source + 2 { return .Conflict }
-    let parts = lines[source + 1].split("\"")
-    if parts.len() != 3 || stable_version(parts[1]).len() != 3 { return .Conflict }
-    let old = parts[1].clone()
-    if lines[source + 1] != "  version \"$old\"" || lines[source] != "  url \"$home/archive/refs/tags/v$old.tar.gz\"" { return .Conflict }
+    if source == 0 || lines[source - 1] != "  homepage \"$home\"" || hashes[0] != source + 1 + versions.len() { return .Conflict }
+    let prefix = "  url \"$home/archive/refs/tags/v"
+    let suffix = ".tar.gz\""
+    let url = lines[source]
+    if !url.starts_with(prefix) || !url.ends_with(suffix) { return .Conflict }
+    let old = url[prefix.len()..url.len() - suffix.len()].clone()
+    if stable_version(old).len() != 3 { return .Conflict }
+    if !versions.is_empty() && (versions[0] != source + 1 || lines[source + 1] != "  version \"$old\"") { return .Conflict }
     let seen = Set.new<str>()
     for i in 0..urls.len() {
         let row = urls[i]
@@ -124,7 +127,6 @@ priv fn platform_formula(p: Plan, formula: str, slots: [FormulaArchive], source_
         if fields.len() != 3 || !sha256_digest("sha256:${fields[1]}") || lines[hash] != "${indent}sha256 \"${fields[1]}\"" { return .Conflict }
         if i == 0 {
             lines[row] = "  url \"$home/archive/refs/tags/${p.tag}.tar.gz\""
-            lines[row + 1] = "  version \"${p.tag[1..]}\""
             lines[hash] = "  sha256 \"${source_hash[7..]}\""
             continue
         }
@@ -150,7 +152,8 @@ priv fn platform_formula(p: Plan, formula: str, slots: [FormulaArchive], source_
     let proposed = std.text.join(lines, "\n")
     if proposed == formula { return .Current }
     if "v$old" == p.tag { return .Conflict }
-    .Update { formula: proposed }
+    // Homebrew infers the new version from the URL and rejects a redundant declaration.
+    .Update { formula: proposed.replace("\n  version \"$old\"\n", "\n") }
 }
 
 priv fn tap(p: Plan, formula: str, source_hash: str = "") -> Tap {
