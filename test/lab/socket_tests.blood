@@ -1,5 +1,21 @@
 namespace lab
 
+test "npm socket accepts both escaped slash spellings without decoding package paths" {
+    provide { std.sys.Host } {
+        for path in ["/registry/@Scope%2FName", "/registry/@Scope%2fName", "/registry/@Scope/Name",
+            "/registry/@Scope%252FName", "/registry/@Scope%2EName", "/assets?name=%2F"] {
+            let (client, server) = std.sys.Unix.pair()?
+            defer std.sys.Net.close_quiet(move client)
+            defer std.sys.Net.close_quiet(move server)
+            std.sys.Net.send(client, "GET $path HTTP/1.1\r\n\r\n")?
+            let trace = ZipTrace {}
+            let req = receive(server, mut trace)?
+            if path == "/registry/@Scope%2FName" { assert req.path == "/registry/@Scope%2fName" }
+            else { assert req.path == path }
+        }
+    }
+}
+
 test "socket preserves binary payloads and acknowledges Expect before upload" {
     provide { std.sys.Host } {
         let (client, server) = std.sys.Unix.pair()?
