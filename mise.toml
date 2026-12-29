@@ -29,7 +29,7 @@ dir = "test/lab"
 run = "blood run --release -- measure"
 
 [tasks.recovery]
-description = "Check interrupted writes, delayed npm evidence and signed tap delivery"
+description = "Check upload request counts, interrupted writes, delayed npm evidence and signed tap delivery"
 depends = ["build"]
 dir = "test/lab"
 run = [

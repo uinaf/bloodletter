@@ -111,6 +111,9 @@ priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, 
             assert options.slice(0, 4) == ["--retry", "2", "--retry-max-time", "5"]
             let read = options.slice(4, options.len())
             if npm { assert read == ["--write-out", ":%{http_code}"] }
+            else if read == ["--write-out", ":%{http_code}"] {
+                assert path.starts_with("/repos/$repo/releases/") && !path.contains("/assets/")
+            }
             else { assert read == ["--fail"] || read == ["--fail", "-H", "Accept: application/octet-stream", "-o", "download", "--location", "--max-redirs", "3"] }
         }
     }

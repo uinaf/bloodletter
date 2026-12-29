@@ -76,6 +76,21 @@ priv fn upload_checks() needs { Host } fails { std.sys.IoError, std.Malformed, s
         attestations(s)?
     }
     upload_faults()?
+    for fault in ["draft 404 deleted", "draft 404 replaced", "draft 404 transient"] {
+        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        defer temp.close()?
+        let s = profile(temp.path(), true)?
+        s.existing = 875
+        s.fault = fault.clone()
+        let run = writer(s)?
+        let deleted = fault == "draft 404 deleted"
+        let transient = fault == "draft 404 transient"
+        act(mut s, run, if deleted { "reconcile" } else if transient { "complete" } else { "conflict" })?
+        assert s.injected && s.tag_requests == 1
+        verify_changes(s, if transient { 9 } else { 4 })
+        assert s.traffic.slice(s.lag_at, s.lag_at + 9) == listing(s)
+        assert std.sys.Fs.read_text("${s.dir}/waits")? == (if deleted { "1 2 4 " } else { "1 " })
+    }
 }
 
 priv fn scans() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
@@ -104,7 +119,7 @@ priv fn scans() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overf
 }
 
 priv fn upload_faults() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
-    for fault in ["late duplicate", "upload tag moved", "upload owner changed", "upload stale count", "loss"] {
+    for fault in ["late duplicate", "upload tag moved", "upload owner changed", "upload stale count", "loss", "draft forbidden"] {
         let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
         defer temp.close()?
         let s = profile(temp.path(), true)?
@@ -113,7 +128,7 @@ priv fn upload_faults() needs { Host } fails { std.sys.IoError, std.Malformed, s
         if fault == "loss" { s.boundary = 4 }
         let run = writer(s)?
         let stale = fault == "upload stale count"
-        act(mut s, run, if stale { "complete" } else if fault == "loss" { "unresolved" } else { "conflict" })?
+        act(mut s, run, if stale { "complete" } else if fault == "loss" || fault == "draft forbidden" { "unresolved" } else { "conflict" })?
         assert s.tag_requests == 1 && (s.injected || fault == "loss")
         verify_changes(s, if stale { 9 } else if fault == "late duplicate" { 8 } else { 4 })
         assert s.release.draft != stale && s.release.immutable == stale

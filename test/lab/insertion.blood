@@ -5,6 +5,7 @@ namespace lab
 priv fn inserted_page(mut s: Lab, page: u64) -> str {
     let first = (page - 1) * 100
     let fresh = !s.changes.is_empty()
+    if s.fault == "draft 404 deleted" && s.injected { fresh = false }
     if fresh && !s.injected && ((page == 1 && (s.fault == "old first" ||
         (s.fault == "post shift" && s.release.immutable))) ||
         (page == 2 && s.fault == "old second") || s.fault == "missing draft") {

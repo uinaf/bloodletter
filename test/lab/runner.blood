@@ -153,6 +153,8 @@ priv fn stopped_at(s: Lab, got: str, wrote: bool) -> str {
     if s.fault == "draft rejected" { return "stage=write verified=tag write=draft:refused" }
     if s.fault == "draft dropped" { return "stage=write verified=tag write=draft:unknown" }
     if s.fault == "read outage" { return "stage=tag verified=none write=tag:accepted" }
+    if s.fault == "draft 404 deleted" { return "stage=inventory $draft${assets - 1} write=upload:accepted" }
+    if s.fault == "draft forbidden" { return "stage=detail $draft${assets - 1} write=upload:accepted" }
     if s.fault == "duplicate id" || s.fault == "missing id" { return "stage=inventory verified=tag write=draft:accepted" }
     if s.fault == "after success" { return "stage=inventory $draft$assets write=publish:accepted" }
     if s.fault == "stale" { return "stage=detail $draft$assets write=publish:accepted" }
@@ -186,6 +188,7 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
     let out = std.sys.IoChild.close(move child)?
     s.trace.child_exit = exit_code(out.status)
     let id = if s.fault == "changed draft" { 7 } else { s.release.id }
+    if s.fault == "draft 404 replaced" && s.injected { id -= 1 }
     if !s.trace.group.is_empty() { s.trace.diagnostics = diagnostics(out.stderr, id) }
     s.trace.operation = "verify ${run.mode} exit=${exit_code(out.status)} expected=$want"
     if want == "killed" {
@@ -240,6 +243,7 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
             check(s, out.stderr.contains("Do not repeat the upload"), "missing npm recovery warning")
         }
         else if s.fault == "latest 404" { check(s, out.stderr.contains("404"), "missing 404") }
+        else if s.fault == "draft forbidden" { check(s, out.stderr.contains("draft HTTP 403"), "missing draft access error") }
         else if s.read_error || s.fault == "page error" || s.fault == "read outage" || s.fault == "after success" || s.fault == "latest 503" { check(s, out.stderr.contains("503"), "missing 503") }
         else if s.fault == "missing id" { check(s, out.stderr.contains("invalid JSON data"), "missing JSON error") }
         else if run.other && !std.sys.Fs.exists("${s.dir}/other/verified.json")? { check(s, out.stderr.contains("verified.json: not found"), "missing verified.json cause") }
