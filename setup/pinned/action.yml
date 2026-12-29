@@ -1,5 +1,5 @@
 name: Verify and install Wax
-description: Verify and install Wax 1.2.0 on Linux x64 using the bundled archive and live GitHub release proof
+description: Verify and install Wax 1.2.1 on Linux x64 using the bundled archive and live GitHub release proof
 runs:
   using: composite
   steps:
