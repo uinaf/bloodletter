@@ -295,8 +295,45 @@ priv fn socket_trial(mut s: Lab, run: Run, want: str) needs { Host } fails { std
     s.trace.operation = "verify ${run.mode} effects"
 }
 
+// Work out where the publisher stopped from requests the server saw and changes it applied.
+priv fn stopped_at(s: Lab, got: str, wrote: bool) -> str {
+    let draft = "verified=draft release_id=${s.release.id} assets="
+    let assets = s.release.assets.len()
+    if !wrote {
+        if got == "wait" { return "stage=detail verified=tag write=none" }
+        if s.changes.is_empty() { return "stage=inventory verified=none write=none" }
+        return "stage=draft $draft$assets write=none"
+    }
+    if s.fault == "tag response" { return "stage=write verified=none write=tag:unknown" }
+    if s.fault == "draft rejected" { return "stage=write verified=tag write=draft:refused" }
+    if s.fault == "draft dropped" { return "stage=write verified=tag write=draft:unknown" }
+    if s.fault == "read outage" { return "stage=tag verified=none write=tag:accepted" }
+    if s.fault == "duplicate id" || s.fault == "missing id" { return "stage=inventory verified=tag write=draft:accepted" }
+    if s.fault == "after success" { return "stage=inventory $draft$assets write=publish:accepted" }
+    if s.fault == "stale" { return "stage=detail $draft$assets write=publish:accepted" }
+    if s.fault == "loss" {
+        let change = s.changes[s.changes.len() - 1]
+        if change == "create" { return "stage=write verified=tag write=draft:unknown" }
+        if change.starts_with("upload:") { return "stage=write $draft${assets - 1} write=upload:unknown" }
+    }
+    if s.status == 409 || s.status == 422 { return "stage=write $draft$assets write=publish:refused" }
+    "stage=write $draft$assets write=publish:unknown"
+}
+
+priv fn stop_advice(position: str) -> str {
+    if position.ends_with("write=none") { return "This attempt sent no writes. " }
+    let write = position.split("write=")
+    let fields = write[write.len() - 1].split(":")
+    if fields[1] == "refused" { return "GitHub refused the ${fields[0]} request. Do not send it again. " }
+    if fields[1] == "unknown" { return "The ${fields[0]} request may have been applied. Do not send it again. " }
+    let cause = if position.starts_with("stage=inventory ") { "release list" }
+        else if position.starts_with("stage=detail ") { "release details" } else { "tag" }
+    "GitHub accepted the ${fields[0]} request, but Wax could not verify the result. Do not send it again. Wax could not confirm the $cause. "
+}
+
 priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     let before = s.changes.len()
+    let sent = s.tag_requests + s.requests.len()
     s.trace.operation = "launch ${run.mode}"
     let child = launch(s, run)?
     serve(mut s, listener, run, mut child) catch { e => { std.sys.IoChild.abort(move child); fail e } }
@@ -332,6 +369,14 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
             check(s, out.stderr.contains("Re-run failed jobs"), "missing rerun hint")
         }
         if got == "conflict" { check(s, out.stderr.contains("Never move the tag"), "missing tag warning") }
+        let wrote = s.tag_requests + s.requests.len() > sent
+        if got == "reconcile" || got == "unresolved" || got == "wait" {
+            let position = stopped_at(s, got, wrote)
+            check(s, out.stderr.contains("phase=stopped attempt=${run.attempt} $position\n${stop_advice(position)}"), "wrong stop: expected $position")
+        } else {
+            check(s, out.stderr.contains("phase=stopped ") == (got == "conflict" && wrote), "unexpected stop position")
+            check(s, !out.stderr.contains("Do not send it again"), "unexpected write advice")
+        }
         let created = before == 0 && !s.changes.is_empty() && !(s.fault == "loss" && s.boundary == 1)
         if created { check(s, out.stderr.contains("Draft creation response ID: $id\n"), "missing draft ID $id") }
         else { check(s, !out.stderr.contains("Draft creation response ID:"), "unexpected draft ID") }

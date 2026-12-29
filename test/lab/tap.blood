@@ -29,6 +29,10 @@ priv fn tap_response(args: Vec<str>, sha: str) -> u8 needs { Host } fails { std.
         assert args.slice(0, 5) == ["api", "--hostname", "github.com", "--method", "GET"]
         let path = args[args.len() - 1]
         std.sys.Fs.write_all(fd, "$path\n")?
+        if path == remote && std.sys.Env.var("LAB_HIDDEN_TAP").is_some() {
+            std.sys.Stdio.eprintln("gh: private tap response (HTTP 404)")
+            return 1
+        }
         if path == "repos/$repo/releases?per_page=100" {
             assert args.slice(5, args.len()) == ["--paginate", "--slurp", path.clone()]
             body = r#"[[{"id":42,"tag_name":"v1.2.4"}]]"#
@@ -49,6 +53,10 @@ priv fn tap_response(args: Vec<str>, sha: str) -> u8 needs { Host } fails { std.
             } else if !source.is_empty() && path == "$remote/git/ref/heads/wax-review" {
                 body = std.sys.Fs.read_text("wax-review.json")?
             } else if path == "$remote/commits/${std.sys.Fs.read_text("oid")?}" {
+                if std.sys.Env.var("LAB_LOST_READ") is .Some(code) {
+                    std.sys.Stdio.eprintln(if code == "lost" { "private tap response" } else { "gh: private tap response (HTTP $code)" })
+                    return 1
+                }
                 body = std.sys.Fs.read_text("commit.json")?
             } else if path == "$remote/compare/${std.sys.Fs.read_text("oid")?}...${std.sys.Fs.read_text("head")?}?per_page=1" {
                 body = std.sys.Fs.read_text("compare.json")?
@@ -103,7 +111,7 @@ priv fn mill_file(zip: bool, version: str) -> str {
     "${text}    end\n  end\nend\n"
 }
 
-priv fn tap_run(cmd: std.sys.Command, mode: str, extra: Vec<str>, want: str, output: str = "") needs { Host } fails { std.sys.IoError, std.Malformed } {
+priv fn tap_run(cmd: std.sys.Command, mode: str, extra: Vec<str>, want: str, output: str = "", branch: str = "") needs { Host } fails { std.sys.IoError, std.Malformed } {
     let trial = cmd.clone()
     trial.args[1] = mode.clone()
     let env = trial.env.clone() ?? []
@@ -117,6 +125,22 @@ priv fn tap_run(cmd: std.sys.Command, mode: str, extra: Vec<str>, want: str, out
     exact("${cmd.args[0]} $mode", "{\"state\":\"$want\"}\n", result.stdout)?
     assert result.status == .Code { code: if want == "complete" { 0 } else { 1 } }
     exact("$mode output", output, std.sys.Fs.read_text("${cmd.cwd}/output")?)?
+    assert result.stderr.contains("Tap delivery unconfirmed") == !branch.is_empty()
+    if extra.contains("LAB_HIDDEN_TAP=1") {
+        assert result.stderr.contains("repository read failed: HTTP 404: missing or hidden")
+        assert result.stderr.contains("workflow token's read access")
+        assert !result.stderr.contains("private tap response")
+    }
+    if !branch.is_empty() {
+        let oid = std.sys.Fs.read_text("${cmd.cwd}/oid")?
+        assert result.stderr.contains("commit $oid") && result.stderr.contains("verify its signature")
+        assert result.stderr.contains("Check that $branch points to it or a descendant. Do not push again.")
+        assert !result.stderr.contains("private tap response")
+        assert !result.stderr.contains("Re-run failed jobs")
+        if extra.contains("LAB_LOST_READ=lost") { assert result.stderr.contains("commit read failed: gh exited") }
+        if extra.contains("LAB_LOST_READ=403") { assert result.stderr.contains("commit read failed: HTTP 403: check authentication") }
+        if extra.contains("LAB_LOST_READ=404") { assert result.stderr.contains("commit read failed: HTTP 404: missing or hidden") }
+    }
     if want == "complete" && (mode == "prepare" || mode == "stage") {
         assert traffic.contains("proof\n")
         for name in mill_archives(cmd.args[0] == "cask") { assert traffic.contains("verified $name\n") }
@@ -201,16 +225,26 @@ priv fn tap_trials() needs { Host } fails { std.sys.IoError, std.Malformed } {
         std.sys.write_text("$dir/main.json", branch)?
         for bad in [signed.replace("true", "false"), signed.replace(path, "other.rb"), signed.replace(blob, original), signed.replace(base, head)] {
             std.sys.write_text("$dir/commit.json", bad)?
-            tap_run(cmd, "readback", readback, "conflict")?
+            tap_run(cmd, "readback", readback, "conflict", "", "main")?
         }
         std.sys.write_text("$dir/commit.json", signed)?
+        let hidden = readback.clone()
+        hidden.push("LAB_HIDDEN_TAP=1")
+        tap_run(cmd, "readback", hidden, "unresolved")?
+        assert std.sys.Fs.read_text("$dir/traffic")?.ends_with("repos/example/packages\n")
+        for code in ["lost", "403", "404"] {
+            let lost = readback.clone()
+            lost.push("LAB_LOST_READ=$code")
+            tap_run(cmd, "readback", lost, "unresolved", "", "main")?
+            assert std.sys.Fs.read_text("$dir/traffic")?.ends_with("repos/example/packages\nrepos/example/packages/commits/$oid\n")
+        }
         tap_run(cmd, "readback", ["TAP_OID=$oid", "BASE=$base", "PROPOSAL=YmFk"], "conflict")?
         tap_run(cmd, "readback", readback, "complete")?
         std.sys.write_text("$dir/main.json", branch.replace(oid, head))?
         let ahead = "{\"status\":\"ahead\",\"base_commit\":{\"sha\":\"$oid\"},\"merge_base_commit\":{\"sha\":\"$oid\"}}"
         for bad in [ahead.replace("ahead", "diverged"), ahead.replace("merge_base_commit\":{\"sha\":\"$oid", "merge_base_commit\":{\"sha\":\"$base")] {
             std.sys.write_text("$dir/compare.json", bad)?
-            tap_run(cmd, "readback", readback, "conflict")?
+            tap_run(cmd, "readback", readback, "conflict", "", "main")?
         }
         std.sys.write_text("$dir/compare.json", ahead)?
         tap_run(cmd, "readback", readback, "complete")?
@@ -303,7 +337,7 @@ priv fn review_readback(source: str, source_id: u64, repo: str, target_id: u64, 
     exact("review readback", reads, std.sys.Fs.read_text("$dir/traffic")?)?
     std.sys.write_text("$dir/main.json", main.replace(base, oid))?
     std.sys.write_text("$dir/wax-review.json", review)?
-    tap_run(cmd, "readback", readback, "conflict")?
+    tap_run(cmd, "readback", readback, "conflict", "", "wax-review")?
     exact("review ancestry", "${reads}repos/$repo/compare/$oid...$base?per_page=1\n", std.sys.Fs.read_text("$dir/traffic")?)?
     std.sys.Stdio.eprintln("formula: $source manual readback requires wax-review")
 }

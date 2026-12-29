@@ -112,7 +112,7 @@ priv fn formula_checkout(dir: str, route: FormulaRoute) -> bool needs { std.sys.
     git(dir, ["remote", "get-url", "--push", "--all", "origin"])? == origin
 }
 
-priv fn formula_stage(p: Plan, route: FormulaRoute, audit: FormulaAudit, output: str, dir: str = "homebrew-tap") -> Outcome needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+priv fn formula_stage(p: Plan, route: FormulaRoute, audit: FormulaAudit, output: str, dir: str = "homebrew-tap") -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
     if p.repo != route.source || !formula_checkout(dir, route)? { return .Conflict }
     let file = "${route.source.split("/")[1]}.rb"
     let path = "${route.folder}/$file"
@@ -142,7 +142,7 @@ priv fn formula_stage(p: Plan, route: FormulaRoute, audit: FormulaAudit, output:
                 git(dir, ["show", ":$path"])? != bytes { return .Conflict }
         } else {
             let remote = route.destination.clone()
-            let history = get("repos/$remote/commits?path=$path&sha=$base&per_page=1")?
+            let history = tap_read("repos/$remote/commits?path=$path&sha=$base&per_page=1", "history")?
             let item = std.json.Cursor.new(history).index(0)?
             let oid = item.field("sha")?.as_str()?
             let parent = item.field("parents")?.index(0)?.field("sha")?.as_str()?
@@ -150,11 +150,11 @@ priv fn formula_stage(p: Plan, route: FormulaRoute, audit: FormulaAudit, output:
                 if hash.len() != 40 || !in_alphabet(hash, "0123456789abcdef") { return .Conflict }
             }
             if audit.original != blob {
-                let before = get("repos/$remote/contents/$path?ref=$parent")?
+                let before = tap_read("repos/$remote/contents/$path?ref=$parent", "parent file")?
                 if std.json.Cursor.new(before).field("sha")?.as_str()? != audit.original { return .Conflict }
             }
             let expected = TapCommit { path, oid: oid.clone(), base: parent, blob: blob.clone() }
-            if !formula_delivered(route, expected)? { return .Conflict }
+            if !confirm_tap(route, expected)? { return .Conflict }
         }
     }
     let fd = std.sys.Fs.open(output, .Append)?
@@ -177,12 +177,42 @@ priv fn formula_commit(text: str, expected: TapCommit) -> bool fails { std.json.
         file.field("sha")?.as_str()? == expected.blob && !files.next_elem()?.is_some()
 }
 
+priv fn tap_branch(route: FormulaRoute) -> str {
+    if route.review_source_id.is_some() { "wax-review" } else { "main" }
+}
+
+priv fn confirm_tap(route: FormulaRoute, expected: TapCommit) -> bool needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let hint = "Tap delivery unconfirmed. Inspect ${route.destination} commit ${expected.oid}: verify its signature and sole parent ${expected.base}. Compare the diff with the audited proposal for ${expected.path} and check for other changes. Check that ${tap_branch(route)} points to it or a descendant. Do not push again."
+    errdefer std.sys.Stdio.eprintln(hint)
+    let delivered = formula_delivered(route, expected)?
+    if !delivered { std.sys.Stdio.eprintln(hint) }
+    delivered
+}
+
+priv fn tap_read(path: str, step: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    get(path) catch {
+        std.sys.Nonzero { output } => {
+            let message = output.stderr.trim()
+            let cause = for code in ["401", "403", "404", "409", "422", "429", "500", "502", "503", "504"] {
+                if message == "gh: HTTP $code" || message.ends_with("(HTTP $code)") {
+                    if code == "404" { break "HTTP 404: missing or hidden from this reader. Check the tap name and the workflow token's read access." }
+                    if code == "401" || code == "403" { break "HTTP $code: check authentication, read permissions and rate limits" }
+                    break "HTTP $code"
+                }
+            } else { "gh exited with ${output.status}" }
+            output.stderr = "GitHub tap $step read failed: $cause"
+            fail std.sys.Nonzero { output }
+        },
+        _ => ?
+    }
+}
+
 priv fn formula_delivered(route: FormulaRoute, expected: TapCommit) -> bool needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     let repo = "repos/${route.destination}"
     let oid = expected.oid.clone()
-    if !formula_commit(get("$repo/commits/$oid")?, expected)? { return false }
-    let name = if route.review_source_id.is_some() { "wax-review" } else { "main" }
-    let branch = std.json.Cursor.new(get("$repo/git/ref/heads/$name")?)
+    if !formula_commit(tap_read("$repo/commits/$oid", "commit")?, expected)? { return false }
+    let name = tap_branch(route)
+    let branch = std.json.Cursor.new(tap_read("$repo/git/ref/heads/$name", "branch")?)
     if !unambiguous(branch, ["ref", "object"])? || branch.field("ref")?.as_str()? != "refs/heads/$name" { return false }
     let object = branch.field("object")?
     if !unambiguous(object, ["type", "sha"])? || object.field("type")?.as_str()? != "commit" { return false }
@@ -191,7 +221,7 @@ priv fn formula_delivered(route: FormulaRoute, expected: TapCommit) -> bool need
     if head.len() != 40 || !in_alphabet(head, "0123456789abcdef") { return false }
 
     // Compare immutable IDs so a second branch movement cannot change the evidence.
-    let comparison = std.json.Cursor.new(get("$repo/compare/$oid...$head?per_page=1")?)
+    let comparison = std.json.Cursor.new(tap_read("$repo/compare/$oid...$head?per_page=1", "ancestry")?)
     if !unambiguous(comparison, ["status", "base_commit", "merge_base_commit"])? ||
         comparison.field("status")?.as_str()? != "ahead" { return false }
     for key in ["base_commit", "merge_base_commit"] {
@@ -201,7 +231,7 @@ priv fn formula_delivered(route: FormulaRoute, expected: TapCommit) -> bool need
     true
 }
 
-priv fn formula_readback(route: FormulaRoute, audited: str) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+priv fn formula_readback(route: FormulaRoute, audited: str) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     let oid = std.sys.Env.var("TAP_OID") ?? ""
     let base = std.sys.Env.var("BASE") ?? ""
     for hash in [oid.clone(), base.clone()] {
@@ -215,7 +245,7 @@ priv fn formula_readback(route: FormulaRoute, audited: str) -> Outcome needs { s
     if std.enc.base64_str(bytes, .Standard) != audited { return .Conflict }
     let blob = git("homebrew-tap", ["rev-parse", ":$path"])?.trim()
     let expected = TapCommit { path, oid: oid.clone(), base, blob }
-    if !formula_delivered(route, expected)? { return .Conflict }
+    if !confirm_tap(route, expected)? { return .Conflict }
     .Complete
 }
 
@@ -242,7 +272,7 @@ priv fn granted_formula(r: Rules) -> Option<FormulaRoute> {
     .Some(route)
 }
 
-priv fn formula_delivery(mode: str, pin: str, rules: Option<Rules> = .None) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn formula_delivery(mode: str, pin: str, rules: Option<Rules> = .None) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     let caller = FormulaCaller {
         repo: std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
         event: std.sys.Env.var("GITHUB_EVENT_NAME") ?? ""
@@ -266,7 +296,7 @@ priv fn formula_delivery(mode: str, pin: str, rules: Option<Rules> = .None) -> O
     if route.review_source_id is .Some(id) {
         if !identity(repo, id)? { return .Conflict }
     }
-    if !formula_target(route, get("repos/${route.destination}")?)? { return .Conflict }
+    if !formula_target(route, tap_read("repos/${route.destination}", "repository")?)? { return .Conflict }
     if mode == "route" {
         let tap = route.destination.replace("/homebrew-", "/")
         let writer = if route.review_source_id.is_some() { "review" } else { "app" }

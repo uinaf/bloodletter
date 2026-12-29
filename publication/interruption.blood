@@ -1,0 +1,147 @@
+namespace wax
+
+// Track what one publisher run has confirmed. Everything printed from here is a
+// fixed label or a number, so GitHub responses cannot reach the log.
+
+@derive(Copy, std.Eq)
+priv enum WritePhase { Tag, Draft, Upload, Publish }
+
+@derive(Copy, std.Eq)
+priv enum LastWrite {
+    Unsent
+    Unknown { phase: WritePhase }
+    Refused { phase: WritePhase }
+    Accepted { phase: WritePhase }
+    Verified { phase: WritePhase }
+}
+
+@derive(Copy, std.Eq)
+priv enum Checkpoint {
+    Nothing
+    Tag
+    Draft { id: u64, assets: u64 }
+}
+
+@derive(Copy, std.Eq)
+priv enum Stage { Inputs, Source, Inventory, Tag, Detail, Draft, Files, Write }
+
+@derive(Copy)
+priv struct Trail {
+    priv stage: Stage = .Inputs
+    priv verified: Checkpoint = .Nothing
+    priv write: LastWrite = .Unsent
+}
+
+priv fn confirm_tag(mut trail: Trail) {
+    if trail.verified == .Nothing { trail.verified = .Tag }
+    if trail.write == (.Accepted { phase: .Tag }) { trail.write = .Verified { phase: .Tag } }
+}
+
+// Call only after the release list and detail agree on a draft this run accepts.
+priv fn confirm_draft(mut trail: Trail, id: u64, assets: u64) {
+    trail.verified = .Draft { id: id, assets: assets }
+    if trail.write is .Accepted { phase } {
+        if phase == .Draft || phase == .Upload { trail.write = .Verified { phase: phase } }
+    }
+}
+
+priv fn phase_name(phase: WritePhase) -> str {
+    match phase {
+        .Tag => "tag",
+        .Draft => "draft",
+        .Upload => "upload",
+        .Publish => "publish",
+    }
+}
+
+priv fn stage_name(stage: Stage) -> str {
+    match stage {
+        .Inputs => "inputs",
+        .Source => "source",
+        .Inventory => "inventory",
+        .Tag => "tag",
+        .Detail => "detail",
+        .Draft => "draft",
+        .Files => "files",
+        .Write => "write",
+    }
+}
+
+priv fn stop_position(trail: Trail) -> str {
+    let verified = match trail.verified {
+        .Nothing => "none",
+        .Tag => "tag",
+        .Draft { id, assets } => "draft release_id=$id assets=$assets",
+    }
+    let write = match trail.write {
+        .Unsent => "none",
+        .Unknown { phase } => "${phase_name(phase)}:unknown",
+        .Refused { phase } => "${phase_name(phase)}:refused",
+        .Accepted { phase } => "${phase_name(phase)}:accepted",
+        .Verified { phase } => "${phase_name(phase)}:verified",
+    }
+    "stage=${stage_name(trail.stage)} verified=$verified write=$write"
+}
+
+priv fn write_check(phase: WritePhase) -> str {
+    match phase {
+        .Tag => "Read the tag ref and compare its commit with verified.json.",
+        .Draft => "Read every page of the release list, including drafts, and compare any match with verified.json.",
+        .Upload => "Read the draft by ID and compare its assets with verified.json.",
+        .Publish => "Read the release by ID and check its draft and immutable fields.",
+    }
+}
+
+priv fn stage_check(stage: Stage) -> str {
+    match stage {
+        .Inputs => "Check verified.json, notes.md and the original artifacts.",
+        .Source => "Wax could not confirm the source. Read main, the source commit and any reserved release.",
+        .Inventory => "Wax could not confirm the release list. Read every page again, including drafts.",
+        .Tag => "Wax could not confirm the tag. Read its ref and compare the commit with verified.json.",
+        .Detail => "Wax could not confirm the release details. Read the release by ID and compare it with its list entry.",
+        .Draft => "A matching draft is unfinished. Compare it with verified.json and the original publisher log.",
+        .Files => "Wax could not confirm the release files. Download them and compare their digests with verified.json.",
+        .Write => "The next write was not sent. Read the tag and release first.",
+    }
+}
+
+priv fn next_check(trail: Trail) -> str {
+    match trail.write {
+        .Unsent => "This attempt sent no writes. ${stage_check(trail.stage)}",
+        .Unknown { phase } => "The ${phase_name(phase)} request may have been applied. Do not send it again. ${write_check(phase)}",
+        .Refused { phase } => "GitHub refused the ${phase_name(phase)} request. Do not send it again. ${write_check(phase)}",
+        .Accepted { phase } => {
+            let check = if trail.stage == .Write { write_check(phase) } else { stage_check(trail.stage) }
+            "GitHub accepted the ${phase_name(phase)} request, but Wax could not verify the result. Do not send it again. $check"
+        },
+        .Verified { phase } => "Wax verified the ${phase_name(phase)} request. Do not send it again. ${stage_check(trail.stage)}",
+    }
+}
+
+priv fn explain_stop(trail: Trail, attempt: str, guide: bool) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("phase=stopped attempt=$attempt ${stop_position(trail)}")
+    if guide { std.sys.Stdio.eprintln(next_check(trail)) }
+}
+
+test "only a matching readback verifies an accepted write" {
+    let trail = Trail { write: .Unknown { phase: .Tag } }
+    confirm_tag(mut trail)
+    assert stop_position(trail) == "stage=inputs verified=tag write=tag:unknown"
+    trail.write = .Accepted { phase: .Publish }
+    confirm_draft(mut trail, 7, 2)
+    confirm_tag(mut trail)
+    assert stop_position(trail) == "stage=inputs verified=draft release_id=7 assets=2 write=publish:accepted"
+    trail.write = .Accepted { phase: .Upload }
+    confirm_draft(mut trail, 7, 3)
+    assert stop_position(trail) == "stage=inputs verified=draft release_id=7 assets=3 write=upload:verified"
+}
+
+test "a deadline before the next write does not blame the verified one" {
+    let trail = Trail { stage: .Write, verified: .Tag, write: .Verified { phase: .Tag } }
+    assert next_check(trail) == "Wax verified the tag request. Do not send it again. The next write was not sent. Read the tag and release first."
+}
+
+test "an unreadable draft response still counts as an accepted request" {
+    let trail = Trail { stage: .Write, verified: .Tag, write: .Accepted { phase: .Draft } }
+    assert next_check(trail).ends_with("Read every page of the release list, including drafts, and compare any match with verified.json.")
+}
