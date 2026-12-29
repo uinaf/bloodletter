@@ -226,11 +226,11 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source, mut budget: Publicat
             count > 0 && count < p.assets.len() {
             if !tag_matches(p, source, mut budget)? { return .Conflict }
             budget.trail.stage = .Detail
-            let raw = read_release(mut budget, source, "$base/releases/$id", ["--write-out", ":%{http_code}"])?
-            let response = raw.rsplit_once(":") catch { std.NotFound { .. } => fail std.sys.io(.Invalid, "draft status") }
-            if response.after == "404" { return .Wait }
-            if response.after != "200" { fail std.sys.io(.Invalid, "draft HTTP ${response.after}") }
-            let draft = std.json.decode<Release>(response.before)?
+            // curl can discard a failed attempt's body in a file, but not on stdout.
+            let status = read_release(mut budget, source, "$base/releases/$id", ["-o", "response", "-w", "%{http_code}"])?
+            if status == "404" { return .Wait }
+            if status != "200" { fail std.sys.io(.Invalid, "draft HTTP $status") }
+            let draft = std.json.decode<Release>(std.sys.Fs.read_text("response")?)?
             if draft.id != id { return .Conflict }
             if draft.assets.len() != count || decide(p, owner, draft) != (.UploadAsset { index: count }) { return .Wait }
             confirm_draft(mut budget.trail, id, count)

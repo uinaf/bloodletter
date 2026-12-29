@@ -131,6 +131,11 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
     }
     if !current.is_empty() && path == "$base/releases/${s.release.id}" {
         s.details += 1
+        if s.release.assets.len() == 3 && !s.injected && s.fault == "draft busy" {
+            s.injected = true
+            s.lag_at = s.traffic.len()
+            return reply(fd, 503, r#"{"message":"busy"}"#)?
+        }
         if s.release.assets.len() == 3 && s.fault == "draft forbidden" {
             s.injected = true
             return read_failure(fd, 403)?

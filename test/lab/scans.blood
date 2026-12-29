@@ -76,13 +76,20 @@ priv fn upload_checks() needs { Host } fails { std.sys.IoError, std.Malformed, s
         attestations(s)?
     }
     upload_faults()?
-    for fault in ["draft 404 deleted", "draft 404 replaced", "draft 404 transient"] {
+    for fault in ["draft busy", "draft 404 deleted", "draft 404 replaced", "draft 404 transient"] {
         let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
         defer temp.close()?
         let s = profile(temp.path(), true)?
         s.existing = 875
         s.fault = fault.clone()
         let run = writer(s)?
+        if fault == "draft busy" {
+            act(mut s, run, "complete")?
+            assert s.injected && s.tag_requests == 1 && s.traffic.len() == 85
+            assert s.traffic[s.lag_at] == "GET /repos/${s.plan.repo}/releases/${s.release.id}"
+            verify_changes(s, 9)
+            continue
+        }
         let deleted = fault == "draft 404 deleted"
         let transient = fault == "draft 404 transient"
         act(mut s, run, if deleted { "reconcile" } else if transient { "complete" } else { "conflict" })?
