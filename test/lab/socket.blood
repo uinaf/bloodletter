@@ -15,8 +15,11 @@ priv fn receive(fd: std.os.Fd, mut trace: ZipTrace) -> Request needs { std.sys.N
     if header.is_empty() { fail std.sys.io(.Invalid, "empty request headers") }
     let fields = header.lines()[0].split(" ")
     if fields.len() < 2 { fail std.sys.io(.Invalid, "request line") }
+    // curl 8.24 uppercases the escaped slash in scoped npm names.
+    // Keep the separator encoded for both routing and traffic assertions.
+    let path = if fields[1].contains("/registry/") { fields[1].replace("%2F", "%2f") } else { fields[1].clone() }
     if !trace.group.is_empty() {
-        trace.operation = route(fields[0], fields[1])
+        trace.operation = route(fields[0], path)
         trace.order.push(trace.operation.clone())
     }
     let length = 0u64
@@ -30,7 +33,7 @@ priv fn receive(fd: std.os.Fd, mut trace: ZipTrace) -> Request needs { std.sys.N
     }
     if buf.len() != start + length { fail std.sys.io(.Invalid, "request length") }
     let raw = std.bytes.Bytes.into_vec(move buf)
-    Request { method: fields[0].clone(), path: fields[1].clone(),
+    Request { method: fields[0].clone(), path,
         auth: header.contains("Authorization: Bearer fixture"), body: raw.slice(start, start + length) }
 }
 
