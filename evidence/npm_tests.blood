@@ -244,6 +244,11 @@ test "npm GitHub writers require the exact skipped step after setup failure" {
         let collapsed = text.replace("release / $writer", "release").replace("failure", "skipped").replace(step, "")
         assert npm_skipped(std.json.decode<Jobs>(collapsed)?, "42", 1, "abc", writer)
         assert !npm_skipped(std.json.decode<Jobs>(collapsed)?, "42", 1, "abc")
+        assert npm_skipped(std.json.decode<Jobs>(collapsed)?, "42", 1, "abc", "npm", true)
+        for bad in [collapsed.replace("skipped", "cancelled"), collapsed.replace("abc", "def"),
+            collapsed.replace("count\":1", "count\":2"), collapsed.replace("release", "other")] {
+            assert !npm_skipped(std.json.decode<Jobs>(bad)?, "42", 1, "abc", "npm", true)
+        }
         assert !npm_skipped(std.json.decode<Jobs>(collapsed.replace("skipped", "cancelled"))?, "42", 1, "abc", writer)
         for bad in [text.replace("skipped", "failure"), text.replace(name, "Publish tested npm archive"),
             text.replace(step, "$step,$step"), text.replace(step, ""), text.replace("count\":1", "count\":2")] {
@@ -264,6 +269,10 @@ test "npm decisions permit only fresh reservations and proven skipped writers" {
         std.sys.Env.Test.set("VERSION", p.version)
         std.sys.Env.Test.set("DIGEST", p.hash)
         std.sys.Env.Test.set("GITHUB_RUN_ID", "42")
+        let archive = p.clone()
+        archive.after_archive = true
+        assert npm_history(archive, "42", "1", "")?
+        assert !npm_history(p, "42", "1", "")?
         std.sys.Env.Test.set("GITHUB_ACTIONS", "true")
         std.sys.Env.Test.set("GITHUB_WORKFLOW_REF", "Org/Tool/.github/workflows/build.yml@refs/heads/main")
         std.sys.Env.Test.set("GITHUB_REPOSITORY_ID", "123")

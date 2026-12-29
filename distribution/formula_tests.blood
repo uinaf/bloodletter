@@ -23,10 +23,11 @@ test "a source formula selects a subset of signed archives and preserves its ins
         let name = if os == "macos" { "apple" } else { "unix" }
         current.push("  on_$os do\n    on_$arch do\n      url \"$home/releases/download/v0.9.0/$name-0.9.0.tar.gz\"\n      sha256 \"${old[7..]}\"\n    end\n  end\n")
     }
-    current.push("  def install\n    bin.install \"press\"\n  end\n")
+    current.push("  livecheck do\n    url :stable\n  end\n  def install\n    bin.install \"press\"\n  end\n")
     let .Update { formula } = tap(p, current, source) else { assert false; return }
     assert formula.contains("apple-1.0.0.tar.gz") && formula.contains("unix-1.0.0.tar.gz") && !formula.contains("other-")
     assert formula.contains("bin.install \"press\"") && formula.contains(source[7..])
+    assert formula.contains("livecheck do\n    url :stable\n  end")
     assert tap(p, formula, source) == .Current
     assert tap(p, formula, old) == .Conflict
     assert tap(p, current.replace("on_arm", "on_intel"), source) == .Conflict

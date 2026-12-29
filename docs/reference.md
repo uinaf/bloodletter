@@ -357,6 +357,10 @@ Use the same archive and environment as `inspect-npm`. Keep the caller’s
 `RESERVED_ATTEMPT` from the tag job that created the tag in this run.
 If `reserve-npm` finds an existing tag, it returns `reconcile`. Stop there.
 
+For an archive track, run `decide-npm` after `inspect-track` succeeds.
+Leave `RESERVED_ATTEMPT` unset. Wax checks every prior attempt for a skipped
+upload or a skipped `release` workflow before allowing the first upload.
+
 On success, Wax appends `state` to `GITHUB_OUTPUT`. Only `eligible` permits
 the step named `Publish tested npm archive` to run. `complete` means the
 registry already lists the tested digest. Run `inspect-npm` after either path.

@@ -136,9 +136,10 @@ priv fn delivery_rules(operation: str, pin: str, expected: str) -> Option<Rules>
         let p = Plan { repo: grant.repo.clone(), tag: bound.binding.tag.clone(), sha: bound.binding.sha.clone(), assets: [] }
         p.rules = .Some(Rules { track: bound.track.clone(), grant: writer, policy: pin.clone(), binding: expected.clone() })
         let .Some(release) = published(p)? else { return .None }
-        if release.body != bound.notes || !release.immutable || release.draft || release.prerelease { return .None }
+        if release.body != bound.notes { return .None }
         for asset in release.assets { p.assets.push(Asset { name: asset.name.clone(), digest: asset.digest.clone() }) }
-        if !valid(p) || !latest_matches(p.repo, release, true)? || !signed(release_proof(p)?, p)? { return .None }
+        if !valid(p) || decide(p, "", release) != .Complete || !latest_matches(p.repo, release, true)? ||
+            !signed(release_proof(p)?, p)? { return .None }
     }
     .Some(Rules { track: bound.track, grant, policy: pin.clone(), binding: expected.clone() })
 }
