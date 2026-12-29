@@ -18,7 +18,7 @@ priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, 
                 std.sys.Stdio.write_out(std.sys.Fs.read("inventory.json")?)?
                 return 0
             }
-            let tag = if (std.sys.Env.var("GITHUB_WORKFLOW_REF") ?? "").contains("/bootstrap.yml@") { "native/v1.2.3" } else { "v1.3.1" }
+            let tag = if (std.sys.Env.var("GITHUB_WORKFLOW_REF") ?? "").contains("/bootstrap.yml@") { "native/v1.2.3" } else { std.sys.Env.var("RELEASE_TAG") ?? "v1.3.1" }
             if args.contains("graphql") {
                 let query = r#"query($owner:String!,$name:String!,$tag:String!){repository(owner:$owner,name:$name){release(tagName:$tag){databaseId tagName isLatest}}}"#
                 assert args == ["api", "--hostname", "github.com", "graphql", "-f", "query=$query",
@@ -78,7 +78,12 @@ priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, 
         path = "/${args[5]}"
         args = ["--disable", "--silent", "--show-error", "--fail"]
     } else if npm && args[args.len() - 1].ends_with("/jobs?per_page=100") {
-        path = "/repos/$repo/actions/runs/123/attempts/1/jobs?per_page=100"
+        // Only attempts before the current one can supply history.
+        for n in 1u64..9 {
+            if "$n" == (std.sys.Env.var("GITHUB_RUN_ATTEMPT") ?? "") { break }
+            if args[args.len() - 1].contains("/attempts/$n/") { path = "/repos/$repo/actions/runs/123/attempts/$n/jobs?per_page=100" }
+        }
+        assert !path.is_empty()
         assert args == ["--disable", "--silent", "--show-error", "--proto", "=https", "--max-time", "5",
             "--globoff", "--write-out", "\n%{http_code}", "https://api.github.com$path"]
         let _ = args.pop() ?? ""
