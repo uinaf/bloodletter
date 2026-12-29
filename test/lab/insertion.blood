@@ -47,6 +47,26 @@ priv fn inserted_page(mut s: Lab, page: u64) -> str {
         }
         old.id = id
         old.tag_name = "v0.0.$id"
+        if s.fault.starts_with("authors ") {
+            // Only the first row can establish a published predecessor.
+            old.prerelease = id != 1
+            if (id == 100 && s.fault == "authors duplicate") || (id == 101 && s.fault != "authors history") {
+                old.tag_name = s.plan.tag.clone()
+                old.prerelease = false
+                old.draft = true
+                old.immutable = false
+            }
+            if id <= 84 || (id == 101 && s.fault != "authors history") {
+                let author = "\"author\":${std.json.encode(old.author)}"
+                let row = std.json.encode(old)
+                assert row.contains("$author,")
+                if id % 4 == 0 { items.push(row.replace("$author,", "")) }
+                else if id % 4 == 1 { items.push(row.replace(author, "\"author\":null")) }
+                else if id % 4 == 2 { items.push(row.replace(author, "\"author\":{}")) }
+                else { items.push(row.replace(author, "\"author\":{\"login\":null}")) }
+                continue
+            }
+        }
         if id == 850 && s.release.assets.len() >= 3 && s.fault == "late duplicate" {
             s.injected = true
             let duplicate = s.release.clone()

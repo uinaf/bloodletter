@@ -87,6 +87,12 @@ The 99 case needs an empty second page after insertion. The 875 case includes
 36 listing requests, 14 downloads and 10 writes. The lab also inserts a
 duplicate on page nine after upload three and requires zero publish requests.
 
+The `uploads` group also tests a push with 84 of the first 100 historical
+rows missing an author or login, including the only published predecessor.
+The same missing metadata on a target draft must stop the writer. A second
+matching tag across the page boundary must still report a conflict. Both
+cases require zero writes.
+
 For a timing comparison, build the current lab once in `test/lab` with
 `blood build --release -o .blood/lab`. In a disposable checkout, alternate
 the two compiled Wax binaries at `../../wax` and run `.blood/lab publisher-profile`
