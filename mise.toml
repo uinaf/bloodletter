@@ -54,7 +54,7 @@ run = ["blood check", "blood lint"]
 [tasks.first]
 description = "Check the fixed CLI canary release record"
 dir = "test/first"
-run = ["mise run unit:first", "blood build --release -o .blood/first"]
+run = ["mise run unit:first", "blood build --release -o .blood/first", "bash inspect.sh"]
 
 [tasks."unit:wax"]
 hide = true
