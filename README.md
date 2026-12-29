@@ -21,6 +21,33 @@ Change `fix:` to `docs:` and Wax returns `{"state":"skip"}`.
 The preview trusts your input. In [GitHub Actions](#publish-from-github-actions),
 Wax checks Git history and the previous release before it writes notes.
 
+## Who can publish a release?
+
+The project declares what to release in [`wax.json`](#project-release-tracks).
+The credential owner pins the [operations it allows](#check-an-owner-grant)
+in a trusted workflow. Wax checks the request against those grants before
+the publisher can use a credential.
+
+```text
+Project                          Credential owner
+wax.json                         authority.json
+    │                                  │
+    ▼                                  ▼
+Release intent ────────► Wax ◄──── Approved operations
+                          │
+                     Bound plan
+                          │
+                  Trusted publisher
+                          │
+                Independent inspection
+                          │
+                  Verified delivery
+```
+
+For example, changing the npm package name in `wax.json` stops publication
+until the owner approves that name. After an upload, inspection compares
+the registry archive with the tested bytes and verifies its provenance.
+
 ## Project release tracks
 
 For opt-in planning, put `wax.json` at the repository root. Associate
@@ -299,6 +326,20 @@ match `@owner/repo` in lowercase and the caller must be
 unscoped name `react-json-logic` and `.github/workflows/ci.yml`.
 
 This checks the Git tag, registry tarball and signed provenance. It doesn't publish to npm.
+
+If evidence is still pending after 12 reads of the registry metadata,
+Wax returns `reconcile`. The delays total 240 seconds, plus request time.
+Check stderr for the last pending step:
+
+| Step | What Wax still needs |
+| --- | --- |
+| `metadata` | A registry record for the expected version and `latest` tag |
+| `tarball` | The archive at the verified registry URL |
+| `provenance` | An attestation for the tested archive |
+
+If the upload succeeded and inspection timed out, rerun just the inspection
+job in the original run. Its downstream GitHub job can then check the same
+archive and finish the release. Never repeat an uncertain upload.
 
 </details>
 

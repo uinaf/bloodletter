@@ -317,6 +317,10 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
     s.trace.operation = "verify ${run.mode} state"
     if got != want && s.trace.group.is_empty() { std.sys.Stdio.eprintln("${run.mode} ${s.fault} ${s.boundary}: $got expected $want ${out.stderr}") }
     check(s, got == want, "unexpected child state, expected $want")
+    if run.mode == "inspect-npm" && got == "reconcile" {
+        check(s, out.stderr.contains("pending: ${s.fault}"), "missing npm evidence stage")
+        check(s, out.stderr.contains("Do not repeat the upload"), "missing npm recovery warning")
+    }
     if run.mode == "publish-track" {
         s.trace.operation = "read output"
         let output = if run.other { "${s.dir}/other/output" } else { "${s.dir}/output" }
@@ -341,7 +345,11 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
     let code: u8 = if got == "complete" || got == "superseded" || got == "reserved" || got == "eligible" { 0 } else { 1 }
     check(s, out.status == .Code { code }, "expected exit $code")
     if got == "unresolved" {
-        if s.fault == "latest 404" { check(s, out.stderr.contains("404"), "missing 404") }
+        if run.mode == "inspect-npm" && s.fault == "denied" {
+            check(s, out.stderr.contains("403") && out.stderr.contains("restore access"), "missing access guidance")
+            check(s, out.stderr.contains("Do not repeat the upload"), "missing npm recovery warning")
+        }
+        else if s.fault == "latest 404" { check(s, out.stderr.contains("404"), "missing 404") }
         else if s.read_error || s.fault == "page error" || s.fault == "read outage" || s.fault == "after success" || s.fault == "latest 503" { check(s, out.stderr.contains("503"), "missing 503") }
         else if s.fault == "missing id" { check(s, out.stderr.contains("invalid JSON data"), "missing JSON error") }
         else if run.other && !std.sys.Fs.exists("${s.dir}/other/verified.json")? { check(s, out.stderr.contains("verified.json: not found"), "missing verified.json cause") }
@@ -393,7 +401,7 @@ priv fn run_lab() -> u8 needs { Host, std.sys.Clock } fails { std.sys.IoError, s
         assert args.len() == 1
         let prior = std.sys.Fs.read_text("waits")?
         let waits = "$prior${args[0]} "
-        let schedule = if std.sys.Env.var("DIGEST").is_some() { "2 4 8 16 30 30 30 30 30 " } else { "1 2 4 " }
+        let schedule = if std.sys.Env.var("DIGEST").is_some() { "2 4 8 16 30 30 30 30 30 30 30 " } else { "1 2 4 " }
         assert schedule.starts_with(waits)
         std.sys.write_text("waits", waits)?
         return 0
