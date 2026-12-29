@@ -1,0 +1,42 @@
+namespace wax
+
+priv fn text_digest(text: str) -> str {
+    "sha256:${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text)))}"
+}
+
+priv layer FixtureDigests: Digests needs { std.sys.Fs } {
+    fn text(value: str) -> str fails { std.sys.IoError, std.sys.Nonzero } {
+        text_digest(value)
+    }
+    fn file(path: str) -> str fails { std.sys.IoError, std.sys.Nonzero } {
+        "sha256:${std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read(path)?))}"
+    }
+}
+
+test "system digests preserve empty and newline-terminated bytes" {
+    provide { std.sys.Host, Shasum } {
+        assert Digests.text("")? == "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        assert Digests.text("abc\n")? == "sha256:edeaaff3f1774ad2888673770c6d64097e391bc362d7d6fb34982ddf0efd18cb"
+    }
+}
+
+priv layer BadSum(move result: str): std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output {
+        assert cmd.args == ["-a", "256", "notes.md"]
+        std.sys.Output { status: .Code { code: 0 }, stdout: result.clone(), stderr: "" }
+    }
+    ..
+}
+
+test "a successful command must report one SHA-256 for the requested file" {
+    let hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    for line in ["", "abc  notes.md", "$hash  other", "$hash  notes.md\n$hash  notes.md"] {
+        provide { std.sys.Process.Test, BadSum(line.clone()) } {
+            let rejected = try { digest("notes.md")?; false } catch {
+                std.sys.IoError { kind: .Invalid, .. } => true,
+                _ => ?,
+            }
+            assert rejected
+        }
+    }
+}

@@ -1,29 +1,31 @@
 namespace wax
 
 test "the committed first version and owner permission are independent and pinned" {
-    let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"initialVersion":"0.1.0","title":"{tag}","notes":"From {sha}","manifest":"","assets":[],"package":"","destination":""}]}"#
-    for bad in ["v0.1.0", "01.0.0", "1.2", "1.2.3-beta", ""] {
-        assert selected(config.replace("0.1.0", bad), "stable").is_none()
+    provide { std.sys.MemFs, FixtureDigests } {
+        let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"initialVersion":"0.1.0","title":"{tag}","notes":"From {sha}","manifest":"","assets":[],"package":"","destination":""}]}"#
+        for bad in ["v0.1.0", "01.0.0", "1.2", "1.2.3-beta", ""] {
+            assert selected(config.replace("0.1.0", bad), "stable").is_none()
+        }
+        assert selected(config.replace("true", "false").replace("\"v\"", "\"tools/v\""), "stable").is_none()
+        assert selected(config.replace("\"package\":\"\"", "\"package\":\"tool\""), "stable").is_none()
+        let .Some(track) = selected(config, "stable") else { assert false; return }
+        let raw = r#"{"version":1,"grants":[{"repo":"org/tool","repositoryId":42,"track":"stable","event":"push","workflow":"build.yml","signer":"","operation":"empty","package":"","destination":"","target":"","targetId":0,"path":"","firstRelease":true}]}"#
+        let pin = text_digest(raw)
+        let .Some(policy) = owner_policy(raw, pin)? else { assert false; return }
+        let manual = raw.replace("push", "workflow_dispatch")
+        assert owner_policy(manual, text_digest(manual))?.is_none()
+        let binding = Binding { repo: "org/tool", sha: "abc", track: "stable", tag: "v0.1.0",
+            configuration: text_digest(config), notes: text_digest("From abc"), firstPolicy: .Some(pin.clone()) }
+        assert binding_valid(binding, config, "From abc")?
+        let bound = BoundTrack { track, binding: binding.clone(), notes: "From abc" }
+        let grant = policy.grants[0].clone()
+        assert recovery_matches(bound, grant, pin)
+        assert !recovery_matches(bound, grant, text_digest("changed"))
+        grant.firstRelease = .None
+        assert !recovery_matches(bound, grant, pin)
+        binding.tag = "v0.2.0"
+        assert !binding_valid(binding, config, "From abc")?
     }
-    assert selected(config.replace("true", "false").replace("\"v\"", "\"tools/v\""), "stable").is_none()
-    assert selected(config.replace("\"package\":\"\"", "\"package\":\"tool\""), "stable").is_none()
-    let .Some(track) = selected(config, "stable") else { assert false; return }
-    let raw = r#"{"version":1,"grants":[{"repo":"org/tool","repositoryId":42,"track":"stable","event":"push","workflow":"build.yml","signer":"","operation":"empty","package":"","destination":"","target":"","targetId":0,"path":"","firstRelease":true}]}"#
-    let pin = text_digest(raw)
-    let .Some(policy) = owner_policy(raw, pin)? else { assert false; return }
-    let manual = raw.replace("push", "workflow_dispatch")
-    assert owner_policy(manual, text_digest(manual))?.is_none()
-    let binding = Binding { repo: "org/tool", sha: "abc", track: "stable", tag: "v0.1.0",
-        configuration: text_digest(config), notes: text_digest("From abc"), firstPolicy: .Some(pin.clone()) }
-    assert binding_valid(binding, config, "From abc")
-    let bound = BoundTrack { track, binding: binding.clone(), notes: "From abc" }
-    let grant = policy.grants[0].clone()
-    assert recovery_matches(bound, grant, pin)
-    assert !recovery_matches(bound, grant, text_digest("changed"))
-    grant.firstRelease = .None
-    assert !recovery_matches(bound, grant, pin)
-    binding.tag = "v0.2.0"
-    assert !binding_valid(binding, config, "From abc")
 }
 
 priv layer DraftClock(move instant: u64): std.sys.Clock needs { std.sys.Clock } {
@@ -59,7 +61,7 @@ priv layer FirstInventory(move fault: str): std.sys.Process needs { std.sys.Proc
         let path = cmd.args[cmd.args.len() - 1]
         let reserved = tagged.load(.Relaxed) == 1
         let text = if fault == "budget" {
-            if cmd.program == "shasum" { assert path == "verified.json"; text_digest("plan")[7..].clone() }
+            if cmd.program == "shasum" { assert path == "verified.json"; "${text_digest("plan")[7..]}  $path" }
             else { assert path.ends_with("/releases?per_page=100"); "[]" }
         } else if cmd.program == "git" {
             if cmd.args.contains("--list") { "" }
@@ -138,8 +140,8 @@ priv fn interrupted_first() -> Retirement {
         id: 0, run: "17", plan: text_digest("plan"), binding: text_digest("binding"), policy: text_digest("policy"), assets: [] }
 }
 
-priv layer FirstSuccessor(move fault: str): std.sys.Process needs { std.sys.Process } {
-    fn run_status(cmd: std.sys.Command) -> std.sys.Output {
+priv layer FirstSuccessor(move fault: str): std.sys.Process needs { std.sys.Process, std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
         let path = cmd.args[cmd.args.len() - 1]
         let old = interrupted_first().sha
         let head = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -171,7 +173,7 @@ priv layer FirstSuccessor(move fault: str): std.sys.Process needs { std.sys.Proc
         } else if cmd.program == "date" { "2026-12-28" }
         else {
             assert cmd.program == "shasum"
-            text_digest("notes")[7..].clone()
+            "${std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("notes.md")?))}  $path"
         }
         std.sys.Output { status: .Code { code: 0 }, stdout: text, stderr: "" }
     }
@@ -179,39 +181,41 @@ priv layer FirstSuccessor(move fault: str): std.sys.Process needs { std.sys.Proc
 }
 
 test "only a signed descendant with new eligible changes advances an owner-reserved first tag" {
-    let r = interrupted_first()
-    let raw = r#"{"version":1,"grants":[{"repo":"org/tool","repositoryId":42,"track":"stable","event":"push","workflow":"build.yml","signer":"","operation":"empty","package":"","destination":"","target":"","targetId":0,"path":"","firstRelease":true,"retirement":RECORD}]}"#.replace("RECORD", std.json.encode(r))
-    let pin = text_digest(raw)
-    let denied = raw.replace("\"firstRelease\":true,", "")
-    assert owner_policy(denied, text_digest(denied))?.is_none()
-    let .Some(policy) = owner_policy(raw, pin)? else { assert false; return }
-    for fault in ["ok", "docs", "diverged", "moved", "changed"] {
-        provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, FirstSuccessor(fault.clone()), std.sys.SystemStdio, std.sys.Clock.Live } {
-            std.sys.Env.Test.set("GITHUB_ACTIONS", "true")
-            std.sys.Env.Test.set("GITHUB_REF", "refs/heads/main")
-            std.sys.Env.Test.set("GITHUB_EVENT_NAME", "push")
-            std.sys.Env.Test.set("GITHUB_REPOSITORY", "org/tool")
-            std.sys.Env.Test.set("GITHUB_REPOSITORY_ID", "42")
-            std.sys.Env.Test.set("GITHUB_WORKFLOW_REF", "org/tool/.github/workflows/build.yml@refs/heads/main")
-            std.sys.Env.Test.set("GITHUB_SHA", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
-            std.sys.Env.Test.set("GITHUB_RUN_ATTEMPT", "1")
-            std.sys.Env.Test.set("GITHUB_OUTPUT", "output")
-            std.sys.write_text("output", "")?
-            std.sys.write_text("authority.json", raw)?
-            let result = plan_release(".", "stable", pin)?
-            if fault == "docs" { assert result == .Skip; continue }
-            if fault == "changed" { assert result == .Conflict; continue }
-            if fault != "ok" { assert result == .Reconcile; continue }
-            assert result == (.Planned { major: 0, minor: 1, patch: 1 })
-            let .Some(bound) = bound_track(text_digest(std.sys.Fs.read_text("binding.json")?))? else { assert false; return }
-            assert bound.notes.contains("initial tool") && bound.notes.contains("later change")
-            assert recovery_matches(bound, policy.grants[0], pin)
-            assert !recovery_matches(bound, policy.grants[0], r.policy)
-            let p = Plan { repo: r.repo.clone(), tag: bound.binding.tag.clone(), sha: bound.binding.sha.clone(), assets: [], first: true, recovering: true }
-            let budget = publication_budget()
-            assert reservation_matches(p, r, .None, .GitHub, mut budget)?
-            p.sha = r.sha.clone()
-            assert !reservation_matches(p, r, .None, .GitHub, mut budget)?
+    provide { std.sys.MemFs, FixtureDigests } {
+        let r = interrupted_first()
+        let raw = r#"{"version":1,"grants":[{"repo":"org/tool","repositoryId":42,"track":"stable","event":"push","workflow":"build.yml","signer":"","operation":"empty","package":"","destination":"","target":"","targetId":0,"path":"","firstRelease":true,"retirement":RECORD}]}"#.replace("RECORD", std.json.encode(r))
+        let pin = text_digest(raw)
+        let denied = raw.replace("\"firstRelease\":true,", "")
+        assert owner_policy(denied, text_digest(denied))?.is_none()
+        let .Some(policy) = owner_policy(raw, pin)? else { assert false; return }
+        for fault in ["ok", "docs", "diverged", "moved", "changed"] {
+            provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, FirstSuccessor(fault.clone()), std.sys.SystemStdio, std.sys.Clock.Live } {
+                std.sys.Env.Test.set("GITHUB_ACTIONS", "true")
+                std.sys.Env.Test.set("GITHUB_REF", "refs/heads/main")
+                std.sys.Env.Test.set("GITHUB_EVENT_NAME", "push")
+                std.sys.Env.Test.set("GITHUB_REPOSITORY", "org/tool")
+                std.sys.Env.Test.set("GITHUB_REPOSITORY_ID", "42")
+                std.sys.Env.Test.set("GITHUB_WORKFLOW_REF", "org/tool/.github/workflows/build.yml@refs/heads/main")
+                std.sys.Env.Test.set("GITHUB_SHA", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+                std.sys.Env.Test.set("GITHUB_RUN_ATTEMPT", "1")
+                std.sys.Env.Test.set("GITHUB_OUTPUT", "output")
+                std.sys.write_text("output", "")?
+                std.sys.write_text("authority.json", raw)?
+                let result = plan_release(".", "stable", pin)?
+                if fault == "docs" { assert result == .Skip; continue }
+                if fault == "changed" { assert result == .Conflict; continue }
+                if fault != "ok" { assert result == .Reconcile; continue }
+                assert result == (.Planned { major: 0, minor: 1, patch: 1 })
+                let .Some(bound) = bound_track(text_digest(std.sys.Fs.read_text("binding.json")?))? else { assert false; return }
+                assert bound.notes.contains("initial tool") && bound.notes.contains("later change")
+                assert recovery_matches(bound, policy.grants[0], pin)
+                assert !recovery_matches(bound, policy.grants[0], r.policy)
+                let p = Plan { repo: r.repo.clone(), tag: bound.binding.tag.clone(), sha: bound.binding.sha.clone(), assets: [], first: true, recovering: true }
+                let budget = publication_budget()
+                assert reservation_matches(p, r, .None, .GitHub, mut budget)?
+                p.sha = r.sha.clone()
+                assert !reservation_matches(p, r, .None, .GitHub, mut budget)?
+            }
         }
     }
 }

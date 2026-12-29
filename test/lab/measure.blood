@@ -124,7 +124,7 @@ priv fn sample(w: Work, binary: str, label: str) -> Sample needs { Meter } fails
         + std.num.parse_i64(usage[0].split("user")[1].split("sys")[0].trim().replace(".", ""))?
     let rss = std.num.parse_i64(usage[1].trim().split(" ")[0])?
     std.sys.Stdio.write_out("cpu_cs=$cpu rss_bytes=$rss\n")?
-    check_plan(dir, w.head, w.want, reading.out)?
+    check_plan(dir, w.head, w.want, reading.out, true)?
     Sample { wall: reading.wall, cpu, rss, calls: reading.calls }
 }
 

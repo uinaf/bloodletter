@@ -35,7 +35,7 @@ test "dotfiles keeps its patch rules and limits ordinary publication to main pus
 }
 
 test "native dispatch binds three archive pins and cannot take over latest" {
-    provide { std.sys.MemFs } {
+    provide { FixtureDigests, std.sys.MemFs } {
         let p = example()
         p.repo = "altaywtf/dotfiles"
         p.tag = "native/v1.2.3"

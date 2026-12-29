@@ -57,8 +57,8 @@ priv fn valid_grant(g: Grant) -> bool {
     (g.operation == "sign" || g.operation == "publish") && !g.signer.is_empty()
 }
 
-priv fn owner_policy(raw: str, pin: str) -> Option<OwnerPolicy> fails { std.json.Bad } {
-    if raw.len() > 262144 || text_digest(raw) != pin { return .None }
+priv fn owner_policy(raw: str, pin: str) -> Option<OwnerPolicy> needs { Digests } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    if raw.len() > 262144 || Digests.text(raw)? != pin { return .None }
     let root = std.json.Cursor.new(raw)
     if !exact_keys(root, ["version", "grants"])? { return .None }
     let items = root.field("grants")?
@@ -110,7 +110,7 @@ priv fn permission(policy: OwnerPolicy, track: Track, context: Context, id: str,
     .None
 }
 
-priv fn delivery_rules(operation: str, pin: str, expected: str) -> Option<Rules> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+priv fn delivery_rules(operation: str, pin: str, expected: str) -> Option<Rules> needs { Digests, std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
     let .Some(policy) = owner_policy(std.sys.Fs.read_text("authority.json")?, pin)? else { return .None }
     let prefix = if operation == "npm" { "payload/" } else { "" }
     let .Some(bound) = bound_track(expected, prefix)? else { return .None }
@@ -130,7 +130,7 @@ priv fn identity(repo: str, id: u64) -> bool needs { std.sys.Process } fails { s
 
 // The trusted workflow supplies the policy pin and operation independently
 // of the plan. No value in wax.json selects the policy file or its digest.
-priv fn authorize_operation(operation: str, pin: str, expected: str) -> Outcome needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+priv fn authorize_operation(operation: str, pin: str, expected: str) -> Outcome needs { Digests, std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
     let .Some(policy) = owner_policy(std.sys.Fs.read_text("authority.json")?, pin)? else { return .Conflict }
     let context = workflow_context()
     let id = std.sys.Env.var("GITHUB_REPOSITORY_ID") ?? ""

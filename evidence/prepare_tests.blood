@@ -1,7 +1,7 @@
 namespace wax
 
 test "workflow preparation accepts only the exact repository and an empty plan in a fresh directory" {
-    provide { std.sys.MemFs, std.sys.Process.Test } {
+    provide { FixtureDigests, std.sys.MemFs, std.sys.Process.Test } {
         let p = example()
         p.repo = "uinaf/.github"
         assert !valid(p) && prepare_workflow(p)? == .Conflict
@@ -35,7 +35,7 @@ test "workflow preparation accepts only the exact repository and an empty plan i
 }
 
 test "zip archives require checksums and build provenance before publication" {
-    provide { std.sys.MemFs, std.sys.Process.Test } {
+    provide { FixtureDigests, std.sys.MemFs, std.sys.Process.Test } {
         let p = example()
         p.assets = []
         let name = "app-1.0.0-macos-universal.zip"
@@ -58,7 +58,7 @@ test "zip archives require checksums and build provenance before publication" {
 }
 
 test "prepare binds exactly the tested archives and checksum file without replacing a plan" {
-    provide { std.sys.MemFs } {
+    provide { FixtureDigests, std.sys.MemFs } {
         let p = example()
         p.assets = []
         let name = "tool.tar.gz"

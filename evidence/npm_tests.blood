@@ -35,28 +35,32 @@ priv fn npm_grant_fixture(repo: str) -> str {
 }
 
 test "configured npm proof binds the caller workflow and uses the package basename" {
-    let p = npm_example()
-    let raw = npm_grant_fixture(p.repo)
-    let .Some(policy) = owner_policy(raw, text_digest(raw))? else { assert false; return }
-    p.grant = .Some(policy.grants[0].clone())
-    assert npm_name(p) == "@team/widget"
-    assert npm_tarball(p, npm_name(p)) == "https://registry.npmjs.org/@team/widget/-/widget-2.0.0.tgz"
-    assert !npm_statement(npm_verified(), p)?
-    assert npm_statement(npm_verified().replace("release.yml", "build.yml"), p)?
-    assert npm_tarball(p, "widget") == "https://registry.npmjs.org/widget/-/widget-2.0.0.tgz"
+    provide { std.sys.MemFs, FixtureDigests } {
+        let p = npm_example()
+        let raw = npm_grant_fixture(p.repo)
+        let .Some(policy) = owner_policy(raw, text_digest(raw))? else { assert false; return }
+        p.grant = .Some(policy.grants[0].clone())
+        assert npm_name(p) == "@team/widget"
+        assert npm_tarball(p, npm_name(p)) == "https://registry.npmjs.org/@team/widget/-/widget-2.0.0.tgz"
+        assert !npm_statement(npm_verified(), p)?
+        assert npm_statement(npm_verified().replace("release.yml", "build.yml"), p)?
+        assert npm_tarball(p, "widget") == "https://registry.npmjs.org/widget/-/widget-2.0.0.tgz"
+    }
 }
 
 test "configured inspection of a historical caller follows the owner grant" {
-    let p = npm_example()
-    p.repo = "uinaf/react-json-logic"
-    let raw = npm_grant_fixture(p.repo)
-    let .Some(policy) = owner_policy(raw, text_digest(raw))? else { assert false; return }
-    p.grant = .Some(policy.grants[0].clone())
-    assert npm_name(p) == "@team/widget"
-    assert npm_signer_workflow(p) == "owner/tools/.github/workflows/npm.yml"
-    let statement = npm_verified().replace("Org/Tool", p.repo)
-    assert !npm_statement(statement.replace("release.yml", "ci.yml"), p)?
-    assert npm_statement(statement.replace("release.yml", "build.yml"), p)?
+    provide { std.sys.MemFs, FixtureDigests } {
+        let p = npm_example()
+        p.repo = "uinaf/react-json-logic"
+        let raw = npm_grant_fixture(p.repo)
+        let .Some(policy) = owner_policy(raw, text_digest(raw))? else { assert false; return }
+        p.grant = .Some(policy.grants[0].clone())
+        assert npm_name(p) == "@team/widget"
+        assert npm_signer_workflow(p) == "owner/tools/.github/workflows/npm.yml"
+        let statement = npm_verified().replace("Org/Tool", p.repo)
+        assert !npm_statement(statement.replace("release.yml", "ci.yml"), p)?
+        assert npm_statement(statement.replace("release.yml", "build.yml"), p)?
+    }
 }
 
 test "npm rejects ambiguous package and registry identity" {
@@ -250,7 +254,7 @@ test "npm GitHub writers require the exact skipped step after setup failure" {
 
 test "npm decisions permit only fresh reservations and proven skipped writers" {
     let p = npm_example()
-    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.SystemStdio, std.sys.Clock.Live } {
+    provide { FixtureDigests, std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.SystemStdio, std.sys.Clock.Live } {
         std.sys.Env.Test.set("GITHUB_REF", "refs/heads/main")
         std.sys.Env.Test.set("GITHUB_EVENT_NAME", "push")
         std.sys.Env.Test.set("GITHUB_REPOSITORY", p.repo)

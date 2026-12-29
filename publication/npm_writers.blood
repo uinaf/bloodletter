@@ -124,7 +124,7 @@ priv fn finalize_npm(p: Npm, run: str, attempt: str, notes: str) -> Outcome need
     .Reconcile
 }
 
-priv fn npm_writer(p: Npm, reserve: bool) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn npm_writer(p: Npm, reserve: bool) -> Outcome needs { Digests, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     let run = std.sys.Env.var("GITHUB_RUN_ID") ?? ""
     let attempt = std.sys.Env.var("GITHUB_RUN_ATTEMPT") ?? ""
     let file = npm_workflow(p)
@@ -139,7 +139,7 @@ priv fn npm_writer(p: Npm, reserve: bool) -> Outcome needs { std.sys.Env, std.sy
     }
     let notes = std.sys.Fs.read_text("payload/notes.md")?
     let hash = std.sys.Env.var("NOTES_DIGEST") ?? ""
-    if notes.trim().is_empty() || !sha256_digest(hash) || "sha256:${std.enc.hex_32(std.crypto.sha256(notes))}" != hash { return .Conflict }
+    if notes.trim().is_empty() || !sha256_digest(hash) || Digests.text(notes)? != hash { return .Conflict }
     let state = npm_inspection(p, .Finalize)?
     if state != .Complete { return state }
     finalize_npm(p, run, attempt, notes)?
