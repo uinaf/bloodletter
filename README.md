@@ -123,9 +123,63 @@ Put `./wax` on your `PATH` to use it from other directories.
 
 ## Project release tracks
 
-Start with [a track in `wax.json`](docs/reference.md#project-release-tracks).
-Choose the tag prefix, version rules and files your project builds.
-For an example with two Linux archives, see [Wax's own track](wax.json).
+Run `wax check` from the directory containing [`wax.json`](docs/reference.md#project-release-tracks).
+It works offline. To see the exact filenames for a proposed version, try
+`wax check stable 1.1.0` in this repository.
+
+### First GitHub release
+
+The [first release example](examples/first) publishes source and notes with
+no binary assets. Try it from a checkout with Wax 1.1 or newer on `PATH`:
+
+```sh
+cd examples/first
+wax check
+wax check --grant authority.json coast/atlas 789 empty
+```
+
+Both commands should return `checked` for `v1.3.1`. Change `789` to `790`
+to see a refusal. This compares local declarations only.
+
+1. Copy [wax.json](examples/first/wax.json) to your project root. Choose
+   `initialVersion` for an empty repository with no tags or releases.
+   For a project with an immutable stable release, omit `initialVersion`.
+2. Give the credential owner [the sample grant](examples/first/authority.json).
+   Replace the example name and ID with the values from
+   `gh api repos/OWNER/REPO --jq '[.full_name, .id]'`. Omit `firstRelease`
+   if you omitted `initialVersion`. The owner reviews and pins the grant
+   in the [shared workflows](https://github.com/uinaf/.github#publish-cli-archives).
+3. Enable immutable releases, protect release tags and require signed
+   commits on `main`. Copy [build.yml](examples/first/build.yml) to
+   `.github/workflows/build.yml`. **Replace both example pins** with the
+   same reviewed workflow release containing your grant. The example pin
+   cannot authorize a new repository. Keep the matching tag comments for Renovate.
+4. On the first intended release push, check that planning, publication
+   and inspection pass. Run `gh release verify TAG` for the published tag.
+   Remove `initialVersion` and have the owner remove `firstRelease` after
+   the first successful release. Update both pins together.
+
+For binary releases, start with [Wax’s own track](wax.json) and
+[build and attestation jobs](.github/workflows/release.yml).
+
+### Adopt Wax for an existing npm package
+
+The [npm example](examples/npm) assumes a public Vite+ package with an
+immutable stable GitHub release, a pnpm lockfile, `.node-version` and a
+`verify` script. From `examples/npm`, run:
+
+```sh
+wax check --grant npm-authority.json coast/atlas 789 npm
+```
+
+Replace the package name in both JSON files. Put `wax.json` in the project
+root and `release.yml` under `.github/workflows/`. For an external organization,
+the release owner adds the grant with the real repository name and ID to
+`release/npm-authority.json` on `main` in the organization’s public `.github`
+repository. Restrict edits to release owners. Configure [npm trusted publishing
+and the release environment](https://github.com/uinaf/.github#release-an-npm-package)
+before enabling the workflow. Keep the filename `release.yml` consistent
+in the grant, caller and npm settings.
 
 ### Check an owner grant
 

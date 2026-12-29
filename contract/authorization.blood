@@ -59,6 +59,11 @@ priv fn valid_grant(g: Grant) -> bool {
 
 priv fn owner_policy(raw: str, pin: str) -> Option<OwnerPolicy> needs { Digests } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     if raw.len() > 262144 || Digests.text(raw)? != pin { return .None }
+    parse_policy(raw)?
+}
+
+priv fn parse_policy(raw: str) -> Option<OwnerPolicy> fails { std.json.Bad } {
+    if raw.len() > 262144 { return .None }
     let root = std.json.Cursor.new(raw)
     if !exact_keys(root, ["version", "grants"])? { return .None }
     let items = root.field("grants")?
@@ -94,9 +99,14 @@ priv fn owner_policy(raw: str, pin: str) -> Option<OwnerPolicy> needs { Digests 
 
 priv fn permission(policy: OwnerPolicy, track: Track, context: Context, id: str, operation: str) -> Option<Grant> {
     if context.actions != "true" || context.branch != "refs/heads/main" || !valid_run(id) { return .None }
+    let .Some(g) = matching_grant(policy, track, context.repo, id, operation) else { return .None }
+    if context.event != g.event || context.workflow != "${g.repo}/.github/workflows/${g.workflow}@refs/heads/main" { return .None }
+    .Some(move g)
+}
+
+priv fn matching_grant(policy: OwnerPolicy, track: Track, repo: str, id: str, operation: str) -> Option<Grant> {
     for g in policy.grants {
-        if g.operation != operation || g.repo != context.repo || "${g.repositoryId}" != id || g.track != track.name { continue }
-        if context.event != g.event || context.workflow != "${g.repo}/.github/workflows/${g.workflow}@refs/heads/main" { return .None }
+        if g.operation != operation || g.repo != repo || "${g.repositoryId}" != id || g.track != track.name { continue }
         if g.package != track.package { return .None }
         if (g.retirement.is_some() || (g.firstRelease ?? false)) && !track.latest { return .None }
         if g.retirement is .Some(r) {

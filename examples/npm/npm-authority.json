@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "grants": [{
+    "repo": "coast/atlas",
+    "repositoryId": 789,
+    "track": "stable",
+    "event": "push",
+    "workflow": "release.yml",
+    "signer": "uinaf/.github/.github/workflows/publish-npm.yml",
+    "operation": "npm",
+    "package": "@coast/atlas",
+    "destination": "",
+    "target": "",
+    "targetId": 0,
+    "path": ""
+  }]
+}

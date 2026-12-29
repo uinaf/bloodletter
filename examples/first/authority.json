@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "grants": [{
+    "repo": "coast/atlas",
+    "repositoryId": 789,
+    "track": "stable",
+    "event": "push",
+    "workflow": "build.yml",
+    "signer": "",
+    "operation": "empty",
+    "package": "",
+    "destination": "",
+    "target": "",
+    "targetId": 0,
+    "path": "",
+    "firstRelease": true
+  }]
+}

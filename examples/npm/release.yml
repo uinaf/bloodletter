@@ -1,0 +1,33 @@
+name: Release
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+concurrency:
+  group: release-main
+  queue: max
+
+jobs:
+  verify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@f73b5bad028718b08aaee25279c97aecd73644b3 # v1.23.2
+        with:
+          node-version-file: ".node-version"
+          run-install: |
+            - args: ["--frozen-lockfile"]
+      - run: vp run verify
+
+  release:
+    needs: verify
+    permissions:
+      contents: write
+      id-token: write
+    uses: uinaf/.github/.github/workflows/publish-npm.yml@08d699dd2c62e326e87ef0180515dcdd26755381 # v6.3.2
