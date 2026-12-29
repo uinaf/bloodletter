@@ -245,7 +245,7 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
         else if s.fault == "latest 404" { check(s, out.stderr.contains("404"), "missing 404") }
         else if s.fault == "draft forbidden" { check(s, out.stderr.contains("draft HTTP 403"), "missing draft access error") }
         else if s.read_error || s.fault == "page error" || s.fault == "read outage" || s.fault == "after success" || s.fault == "latest 503" { check(s, out.stderr.contains("503"), "missing 503") }
-        else if s.fault == "missing id" { check(s, out.stderr.contains("invalid JSON data"), "missing JSON error") }
+        else if s.fault == "missing id" || s.fault == "authors target" { check(s, out.stderr.contains("invalid JSON data"), "missing JSON error") }
         else if run.other && !std.sys.Fs.exists("${s.dir}/other/verified.json")? { check(s, out.stderr.contains("verified.json: not found"), "missing verified.json cause") }
         else { check(s, out.stderr.contains("Empty reply") || out.stderr.contains("reset by peer"), "missing connection loss cause") }
     }

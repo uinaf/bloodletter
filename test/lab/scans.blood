@@ -63,6 +63,7 @@ priv fn inventory_counts(s: Lab, allowed: bool, start: u64 = 0) needs { Host } f
 }
 
 priv fn upload_checks() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    author_checks()?
     for n in [875u64, 1u64, 99u64] {
         let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
         defer temp.close()?
@@ -97,6 +98,27 @@ priv fn upload_checks() needs { Host } fails { std.sys.IoError, std.Malformed, s
         verify_changes(s, if transient { 9 } else { 4 })
         assert s.traffic.slice(s.lag_at, s.lag_at + 9) == listing(s)
         assert std.sys.Fs.read_text("${s.dir}/waits")? == (if deleted { "1 2 4 " } else { "1 " })
+    }
+}
+
+priv fn author_checks() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    for fault in ["authors history", "authors target", "authors duplicate"] {
+        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        defer temp.close()?
+        let s = profile(temp.path(), false)?
+        s.existing = 101
+        s.fault = fault.clone()
+        let run = writer(s)?
+        if fault == "authors history" {
+            act(mut s, run, "complete")?
+            inventory_counts(s, true)?
+            verify_changes(s, 2)
+            assert s.release.immutable
+        } else {
+            act(mut s, run, if fault == "authors target" { "unresolved" } else { "conflict" })?
+            assert s.traffic == listing(s) && s.tag_requests == 0
+            verify_changes(s, 0)
+        }
     }
 }
 
