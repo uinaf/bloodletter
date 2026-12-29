@@ -112,7 +112,7 @@ priv fn formula_checkout(dir: str, route: FormulaRoute) -> bool needs { std.sys.
     git(dir, ["remote", "get-url", "--push", "--all", "origin"])? == origin
 }
 
-priv fn formula_stage(p: Plan, route: FormulaRoute, audit: FormulaAudit, output: str, dir: str = "homebrew-tap") -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+priv fn formula_stage(p: Plan, route: FormulaRoute, audit: FormulaAudit, output: str, dir: str = "homebrew-tap", source_hash: str = "") -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
     if p.repo != route.source || !formula_checkout(dir, route)? { return .Conflict }
     let file = "${route.source.split("/")[1]}.rb"
     let path = "${route.folder}/$file"
@@ -124,7 +124,7 @@ priv fn formula_stage(p: Plan, route: FormulaRoute, audit: FormulaAudit, output:
     let blob = git(dir, ["rev-parse", "HEAD:$path"])?.trim()
     let current = std.sys.Fs.read_text("$dir/$path")?
     let state = "current"
-    let bytes = match tap(p, current) {
+    let bytes = match tap(p, current, source_hash) {
         .Update { formula } => { state = "changed"; formula.clone() },
         .Current => current.clone(),
         .Newer => return .Superseded,
@@ -260,7 +260,12 @@ priv fn granted_formula(r: Rules) -> Option<FormulaRoute> {
         if r.track.assets.len() != 1 || !r.track.assets[0].ends_with(".zip") { return .None }
         return .Some(route)
     }
-    if g.operation != "formula" || r.track.assets.len() != 3 { return .None }
+    if g.operation != "formula" { return .None }
+    if r.track.formula.is_some() {
+        if !valid_track(r.track) { return .None }
+        return .Some(route)
+    }
+    if r.track.assets.len() != 3 { return .None }
     let base = "${g.repo.split("/")[1]}-{version}-"
     for platform in ["macos-arm64", "linux-arm64", "linux-x64"] {
         let matched = false
@@ -337,5 +342,12 @@ priv fn formula_delivery(mode: str, pin: str, rules: Option<Rules> = .None) -> O
         if fresh != .Complete { return fresh }
     }
     let audit = FormulaAudit { proposal: audited, original }
-    formula_stage(verified, route, audit, output)?
+    let source_hash = ""
+    if rules is .Some(r) && r.track.formula.is_some() {
+        let path = scratch.join("source.tar.gz")?
+        let _ = command("curl", ["--disable", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
+            "--max-time", "60", "--output", path.clone(), "https://github.com/$repo/archive/refs/tags/${p.tag}.tar.gz"], 65)?
+        source_hash = Digests.file(path)?
+    }
+    formula_stage(verified, route, audit, output, "homebrew-tap", source_hash)?
 }

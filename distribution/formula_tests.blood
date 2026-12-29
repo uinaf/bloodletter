@@ -1,5 +1,41 @@
 namespace wax
 
+test "a source formula selects a subset of signed archives and preserves its install command" {
+    let rules = formula_fixture("forge/mill", 12, "{archive}.sha256", "x64")?
+    rules.track.assets = ["apple-{version}.tar.gz", "other-{version}.zip", "unix-{version}.tar.gz"]
+    rules.track.formula = .Some([
+        FormulaArchive { os: "macos", arch: "arm", archive: "apple-{version}.tar.gz" },
+        FormulaArchive { os: "linux", arch: "intel", archive: "unix-{version}.tar.gz" }
+    ])
+    assert granted_formula(rules).is_some()
+    let p = example()
+    p.repo = "forge/mill"
+    p.assets = []
+    let .Some(files) = resolved_assets(rules.track, "1.0.0") else { assert false; return }
+    for file in files { p.assets.push(Asset { name: file.clone(), digest: text_digest(file) }) }
+    p.rules = .Some(rules.clone())
+    let home = "https://github.com/forge/mill"
+    let old = text_digest("old")
+    let source = text_digest("new")
+    let current = "  homepage \"$home\"\n  url \"$home/archive/refs/tags/v0.9.0.tar.gz\"\n  version \"0.9.0\"\n  sha256 \"${old[7..]}\"\n"
+    for os in ["macos", "linux"] {
+        let arch = if os == "macos" { "arm" } else { "intel" }
+        let name = if os == "macos" { "apple" } else { "unix" }
+        current.push("  on_$os do\n    on_$arch do\n      url \"$home/releases/download/v0.9.0/$name-0.9.0.tar.gz\"\n      sha256 \"${old[7..]}\"\n    end\n  end\n")
+    }
+    current.push("  livecheck do\n    url :stable\n  end\n  def install\n    bin.install \"press\"\n  end\n")
+    let .Update { formula } = tap(p, current, source) else { assert false; return }
+    assert formula.contains("apple-1.0.0.tar.gz") && formula.contains("unix-1.0.0.tar.gz") && !formula.contains("other-")
+    assert formula.contains("bin.install \"press\"") && formula.contains(source[7..])
+    assert formula.contains("livecheck do\n    url :stable\n  end")
+    assert tap(p, formula, source) == .Current
+    assert tap(p, formula, old) == .Conflict
+    assert tap(p, current.replace("on_arm", "on_intel"), source) == .Conflict
+    assert tap(p, current.replace("apple-", "other-"), source) == .Conflict
+    rules.track.assets[0] = "renamed-{version}.tar.gz"
+    assert granted_formula(rules).is_none()
+}
+
 test "configured formula routes bind the declared manifest, target and exact file" {
     let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"{tag}","notes":"commits","manifest":"SUMS","assets":["mill-{version}-macos-arm64.tar.gz","mill-{version}-linux-arm64.tar.gz","mill-{version}-linux-x86_64.tar.gz"],"package":"","destination":"tools"}]}"#
     let .Some(track) = selected(config, "stable") else { assert false; return }

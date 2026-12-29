@@ -9,6 +9,7 @@ priv struct Npm {
     priv hash: str
     priv grant: Option<Grant> = .None
     priv title: Option<str> = .None
+    priv after_archive: bool = false
 }
 
 priv fn npm_valid(p: Npm) -> bool {

@@ -77,12 +77,13 @@ priv fn published(p: Plan) -> Option<Release> needs { std.sys.Process } fails { 
     .Some(move release)
 }
 
-priv fn inspect(p: Plan, notes: str = "", dir: str = "received", historical: bool = false) -> Outcome needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+priv fn inspect(p: Plan, notes: str = "", dir: str = "received", historical: bool = false) -> Outcome needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     if !valid(p) { return .Conflict }
     let .Some(release) = published(p)? else { return .Conflict }
     if (p.rules.is_some() || workflow_repo(p)) && (notes.trim().is_empty() || release.body != notes) { return .Conflict }
     if evidence(p, release, dir)? != .Complete { return .Conflict }
     if p.rules is .Some(r) {
+        if r.track.manifest == "{archive}.sha256" && !checksums(p, dir)? { return .Conflict }
         if !historical && !latest_matches(p.repo, release, r.track.latest)? { return .Conflict }
     }
     .Complete
@@ -92,10 +93,12 @@ priv fn expected_files(p: Plan, manifest: str, archives: Vec<str>) -> Option<Set
     let allowed = if p.rules is .Some(r) { r.track.manifest == manifest } else { manifest == "SHA256SUMS" || manifest == "checksums.txt" }
     if workflow_repo(p) || !valid_source(p) || archives.is_empty() || !allowed { return .None }
     let names = Set.new<str>()
-    names.insert(manifest.clone())
+    let paired = manifest == "{archive}.sha256"
+    if !paired { names.insert(manifest.clone()) }
     for name in archives {
         let pin = (native_bootstrap(p) || p.rules.is_some()) && name.ends_with(".pin")
         if !leaf(name) || !(archive_name(name) || pin) || !names.insert(name.clone()) { return .None }
+        if paired && (pin || !leaf("$name.sha256") || !names.insert("$name.sha256")) { return .None }
     }
     .Some(move names)
 }
@@ -114,7 +117,9 @@ priv fn prepare(move p: Plan, manifest: str, archives: Vec<str>) -> Outcome need
     }
     if names.len() != 0 { return .Conflict }
     let ordered = archives.clone()
-    ordered.push(manifest.clone())
+    if manifest == "{archive}.sha256" {
+        for name in archives { ordered.push("$name.sha256") }
+    } else { ordered.push(manifest.clone()) }
     for name in ordered {
         p.assets.push(Asset { name: name.clone(), digest: Digests.file("input/$name")? })
     }

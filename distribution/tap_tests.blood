@@ -28,6 +28,12 @@ end
     let .Update { formula } = tap(p, current) else { assert false; return }
     assert tap(p, formula) == .Current
     assert tap(p, current.replace("Desk-", "Peer-")) == .Conflict
+    let paired = p.clone()
+    rules.track.manifest = "{archive}.sha256"
+    paired.rules = .Some(rules.clone())
+    assert tap(paired, current) == .Conflict
+    paired.assets[1].name = "Desk-1.4.0.zip.sha256"
+    assert tap(paired, current) == .Update { formula: formula.clone() }
     rules.grant.path = "Casks/peer.rb"
     assert granted_formula(rules).is_none()
     provide { std.sys.Host } {

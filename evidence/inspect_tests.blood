@@ -147,7 +147,7 @@ test "workflow inspection requires exactly the signed source and skips downloads
     let asset = r#"{"name":"tool.tar.gz","digest":{"sha256":"unexpected"}}"#
     for subjects in [source.clone(), "", "$source,$source", "$source,$asset", source.replace("uinaf", "other"), source.replace(p.sha, "wrong")] {
         let proof = "{\"verificationResult\":{\"statement\":{\"subject\":[$subjects]}}}"
-        provide { std.sys.Process.Test, ReleaseFixture(move proof) } {
+        provide { std.sys.MemFs, std.sys.Process.Test, ReleaseFixture(move proof) } {
             assert inspect(p, "Release notes\n")? == (if subjects == source { .Complete } else { .Conflict })
             for bad in ["", "Release notes", "Other notes\n"] {
                 assert inspect(p, bad)? == .Conflict
@@ -161,7 +161,7 @@ test "inspect refuses changed signed evidence even when the API and downloads ma
     let asset = r#"{"name":"tool.tar.gz","digest":{"sha256":"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"}}"#
     for subjects in ["$commit,$asset", "${commit.replace("1234", "0000")},$asset", "$commit,${asset.replace("1234", "0000")}", "$commit,$asset,$asset"] {
         let proof = "{\"verificationResult\":{\"statement\":{\"subject\":[$subjects]}}}"
-        provide { std.sys.Process.Test, ReleaseFixture(move proof) } {
+        provide { std.sys.MemFs, std.sys.Process.Test, ReleaseFixture(move proof) } {
             let expected: Outcome = if subjects == "$commit,$asset" { .Complete } else { .Conflict }
             assert inspect(example())? == expected
         }

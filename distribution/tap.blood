@@ -76,7 +76,7 @@ priv fn app_cask(p: Plan, text: str) -> Tap {
     let manifest = p.assets[1 - zip].name
     if p.assets[zip].name != name { return .Conflict }
     if p.rules is .Some(r) {
-        if manifest != r.track.manifest { return .Conflict }
+        if manifest != r.track.manifest.replace("{archive}", name) { return .Conflict }
     } else if manifest != "SHA256SUMS" && manifest != "checksums.txt" { return .Conflict }
     lines[2] = "  sha256 \"${p.assets[zip].digest[7..]}\""
     if newer_tag(old.tag, p.tag) { return .Newer }
@@ -92,9 +92,71 @@ priv fn cask_plan(p: Plan) -> bool {
     legacy_release(p) == .Cask
 }
 
-priv fn tap(p: Plan, formula: str) -> Tap {
+// The tap owns the install and test blocks. Only rewrite a complete, matching
+// source stanza and the exact platform slots declared by the release track.
+priv fn platform_formula(p: Plan, formula: str, slots: [FormulaArchive], source_hash: str) -> Tap {
+    if !sha256_digest(source_hash) { return .Conflict }
+    let lines = formula.split("\n")
+    let urls: Vec<u64> = []
+    let hashes: Vec<u64> = []
+    let versions: Vec<u64> = []
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.starts_with("url ") && line != "url :stable" { urls.push(i) }
+        if line.starts_with("sha256 ") { hashes.push(i) }
+        if line.starts_with("version ") { versions.push(i) }
+        if line.starts_with("revision ") { return .Conflict }
+    }
+    if urls.len() != slots.len() + 1 || hashes.len() != urls.len() || versions.len() != 1 { return .Conflict }
+    let home = "https://github.com/${p.repo}"
+    let source = urls[0]
+    if source == 0 || lines[source - 1] != "  homepage \"$home\"" || versions[0] != source + 1 || hashes[0] != source + 2 { return .Conflict }
+    let parts = lines[source + 1].split("\"")
+    if parts.len() != 3 || stable_version(parts[1]).len() != 3 { return .Conflict }
+    let old = parts[1].clone()
+    if lines[source + 1] != "  version \"$old\"" || lines[source] != "  url \"$home/archive/refs/tags/v$old.tar.gz\"" { return .Conflict }
+    let seen = Set.new<str>()
+    for i in 0..urls.len() {
+        let row = urls[i]
+        let hash = hashes[i]
+        let indent = if i == 0 { "  " } else { "      " }
+        let fields = lines[hash].split("\"")
+        if fields.len() != 3 || !sha256_digest("sha256:${fields[1]}") || lines[hash] != "${indent}sha256 \"${fields[1]}\"" { return .Conflict }
+        if i == 0 {
+            lines[row] = "  url \"$home/archive/refs/tags/${p.tag}.tar.gz\""
+            lines[row + 1] = "  version \"${p.tag[1..]}\""
+            lines[hash] = "  sha256 \"${source_hash[7..]}\""
+            continue
+        }
+        if row < 2 || hash != row + 1 || row + 3 >= lines.len() || lines[row + 2] != "    end" { return .Conflict }
+        let parent = row - 2
+        while parent >= 4 && lines[parent] == "    end" { parent -= 4 }
+        let matched = false
+        for slot in slots {
+            if lines[parent] != "  on_${slot.os} do" || lines[row - 1] != "    on_${slot.arch} do" { continue }
+            if !seen.insert("${slot.os}/${slot.arch}") { return .Conflict }
+            let prefix = "      url \"$home/releases/download/"
+            if lines[row] != "${prefix}v$old/${slot.archive.replace("{version}", old)}\"" { return .Conflict }
+            for asset in p.assets {
+                if asset.name != slot.archive.replace("{version}", p.tag[1..]) { continue }
+                lines[row] = "$prefix${p.tag}/${asset.name}\""
+                lines[hash] = "      sha256 \"${asset.digest[7..]}\""
+                matched = true
+            }
+        }
+        if !matched { return .Conflict }
+    }
+    if newer_tag("v$old", p.tag) { return .Newer }
+    let proposed = std.text.join(lines, "\n")
+    if proposed == formula { return .Current }
+    if "v$old" == p.tag { return .Conflict }
+    .Update { formula: proposed }
+}
+
+priv fn tap(p: Plan, formula: str, source_hash: str = "") -> Tap {
     if workflow_repo(p) || !valid(p) { return .Conflict }
     if cask_plan(p) { return app_cask(p, formula) }
+    if p.rules is .Some(r) && r.track.formula is .Some(slots) { return platform_formula(p, formula, slots, source_hash) }
     let tool = p.repo.split("/")[1].clone()
     let home = "https://github.com/${p.repo}"
     let base = "$home/releases/download/"
