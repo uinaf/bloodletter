@@ -16,6 +16,11 @@ uses a main push through `verify.yml` without assets; native uses a simulated
 `workflow_dispatch` through `native.yml` with seven assets and a literal
 `"make_latest":"false"`. No dispatch or live attestation takes place.
 
+The `insertion` group also replays a superseded release. Only
+`verify-track --historical` may skip the latest check on that track. The
+lab changes pinned files, identities, signed subjects and downloads one at
+a time. Separate fixtures exercise `verify` and `inspect` without a track.
+
 Run `blood run -- npm` here to exercise configured reservation, upload
 decisions, inspection and finalization. The lab packs a local archive,
 then simulates the workflow upload by exposing its bytes on the socket.

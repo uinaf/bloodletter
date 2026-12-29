@@ -67,7 +67,8 @@ priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.
     std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
 }
 
-priv fn serve(mut s: Lab, listener: std.os.Fd, run: Run, mut child: std.sys.IoChild) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+priv fn serve(mut s: Lab, listener: std.os.Fd, run: Run, mut child: std.sys.IoChild, latest: str = "", fault: str = "") needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let start = s.traffic.len()
     loop {
         s.trace.operation = "accept"
         let fd = std.sys.Unix.accept(listener) catch {
@@ -82,6 +83,13 @@ priv fn serve(mut s: Lab, listener: std.os.Fd, run: Run, mut child: std.sys.IoCh
         s.trace.operation = "receive"
         std.sys.Net.set_nonblocking(fd, false)?
         let req = receive(fd, mut s.trace)?
+        if !latest.is_empty() {
+            assert req.method == "GET"
+            s.traffic.push(req.path.clone())
+            let number = s.traffic.len() - start
+            replay_read(mut s, fd, req.path, latest, fault, number)?
+            continue
+        }
         if s.timed { s.arrivals.push(std.sys.Clock.now()) }
         s.traffic.push("${req.method} ${req.path}")
         if s.fault == "concurrent" && req.method == "PATCH" && !s.injected {

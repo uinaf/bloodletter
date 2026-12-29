@@ -1,6 +1,11 @@
 namespace lab
 
 priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if gh && args[0] == "attestation" && std.sys.Fs.exists("denied")? {
+        std.sys.Stdio.eprintln("signer mismatch")
+        return 1
+    }
+    if gh && std.sys.Env.var("ARCHIVE_REPLAY").is_some() { return archive_response(args)? }
     let token = std.sys.Env.var("GH_TOKEN") ?? ""
     let repo = std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
     // The missing-token trial still resolves the public configuration and repository ID.
