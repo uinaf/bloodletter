@@ -22,7 +22,7 @@ priv fn archive(version: str, arch: str) -> str {
     "wax-$version-linux-$arch.tar.gz"
 }
 
-priv fn pack(name: str) needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { Rejected, std.sys.IoError, std.sys.Nonzero } {
+priv fn pack(name: str, version: str) needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { Rejected, std.sys.IoError, std.sys.Nonzero } {
     std.sys.Fs.create_dir_mode("input", 0o755)?
     let path = "input/$name"
     command("tar", ["-czf", path.clone(), "wax"])?
@@ -39,8 +39,13 @@ priv fn pack(name: str) needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails
     std.sys.write_text(tmp.join("verified.json")?, r#"{"repo":"invalid","sha":"","tag":"","assets":[]}"#)?
     let cmd = std.sys.command(binary)
     cmd.cwd = tmp.path()
-    cmd.args = ["inspect"]
     cmd.timeout_ns = 10000000000
+    cmd.args = ["--version"]
+    let reported = std.sys.Process.run(cmd)?
+    if reported.stdout != "wax $version\n" || !reported.stderr.is_empty() {
+        fail Rejected { reason: "Packaged version differs from the plan" }
+    }
+    cmd.args = ["inspect"]
     let result = std.sys.Process.run_status(cmd)?
     let report = std.json.decode<Map<str, str>>(result.stdout) ?? Map.new<str, str>()
     if result.status != (.Code { code: 1 }) || report.len() != 1 || (report.get("state") ?? "") != "conflict" {

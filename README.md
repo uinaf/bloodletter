@@ -73,6 +73,7 @@ Run in an empty directory. Set `arch=arm64` for ARM64.
     --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
     --source-ref refs/heads/main
   tar -xzf "$archive" wax
+  ./wax --version
 )
 ```
 
@@ -91,7 +92,10 @@ mise install
 mise run build
 ```
 
-The build produces `./wax`. Put it on your `PATH` to use it from other directories.
+The build produces `./wax`. Source builds report `wax 0.0.0-dev` until the
+release workflow stamps the planned version. See [CLI compatibility](docs/reference.md#cli-compatibility)
+for exit codes and JSON results.
+Put `./wax` on your `PATH` to use it from other directories.
 
 </details>
 

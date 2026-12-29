@@ -4,6 +4,31 @@
 [Grants](#check-an-owner-grant) · [Inspection](#check-a-release) ·
 [Publication](#publish-from-github-actions) · [Recovery](recovery.md)
 
+## CLI compatibility
+
+`wax --version` prints `wax X.Y.Z` and a newline. An unstamped source build
+reports `wax 0.0.0-dev`. Use `wax --help`, `wax -h` or `wax help` for usage.
+These commands print plain text. Other commands report a JSON object on
+stdout. Read `state` and the fields documented for that command. Diagnostics
+go to stderr and their wording can change.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Help, version, `planned`, `skip`, `complete`, `superseded`, `reserved`, or `eligible` from `authorize` or `decide-npm`. |
+| 1 | Invalid usage, a refusal, unresolved evidence or another unsuccessful command outcome. |
+| 2 | Wax could not write help, version, the final state report or the `publish-track` state output. |
+
+Stop on a nonzero exit. A write may already have succeeded. Follow the
+[recovery guide](recovery.md) before retrying. A successful exit can also
+mean Wax skipped publication.
+
+Within v1, existing commands keep their argument order, documented JSON
+fields and types, state meanings and exit behavior. Readers should ignore
+additional result fields and stop on unknown states. Wax keeps reading v1
+track files and existing v1 bindings. Preserve the original bytes of pinned
+artifacts, including whitespace. New commands and optional features can
+require a newer reader. Authorization checks still apply on every run.
+
 ## Project release tracks
 
 For opt-in planning, put `wax.json` at the repository root. Associate

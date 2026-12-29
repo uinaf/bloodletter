@@ -17,11 +17,17 @@ priv fn command(program: str, move args: Vec<str>) -> str needs { std.sys.Proces
 
 priv fn run() needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { Rejected, std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     let args = std.os.args()
-    if args.len() != 1 || (args[0] != "pack" && args[0] != "collect" && args[0] != "ready") {
-        fail Rejected { reason: "Expected pack, collect or ready" }
+    if args.len() != 1 || (args[0] != "stamp" && args[0] != "pack" && args[0] != "collect" && args[0] != "ready") {
+        fail Rejected { reason: "Expected stamp, pack, collect or ready" }
     }
     let version = required("VERSION")?
     if !valid_version(version) { fail Rejected { reason: "Invalid version" } }
+    if args[0] == "stamp" {
+        let path = "cli/version.blood"
+        let source = std.sys.Fs.read_text(path)?
+        if source.split("0.0.0-dev").len() != 2 { fail Rejected { reason: "Expected one development version" } }
+        return std.sys.write_text(path, source.replace("0.0.0-dev", version))?
+    }
     if args[0] == "ready" {
         let expected = ExpectedRelease { repo: required("GITHUB_REPOSITORY")?, sha: required("GITHUB_SHA")?, version }
         let recovery = checked_binding(std.sys.Fs.read_text("binding.json")?, required("BINDING")?, expected)?
@@ -29,7 +35,7 @@ priv fn run() needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { Rejecte
     }
     if args[0] == "pack" {
         let arch = target(command("uname", ["-sm"])?)?
-        pack(archive(version, arch))?
+        pack(archive(version, arch), version)?
     } else {
         collect(version, required("GITHUB_REPOSITORY")?, required("GITHUB_SHA")?)?
     }

@@ -94,6 +94,7 @@ run = [
   "bash test/ci.sh",
   "mise run unit:wax",
   "mise run build",
+  "bash test/cli.sh",
   "mise run packaging",
   "mise run check-live",
   "mise run first",
