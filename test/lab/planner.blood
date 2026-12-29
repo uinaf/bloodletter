@@ -11,9 +11,10 @@ priv fn planner_response(exe: str, args: Vec<str>, base: str) -> u8 needs { std.
     }
     if exe == "shasum" || exe.ends_with("/shasum") {
         std.sys.Fs.write_all(fd, "shasum\n")?
-        assert args == ["-a", "256", "notes.md"]
+        assert args.len() == 3 && args[0] == "-a" && args[1] == "256"
+        assert args[2] == "notes.md" || (args[2].starts_with("/tmp/wax-") && args[2].ends_with("/data"))
         let cmd = std.sys.command("/usr/bin/shasum")
-        cmd.args = ["-a", "256", "notes.md"]
+        cmd.args = args.clone()
         cmd.timeout_ns = 30000000000
         cmd.stdout = .Inherit
         cmd.stderr = .Inherit
@@ -165,7 +166,7 @@ priv fn exact(field: str, expected: str, actual: str) needs { std.sys.Stdio } fa
     fail std.sys.io(.Invalid, field)
 }
 
-priv fn check_plan(dir: str, head: str, want: Expect, out: std.sys.Output) needs { Host } fails { std.sys.IoError, std.Malformed } {
+priv fn check_plan(dir: str, head: str, want: Expect, out: std.sys.Output, historical: bool = false) needs { Host } fails { std.sys.IoError, std.Malformed } {
     let output = std.sys.Fs.read_text("$dir/output")?
     let requests = std.sys.Fs.read_text("$dir/requests")?
     if want is .Skip {
@@ -190,7 +191,10 @@ priv fn check_plan(dir: str, head: str, want: Expect, out: std.sys.Output) needs
         fail std.sys.io(.Invalid, "planner version")
     }
     assert out.status == .Code { code: 0 }
-    exact("requests", "config\nlatest\nbase\nverify\ndate\nshasum\n", requests)?
+    let original = "config\nlatest\nbase\nverify\ndate\nshasum\n"
+    if !historical || requests != original {
+        exact("requests", "${original}shasum\nshasum\nshasum\n", requests)?
+    }
     exact("notes.md", notes, std.sys.Fs.read_text("$dir/notes.md")?)?
     let hash = digest(std.bytes.of_str(notes))
     let config = digest(std.sys.Fs.read("$dir/wax.json")?)

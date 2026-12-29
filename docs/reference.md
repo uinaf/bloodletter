@@ -188,7 +188,7 @@ Remove the record in the next owner policy update.
 
 ## Check a release
 
-Sign in with `gh auth login` and keep `/usr/bin/shasum` on your `PATH`.
+Sign in with `gh auth login` and keep `shasum` on your `PATH`.
 Wax hashes configuration, notes and policy bytes in private temporary
 directories under `/tmp`. It hashes release archives directly.
 

@@ -14,7 +14,7 @@ test "only canonical release versions and supported Linux targets name archives"
 priv layer ArchiveSums: std.sys.Process needs { std.sys.Process, std.sys.Fs } {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
         let path = cmd.args[2]
-        assert cmd.program == "/usr/bin/shasum" && cmd.args == ["-a", "256", path.clone()]
+        assert cmd.program == "shasum" && cmd.args == ["-a", "256", path.clone()]
         let hash = std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read(path)?))
         std.sys.Output { status: .Code { code: 0 }, stdout: "$hash  $path\n", stderr: "" }
     }

@@ -55,7 +55,7 @@ priv struct Asset { priv name: str, priv digest: str }
 priv struct Plan { priv repo: str, priv sha: str, priv tag: str, priv assets: Vec<Asset> }
 
 priv fn checksum(path: str) -> str needs { std.sys.Process } fails { Rejected, std.sys.IoError, std.sys.Nonzero } {
-    let result = command("/usr/bin/shasum", ["-a", "256", path.clone()])?
+    let result = command("shasum", ["-a", "256", path.clone()])?
     let hash = result.split("  ")[0]
     if hash.len() != 64 || result != "$hash  $path" { fail Rejected { reason: "Invalid shasum output" } }
     for c in hash.chars() {
