@@ -34,3 +34,5 @@ jobs:
           version: 2026.12.17
       - run: mise run ${{ github.event_name == 'pull_request' && 'verify:fast' || 'verify' }}
         if: steps.scope.outputs.docs != 'true'
+      - run: mise run recovery
+        if: github.event_name == 'pull_request' && steps.scope.outputs.docs != 'true' && steps.scope.outputs.packages != 'true'

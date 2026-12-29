@@ -670,7 +670,13 @@ require both digests. Keep the original Wax pin for older workflow runs.
 The required `verify` job runs on every PR. A merge that changes only this
 README, `AGENTS.md` or the lab and first-release READMEs gets a Git whitespace
 check. Other PRs run `mise run verify:fast` for package checks, lint and
-unit tests. Pushes to `main` and manual runs use the full suite. Both release
+unit tests. They also run `mise run recovery` against the compiled CLI for
+interrupted GitHub writes, npm inspection and Homebrew delivery. Changes
+confined to the documentation above and the separate `packaging`, `test/first`
+and `test/live` packages skip this extra step. If the merge comparison is
+uncertain, both checks run.
+
+Pushes to `main` and manual runs use the full suite. Both release
 architectures must pass the compiled recovery lab before packaging.
 
 From a [source checkout](#install), run `mise run verify`. The tests use a local
