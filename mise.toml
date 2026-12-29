@@ -34,7 +34,7 @@ depends = ["build"]
 dir = "test/lab"
 run = [
   "blood build --release -o .blood/lab",
-  "bash ../run-lab-groups.sh recovery npm tap",
+  "bash ../run-lab-groups.sh recovery npm tap uploads",
 ]
 
 [tasks.lab]

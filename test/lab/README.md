@@ -80,6 +80,23 @@ one main read, five tag reads, three detail reads and three writes.
 | 4,999 | reconcile | 50 | 50 |
 | 5,000 | reconcile | 50 | 50 |
 
+For a seven-asset configured dispatch the `uploads` group expects four scans:
+before creation, before upload one, before publication and after publication.
+At 1, 99 and 875 prior releases that takes 52, 55 and 84 requests respectively.
+The 99 case needs an empty second page after insertion. The 875 case includes
+36 listing requests, 14 downloads and 10 writes. The lab also inserts a
+duplicate on page nine after upload three and requires zero publish requests.
+
+For a timing comparison, build the current lab once in `test/lab` with
+`blood build --release -o .blood/lab`. In a disposable checkout, alternate
+the two compiled Wax binaries at `../../wax` and run `.blood/lab publisher-profile`
+for each. The socket serves 875 prior releases and seven synthetic assets
+(about 8.46 MB). The test curl wrapper delays each invocation by 75 ms.
+Phase boundaries are receipt of the first and last upload bodies. The output
+reports request counts and elapsed milliseconds before, between and after
+those boundaries. This excludes independent inspection and real network
+conditions. Only counts and safety checks gate CI.
+
 The generic `boundary` trials still refuse at 999. Their simulator uses a
 different page limit and one asset. `insertion` checks the regular and native
 success sequences separately, including all seven uploads and both sets of

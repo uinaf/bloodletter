@@ -24,6 +24,7 @@ priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.
         cmd.args = [run.mode.clone(), s.plan.repo.clone(), s.plan.tag.clone(), s.plan.sha.clone()]
     } else if run.mode != "deliver" { cmd.args.push(run.owner.clone()) }
     let env: Vec<str> = ["HOME=${cmd.cwd}"]
+    if s.timed { env.push("LAB_LATENCY=1") }
     if run.attempt != "-" {
         env.push("GITHUB_RUN_ATTEMPT=${run.attempt}")
         env.push("GITHUB_RUN_ID=${run.owner}")
@@ -79,6 +80,7 @@ priv fn serve(mut s: Lab, listener: std.os.Fd, run: Run, mut child: std.sys.IoCh
         s.trace.operation = "receive"
         std.sys.Net.set_nonblocking(fd, false)?
         let req = receive(fd, mut s.trace)?
+        if s.timed { s.arrivals.push(std.sys.Clock.now()) }
         s.traffic.push("${req.method} ${req.path}")
         if s.fault == "concurrent" && req.method == "PATCH" && !s.injected {
             s.injected = true

@@ -37,7 +37,7 @@ priv fn confirm_tag(mut trail: Trail) {
     if trail.write == (.Accepted { phase: .Tag }) { trail.write = .Verified { phase: .Tag } }
 }
 
-// Call only after the release list and detail agree on a draft this run accepts.
+// Confirm creation against list and detail, then uploads against that same draft ID.
 priv fn confirm_draft(mut trail: Trail, id: u64, assets: u64) {
     trail.verified = .Draft { id: id, assets: assets }
     if trail.write is .Accepted { phase } {

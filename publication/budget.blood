@@ -36,6 +36,7 @@ priv fn remaining_reads(existing: u64, assets: u64, retries_left: u64, first: bo
     let read = read_cost(true, false)
     let scan = (pages + 2) * read
     let verify = assets * read_cost(true, true) + read
+    // Keep admission conservative even when a known draft can skip scans.
     // Two branch checks, tag readback, one scan per upload, then publish
     // and inspect. A stale final detail can repeat the entire publish read set.
     // First releases verify the signature and two inventories before the tag,
