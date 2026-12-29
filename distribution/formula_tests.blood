@@ -231,6 +231,78 @@ git verify-commit "$new" || { echo "signer refused" >&2; exit 1; }
     }
 }
 
+priv fn tap_git(dest: str, move args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("git")
+    cmd.cwd = dest.clone()
+    cmd.args = move args
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status != (.Code { code: 0 }) { fail std.sys.io(.Invalid, "tap fixture") }
+    out.stdout.trim()
+}
+
+// Answers GitHub reads from the delivered repository, including its real SSH signature.
+// Empty parent and blob keep the values Git reports.
+priv layer SignedTap(dest: str, remote: str, allowed: str, parent: str, blob: str): std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if cmd.program == "git" { return std.sys.Process.run_status(cmd)? }
+        assert cmd.program == "gh" && cmd.args.slice(0, 5) == ["api", "--hostname", "github.com", "--method", "GET"]
+        let path = cmd.args[5]
+        let file = "Formula/recall.rb"
+        let head = tap_git(dest, ["rev-parse", "refs/heads/main"])?
+        let text = if path == "$remote/commits?path=$file&sha=$head&per_page=1" {
+            let row = tap_git(dest, ["log", "-1", "--format=%H %P", head.clone(), "--", file.clone()])?.split(" ")
+            let base = if parent.is_empty() { row[1].clone() } else { parent.clone() }
+            "[{\"sha\":\"${row[0]}\",\"parents\":[{\"sha\":\"$base\"}]}]"
+        } else if path.starts_with("$remote/contents/$file?ref=") {
+            "{\"sha\":\"${tap_git(dest, ["rev-parse", "${path.split("?ref=")[1]}:$file"])?}\"}"
+        } else if path == "$remote/commits/$head" {
+            let good = tap_git(dest, ["-c", "gpg.ssh.allowedSignersFile=$allowed", "log", "-1", "--format=%G?", head.clone()])? == "G"
+            let change = tap_git(dest, ["diff-tree", "--no-commit-id", "--raw", "--no-abbrev", "-r", head.clone()])?.split(" ")
+            assert change.len() == 5 && change[4] == "M\t$file"
+            let next = if blob.is_empty() { change[3].clone() } else { blob.clone() }
+            let base = tap_git(dest, ["log", "-1", "--format=%P", head.clone()])?
+            let reason = if good { "valid" } else { "unknown_key" }
+            "{\"sha\":\"$head\",\"commit\":{\"verification\":{\"verified\":$good,\"reason\":\"$reason\"}},\"parents\":[{\"sha\":\"$base\"}],\"files\":[{\"filename\":\"$file\",\"status\":\"modified\",\"sha\":\"$next\"}]}"
+        } else {
+            assert path == "$remote/git/ref/heads/main"
+            "{\"ref\":\"refs/heads/main\",\"object\":{\"type\":\"commit\",\"sha\":\"$head\"}}"
+        }
+        std.sys.Output { status: .Code { code: 0 }, stdout: text, stderr: "" }
+    }
+    ..
+}
+
+priv fn signed_replay(p: Plan, route: FormulaRoute, audit: FormulaAudit, dir: str, dest: str, output: str, own: FixtureSigner, other: FixtureSigner) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+    let path = "Formula/recall.rb"
+    let head = git(dir, ["rev-parse", "HEAD"])?.trim()
+    let blob = git(dir, ["rev-parse", "HEAD:$path"])?.trim()
+    // An unrelated commit with the audited file must not pass as the signed parent.
+    let sibling = git(dest, ["-c", "user.name=Fixture", "-c", "user.email=test@example.org", "commit-tree", "$head^^{tree}", "-m", "sibling"])?.trim()
+    let index = std.sys.Fs.read("$dir/.git/index")?
+    // Git cannot write the index while this lock exists.
+    std.sys.write_text("$dir/.git/index.lock", "")?
+    let trusted = "${own.key}.allowed"
+    let remote = "repos/${route.destination}"
+    let current = "state=current\nbase=$head\noriginal=$blob\nproposal=${audit.proposal}\ntool=recall\n"
+    // Allowed signers, reported parent and reported blob. Only the first case is genuine.
+    let cases: [[str; 3]; 4] = [
+        [trusted.clone(), "", ""],
+        ["${other.key}.allowed", "", ""],
+        [trusted.clone(), sibling, ""],
+        [trusted, "", audit.original.clone()]
+    ]
+    for i in 0..cases.len() {
+        std.sys.write_text(output, "")?
+        provide { SignedTap(dest, remote, cases[i][0], cases[i][1], cases[i][2]) } {
+            assert formula_stage(p, route, audit, output, dir)? == (if i == 0 { .Complete } else { .Conflict })
+        }
+        assert std.sys.Fs.read_text(output)? == (if i == 0 { current } else { "" })
+        assert std.sys.Fs.read("$dir/.git/index")? == index
+        assert git(dir, ["status", "--porcelain"])?.is_empty()
+    }
+    std.sys.Fs.remove("$dir/.git/index.lock")?
+}
+
 test "independent formula callers deliver only to their own taps" {
     let routes = [
         FormulaRoute { source: "fixture-east/recall", destination: "east-packages/homebrew-tools", caller_id: "1", destination_id: 3 },
@@ -291,6 +363,7 @@ test "independent formula callers deliver only to their own taps" {
             assert std.sys.Fs.read_text(output)?.is_empty()
             assert formula_stage(p, route, audit, output, dir)? == .Complete
             signed_delivery(dir, dest, url, signers[i], signers[1 - i])?
+            signed_replay(p, route, audit, dir, dest, output, signers[i], signers[1 - i])?
         }
         for i in 0..2 {
             let dest = work.join("tap-$i")?
