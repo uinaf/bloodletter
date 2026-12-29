@@ -31,3 +31,40 @@ status=0
 # Keep fd 1 open but read-only so runtime startup cannot reuse it.
 ./wax --version 1</dev/null || status=$?
 [[ $status == 2 ]]
+
+expect 0 check stable 1.1.0
+printf '%s\n' '{"state":"checked","track":"stable","tag":"v1.1.0","files":["SHA256SUMS","wax-1.1.0-linux-arm64.tar.gz","wax-1.1.0-linux-x64.tar.gz"],"package":"","destination":"","operation":"","workflow":"","event":""}' | cmp - "$tmp/out"
+expect 1 check stable v1.0.0
+expect 1 check missing
+expect 1 check --grant
+cp ./wax examples/first/{wax,authority}.json "$tmp/"
+cp examples/npm/wax.json "$tmp/npm.json"
+cp examples/npm/npm-authority.json "$tmp/npm-policy.json"
+(
+  cd "$tmp"
+  export GITHUB_OUTPUT="$tmp/untouched"
+  PATH=/nonexistent expect 0 check --grant authority.json coast/atlas 789 empty
+  printf '%s\n' '{"state":"checked","track":"stable","tag":"v1.3.1","files":[],"package":"","destination":"","operation":"empty","workflow":"build.yml","event":"push"}' | cmp - out
+  expect 1 check --grant authority.json coast/atlas 790 empty
+  expect 1 check --grant authority.json coast/other 789 empty
+  expect 1 check --grant authority.json coast/atlas 789 publish
+  sed 's/true/false/' authority.json > denied.json
+  expect 1 check --grant denied.json coast/atlas 789 empty
+  grep -q firstRelease err
+  mv npm.json wax.json
+  expect 0 check stable 2.0.0 --grant npm-policy.json coast/atlas 789 npm
+  grep -q '"package":"@coast/atlas"' out
+  sed 's/@coast\/atlas/@coast\/other/' npm-policy.json > other.json
+  expect 1 check --grant other.json coast/atlas 789 npm
+  expect 1 check --grant npm-policy.json coast/atlas 789 npm extra
+  status=0
+  ./wax check 1</dev/null || status=$?
+  [[ $status == 2 ]]
+  [[ ! -e $GITHUB_OUTPUT && ! -e binding.json && ! -e notes.md ]]
+  printf '%s\n' '{"version":1,"tracks":[]}' >wax.json
+  expect 1 check
+  grep -q wax.json err
+  rm wax.json
+  expect 1 check
+  grep -q 'not found' err
+)

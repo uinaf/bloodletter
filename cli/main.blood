@@ -167,6 +167,9 @@ priv fn help() -> str {
        wax --version
        wax --help
 
+Check local declarations offline (no publication authority):
+  check [TRACK [VERSION]] [--grant FILE REPO ID OP]   Preview stable or a named track
+
 Plan a main push in GitHub Actions:
   plan-track TRACK CHECKOUT [POLICY]  Plan from wax.json; owner grant for first release or recovery
   bind-version TRACK VERSION    Bind a manual secondary track to its source
@@ -256,7 +259,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         std.sys.Stdio.write_out(help()) catch { std.sys.IoError { .. } => return 2 }
         return 0
     }
-    let state = provide { Shasum } { run(args)? } catch {
+    let report = ""
+    let state = provide { Shasum } {
+        if !args.is_empty() && args[0] == "check" { project_check(args, mut report)? }
+        else { run(args)? }
+    } catch {
         std.sys.IoError { path, kind } => {
             let reason = match kind {
                 .NotFound => "not found",
@@ -284,7 +291,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
     let hint = diagnostic(args, state)
     if !hint.is_empty() { std.sys.Stdio.eprintln(hint) }
     let extra = if state is .Planned { major, minor, patch } { ",\"version\":\"$major.$minor.$patch\"" } else { "" }
-    std.sys.Stdio.write_out("{\"state\":\"${state_name(state)}\"$extra}\n") catch {
+    if report.is_empty() { report = "{\"state\":\"${state_name(state)}\"$extra}" }
+    std.sys.Stdio.write_out("$report\n") catch {
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("output failed"); return 2 }
     }
     if args.len() == 4 && args[0] == "publish-track" && std.sys.Env.var("GITHUB_OUTPUT") is .Some(path) {

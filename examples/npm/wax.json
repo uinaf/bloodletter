@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "tracks": [{
+    "name": "stable",
+    "prefix": "v",
+    "preset": "angular",
+    "patch": [],
+    "preOne": false,
+    "latest": true,
+    "title": "{tag}",
+    "notes": "commits",
+    "manifest": "",
+    "assets": [],
+    "package": "@coast/atlas",
+    "destination": ""
+  }]
+}

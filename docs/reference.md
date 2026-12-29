@@ -14,7 +14,7 @@ go to stderr and their wording can change.
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | Help, version, `planned`, `skip`, `complete`, `superseded`, `reserved`, or `eligible` from `authorize` or `decide-npm`. |
+| 0 | Help, version, `checked`, `planned`, `skip`, `complete`, `superseded`, `reserved`, or `eligible` from `authorize` or `decide-npm`. |
 | 1 | Invalid usage, a refusal, unresolved evidence or another unsuccessful command outcome. |
 | 2 | Wax could not write help, version, the final state report or the `publish-track` state output. |
 
@@ -58,6 +58,29 @@ pin targets and collisions between expanded filenames.
   }]
 }
 ```
+
+### Check a project offline
+
+```text
+wax check [TRACK [VERSION]] [--grant FILE REPO ID OP]
+```
+
+Wax 1.1 reads `wax.json` in the current directory. It validates all tracks,
+then expands the selected track (default `stable`) at the supplied version
+without a `v` prefix. If omitted, the example version is `initialVersion`
+or `1.0.0`. This command does not predict the next release.
+
+`checked` includes `track`, the example `tag`, sorted `files` including
+the manifest and pins, `package` and `destination`. For npm, `files` is
+empty. With `--grant`, pass an owner policy file, `owner/repo`, numeric
+repository ID and operation. Wax checks the track against that grant and
+reports its `operation`, caller `workflow` and `event`. These three fields
+are empty strings without a grant. Compare the reported caller to your
+workflow. Wax does not verify repository identity, policy authenticity,
+release history, credentials, signatures or actual files offline.
+`checked` never substitutes for `authorize`.
+
+### Plan from a checkout
 
 `wax plan-track stable CHECKOUT` compares GitHub's `wax.json` at the push
 SHA with the Git object in the checkout. By default it requires a previous immutable

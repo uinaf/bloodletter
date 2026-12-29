@@ -1,0 +1,54 @@
+namespace wax
+
+@derive(std.Json)
+priv struct ProjectCheck {
+    priv state: str = "checked"
+    priv track: str
+    priv tag: str
+    priv files: Vec<str>
+    priv package: str
+    priv destination: str
+    priv operation: str = ""
+    priv workflow: str = ""
+    priv event: str = ""
+}
+
+// No workflow context, credentials, digest or GitHub calls. Only compare
+// declarations; authorization still requires a bound plan and a pinned policy.
+priv fn project_check(args: Vec<str>, mut report: str) -> Outcome needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let end = args.len()
+    if end >= 6 && args[end - 5] == "--grant" { end -= 5 }
+    if end > 3 || (end > 1 && (!leaf(args[1]) || args[1].starts_with("--"))) { return .Usage }
+    let name = if end > 1 { args[1].clone() } else { "stable" }
+    if end == 3 && stable_version(args[2]).len() != 3 { return .Usage }
+    let .Some(t) = selected(std.sys.Fs.read_text("wax.json")?, name) else {
+        std.sys.Stdio.eprintln("Check wax.json and the selected track: $name")
+        return .Conflict
+    }
+    let version = if end == 3 { args[2].clone() } else { (t.initialVersion ?? "1.0.0").clone() }
+    let .Some(files) = resolved_assets(t, version) else {
+        std.sys.Stdio.eprintln("Check for invalid or duplicate filenames at $version.")
+        return .Conflict
+    }
+    files.sort()
+    let result = ProjectCheck { track: name, tag: "${t.prefix}$version", files, package: t.package.clone(), destination: t.destination.clone() }
+    if end != args.len() {
+        let .Some(policy) = parse_policy(std.sys.Fs.read_text(args[end + 1])?)? else {
+            std.sys.Stdio.eprintln("Invalid owner policy.")
+            return .Conflict
+        }
+        let .Some(g) = matching_grant(policy, t, args[end + 2], args[end + 3], args[end + 4]) else {
+            std.sys.Stdio.eprintln("No matching grant. Check the repository, ID, track, operation, package and destination.")
+            return .Conflict
+        }
+        if (g.operation == "empty" || g.operation == "publish") && (g.firstRelease ?? false) != t.initialVersion.is_some() {
+            std.sys.Stdio.eprintln("Pair initialVersion with firstRelease for the first release only.")
+            return .Conflict
+        }
+        result.operation = g.operation.clone()
+        result.workflow = g.workflow.clone()
+        result.event = g.event.clone()
+    }
+    report = std.json.encode(result)
+    .Complete
+}

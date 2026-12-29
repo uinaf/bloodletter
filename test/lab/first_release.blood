@@ -69,8 +69,8 @@ priv fn first_release() needs { Host } fails { std.sys.IoError, std.Malformed, s
     let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
     defer std.r#test.TempDir.close(move temp)?
     let dir = temp.path()
-    let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"initialVersion":"1.3.1","title":"{tag}","notes":"commits","manifest":"","assets":[],"package":"","destination":""}]}"#
-    let grant = r#"{"version":1,"grants":[{"repo":"coast/atlas","repositoryId":789,"track":"stable","event":"push","workflow":"build.yml","signer":"","operation":"empty","package":"","destination":"","target":"","targetId":0,"path":"","firstRelease":true}]}"#
+    let config = std.sys.Fs.read_text("../../examples/first/wax.json")?
+    let grant = std.sys.Fs.read_text("../../examples/first/authority.json")?
     let pin = digest(std.bytes.of_str(grant))
     let h = history("$dir/project")?
     let _ = git(h.dir, ["tag", "-d", "v1.2.3"])?
@@ -190,7 +190,7 @@ priv fn first_successor(h: History, old: Lab, original: Run, config: str, grant:
     let draft = if old.changes.is_empty() { "" } else { std.json.encode(old.release) }
     let id = if draft.is_empty() { 0u64 } else { old.release.id }
     let record = "{\"repo\":\"coast/atlas\",\"previous\":\"\",\"tag\":\"v1.3.1\",\"sha\":\"${old.tag}\",\"id\":$id,\"run\":\"${original.owner}\",\"plan\":\"${original.plan}\",\"binding\":\"${original.binding}\",\"policy\":\"${original.policy}\",\"assets\":[]}"
-    let policy = grant.replace("\"firstRelease\":true", "\"firstRelease\":true,\"retirement\":$record")
+    let policy = grant.replace("\"firstRelease\": true", "\"firstRelease\": true,\"retirement\":$record")
     let pin = digest(std.bytes.of_str(policy))
     std.sys.write_text("${h.dir}/authority.json", policy)?
     std.sys.write_text("${h.dir}/first-sha", old.tag)?
