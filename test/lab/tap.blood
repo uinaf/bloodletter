@@ -52,6 +52,12 @@ priv fn tap_response(args: Vec<str>, sha: str) -> u8 needs { Host } fails { std.
                 body = std.sys.Fs.read_text("main.json")?
             } else if !source.is_empty() && path == "$remote/git/ref/heads/wax-review" {
                 body = std.sys.Fs.read_text("wax-review.json")?
+            } else if path.starts_with("$remote/commits?path=") {
+                body = std.sys.Fs.read_text("history.json")?
+            } else if path.starts_with("$remote/contents/") {
+                let parts = path.replace("$remote/contents/", "").split("?ref=")
+                assert parts.len() == 2
+                body = "{\"sha\":\"${git("homebrew-tap", ["rev-parse", "${parts[1]}:${parts[0]}"])?}\"}"
             } else if path == "$remote/commits/${std.sys.Fs.read_text("oid")?}" {
                 if std.sys.Env.var("LAB_LOST_READ") is .Some(code) {
                     std.sys.Stdio.eprintln(if code == "lost" { "private tap response" } else { "gh: private tap response (HTTP $code)" })
@@ -249,10 +255,86 @@ priv fn tap_trials() needs { Host } fails { std.sys.IoError, std.Malformed } {
         std.sys.write_text("$dir/compare.json", ahead)?
         tap_run(cmd, "readback", readback, "complete")?
         assert std.sys.Fs.read_text("$dir/traffic")?.ends_with("repos/example/packages/commits/$oid\nrepos/example/packages/git/ref/heads/main\nrepos/example/packages/compare/$oid...$head?per_page=1\n")
+        tap_replay(cmd, base, proposal)?
         std.sys.Stdio.eprintln("$op: configured tap lifecycle passed")
     }
     review_readback("uinaf/wax-canary", 1514157219, "uinaf/homebrew-wax-canary", 1514157212, "wax-canary", "WaxCanary")?
     review_readback("orchard/press", 831, "orchard/homebrew-press", 832, "press", "Press")?
+}
+
+// The tap already matches. Replay may only read, so a held index.lock must not matter.
+priv fn tap_replay(cmd: std.sys.Command, base: str, proposal: str) needs { Host } fails { std.sys.IoError, std.Malformed } {
+    let dir = cmd.cwd.clone()
+    let tap = "$dir/homebrew-tap"
+    let remote = "repos/example/packages"
+    let oid = std.sys.Fs.read_text("$dir/oid")?
+    let head = std.sys.Fs.read_text("$dir/head")?
+    let signed = std.sys.Fs.read_text("$dir/commit.json")?
+    let ahead = std.sys.Fs.read_text("$dir/compare.json")?
+    let path = if cmd.args[0] == "cask" { "Casks/mill.rb" } else { "Formula/mill.rb" }
+    let original = git(tap, ["rev-parse", "$base:$path"])?
+    let blob = git(tap, ["rev-parse", "HEAD:$path"])?
+    let sibling = git(tap, ["commit-tree", "$base^{tree}", "-m", "Same file elsewhere"])?
+    let delivered = "[{\"sha\":\"$oid\",\"parents\":[{\"sha\":\"$base\"}]}]"
+    let audited: Vec<str> = ["ORIGINAL=$original", "PROPOSAL=$proposal"]
+    let index = std.sys.Fs.read("$tap/.git/index")?
+    std.sys.write_text("$tap/.git/index.lock", "")?
+    for tip in [oid.clone(), head.clone()] {
+        let _ = git(tap, ["update-ref", "refs/heads/main", tip.clone()])?
+        std.sys.write_text("$dir/main.json", "{\"ref\":\"refs/heads/main\",\"object\":{\"type\":\"commit\",\"sha\":\"$tip\"}}")?
+        std.sys.write_text("$dir/history.json", delivered)?
+        let output = "state=current\nbase=$tip\noriginal=$blob\nproposal=$proposal\ntool=mill\n"
+        let latest = "repos/forge/mill/releases/latest\n"
+        let history = "$latest$remote/commits?path=$path&sha=$tip&per_page=1\n"
+        let commit = "$remote/commits/$oid\n"
+        let branch = "$remote/git/ref/heads/main\n"
+        if tip == head { branch.push("$remote/compare/$oid...$head?per_page=1\n") }
+        let parent = "$remote/contents/$path?ref="
+
+        tap_run(cmd, "prepare", [], "complete", output)?
+        assert !std.sys.Fs.read_text("$dir/traffic")?.contains("$remote/")
+        tap_run(cmd, "stage", audited, "complete", output)?
+        assert std.sys.Fs.read_text("$dir/traffic")?.ends_with("$history$parent$base\n$commit$branch")
+        // A new audit records the delivered blob, so there is no older file to compare.
+        tap_run(cmd, "stage", ["ORIGINAL=$blob", "PROPOSAL=$proposal"], "complete", output)?
+        assert std.sys.Fs.read_text("$dir/traffic")?.ends_with("$history$commit$branch")
+
+        tap_run(cmd, "stage", ["ORIGINAL=$original", "PROPOSAL=YmFk"], "conflict")?
+        assert std.sys.Fs.read_text("$dir/traffic")?.ends_with(latest)
+        tap_run(cmd, "stage", ["ORIGINAL=$sibling", "PROPOSAL=$proposal"], "conflict")?
+        assert std.sys.Fs.read_text("$dir/traffic")?.ends_with("$history$parent$base\n")
+        for wrong in [head.clone(), sibling.clone()] {
+            std.sys.write_text("$dir/history.json", delivered.replace(base, wrong))?
+            // The sibling holds the audited blob. Only the signed commit exposes it.
+            let same = wrong == sibling
+            tap_run(cmd, "stage", audited, "conflict", "", if same { "main" } else { "" })?
+            let reads = "$history$parent$wrong\n"
+            if same { reads.push(commit) }
+            assert std.sys.Fs.read_text("$dir/traffic")?.ends_with(reads)
+        }
+        std.sys.write_text("$dir/history.json", delivered.replace(oid, "main"))?
+        tap_run(cmd, "stage", audited, "conflict")?
+        assert std.sys.Fs.read_text("$dir/traffic")?.ends_with(history)
+        std.sys.write_text("$dir/history.json", delivered)?
+        for bad in [signed.replace("true", "false"), signed.replace(path, "other.rb"), signed.replace(blob, original), signed.replace(base, sibling)] {
+            std.sys.write_text("$dir/commit.json", bad)?
+            tap_run(cmd, "stage", audited, "conflict", "", "main")?
+            assert std.sys.Fs.read_text("$dir/traffic")?.ends_with("$history$parent$base\n$commit")
+        }
+        std.sys.write_text("$dir/commit.json", signed)?
+        let lost = audited.clone()
+        lost.push("LAB_LOST_READ=403")
+        tap_run(cmd, "stage", lost, "unresolved", "", "main")?
+        if tip == head {
+            std.sys.write_text("$dir/compare.json", ahead.replace("ahead", "diverged"))?
+            tap_run(cmd, "stage", audited, "conflict", "", "main")?
+            std.sys.write_text("$dir/compare.json", ahead)?
+        }
+        assert git(tap, ["rev-parse", "HEAD"])? == tip
+        assert git(tap, ["status", "--porcelain"])?.is_empty()
+        assert std.sys.Fs.read("$tap/.git/index")? == index
+    }
+    std.sys.Fs.remove("$tap/.git/index.lock")?
 }
 
 priv fn review_readback(source: str, source_id: u64, repo: str, target_id: u64, tool: str, class_name: str) needs { Host } fails { std.sys.IoError, std.Malformed } {

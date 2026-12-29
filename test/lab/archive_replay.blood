@@ -1,0 +1,296 @@
+namespace lab
+
+priv struct Replay {
+    priv fault: str
+    priv state: str
+    // Socket requests served before Wax stops: tag, release details, tag again.
+    priv reads: u64
+    priv downloaded: bool = false
+}
+
+priv struct Readback { priv paths: Vec<str>, priv stderr: str }
+
+priv fn archive_replay() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    configured_replay()?
+    ordinary_replay()?
+}
+
+// Publish with the compiled writer, supersede the release, then read it back
+// from the same pinned artifacts.
+priv fn configured_replay() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let dir = temp.path()
+    let s = setup(dir, "recall")?
+    s.plan.repo = "coast/atlas"
+    s.plan.tag = "v1.3.1"
+    s.release.tag_name = s.plan.tag.clone()
+    s.workflow = "build.yml"
+    s.existing = 1
+    std.sys.write_text("$dir/attestations", "")?
+    std.sys.write_text("$dir/verified.json", std.json.encode(s.plan))?
+    let run = writer(s)?
+    act(mut s, run, "complete")?
+    verify_changes(s, s.plan.assets.len() + 2)
+    std.sys.Fs.rename("$dir/input", "$dir/published")?
+    std.sys.write_text("$dir/proof.json", release_subjects(s.plan))?
+    run.mode = "verify-track"
+
+    let current = std.json.encode(s.release)
+    std.sys.write_text("$dir/inventory.json", "[[$current]]")?
+    let base = "/repos/coast/atlas"
+    let reads: Vec<str> = ["$base/git/ref/tags/v1.3.1", "$base/releases/${s.release.id}", "$base/git/ref/tags/v1.3.1"]
+    let checked = reads.clone()
+    checked.push("$base/releases/latest")
+    assert readback(mut s, run, false, current, Replay { fault: "", state: "complete", reads: 4, downloaded: true })?.paths == checked
+
+    let next = s.release.clone()
+    next.id += 1
+    next.tag_name = "v1.3.2"
+    let newer = std.json.encode(next)
+    let inventory = "[[$newer,$current]]"
+    std.sys.write_text("$dir/inventory.json", inventory)?
+    assert readback(mut s, run, false, newer, Replay { fault: "", state: "conflict", reads: 4, downloaded: true })?.paths == checked
+    let historical = Replay { fault: "", state: "complete", reads: 3, downloaded: true }
+    assert readback(mut s, run, true, newer, historical)?.paths == reads
+
+    let release = s.release.clone()
+    let archive = archive_of(s.plan)
+    let files: Vec<str> = ["authority.json", "binding.json", "verified.json", "notes.md", "remote.json", "proof.json", "inventory.json", "published/$archive"]
+    let saved = Map.new<str, Vec<u8>>()
+    for file in files { saved.insert(file.clone(), std.sys.Fs.read("$dir/$file")?) }
+    let controls: Vec<Replay> = [
+        Replay { fault: "authority.json", state: "conflict", reads: 0 },
+        Replay { fault: "binding.json", state: "conflict", reads: 0 },
+        Replay { fault: "verified.json", state: "conflict", reads: 0 },
+        Replay { fault: "notes.md", state: "conflict", reads: 0 },
+        Replay { fault: "remote.json", state: "conflict", reads: 0 },
+        Replay { fault: "repository ID", state: "conflict", reads: 0 },
+        Replay { fault: "moved tag", state: "conflict", reads: 1 },
+        Replay { fault: "second release", state: "conflict", reads: 1 },
+        Replay { fault: "title", state: "conflict", reads: 2 },
+        Replay { fault: "release notes", state: "conflict", reads: 2 },
+        Replay { fault: "mutable", state: "conflict", reads: 2 },
+        Replay { fault: "missing asset", state: "conflict", reads: 2 },
+        Replay { fault: "asset digest", state: "conflict", reads: 2 },
+        Replay { fault: "planned digest", state: "conflict", reads: 2 },
+        Replay { fault: "signed archive", state: "conflict", reads: 2 },
+        Replay { fault: "signed commit", state: "conflict", reads: 2 },
+        Replay { fault: "published/$archive", state: "conflict", reads: 2, downloaded: true },
+        Replay { fault: "denied", state: "unresolved", reads: 2, downloaded: true },
+        Replay { fault: "late tag", state: "conflict", reads: 3, downloaded: true },
+    ]
+    let other = "cccccccccccccccccccccccccccccccccccccccc"
+    let hash = digest(std.sys.Fs.read("$dir/published/$archive")?)
+    let wrong = digest(std.bytes.of_str("other archive"))
+    for control in controls {
+        let trial = run.clone()
+        let fault = control.fault.clone()
+        if files.contains(fault) {
+            let bytes = std.sys.Fs.read("$dir/$fault")?
+            bytes.push(10)
+            std.sys.Fs.write("$dir/$fault", bytes)?
+        }
+        if fault == "repository ID" {
+            // The owner's pin matches, so only the live repository ID can refuse.
+            let policy = std.sys.Fs.read_text("$dir/authority.json")?.replace("789", "790")
+            std.sys.write_text("$dir/authority.json", policy)?
+            trial.policy = digest(std.bytes.of_str(policy))
+        }
+        if fault == "planned digest" {
+            let plan = std.sys.Fs.read_text("$dir/verified.json")?.replace(hash, wrong)
+            std.sys.write_text("$dir/verified.json", plan)?
+            trial.plan = digest(std.bytes.of_str(plan))
+        }
+        if fault == "signed archive" || fault == "signed commit" {
+            let proof = std.sys.Fs.read_text("$dir/proof.json")?
+            let changed = if fault == "signed commit" { proof.replace(s.plan.sha, other) } else { proof.replace(hash[7..], wrong[7..]) }
+            assert changed != proof
+            std.sys.write_text("$dir/proof.json", changed)?
+        }
+        if fault == "second release" { std.sys.write_text("$dir/inventory.json", "[[$newer,$current],[$current]]")? }
+        if fault == "moved tag" { s.tag = other.clone() }
+        if fault == "release notes" { s.release.body = "Different notes\n" }
+        if fault == "mutable" { s.release.immutable = false }
+        if fault == "missing asset" { s.release.assets = s.release.assets.slice(1, s.release.assets.len()) }
+        if fault == "asset digest" { s.release.assets[0].digest = wrong.clone() }
+        if fault == "denied" { std.sys.write_text("$dir/denied", "")? }
+        let result = readback(mut s, trial, true, newer, control)?
+        assert result.paths == reads.slice(0, control.reads)
+        if fault == "denied" { assert result.stderr.contains("signer mismatch") }
+        if std.sys.Fs.exists("$dir/denied")? { std.sys.Fs.remove("$dir/denied")? }
+        for file in files {
+            let .Some(data) = saved.get_view(file) else { fail std.Malformed { at: 0 } }
+            std.sys.Fs.write("$dir/$file", data)?
+        }
+        s.release = release.clone()
+        s.tag = s.plan.sha.clone()
+    }
+    assert readback(mut s, run, true, newer, historical)?.paths == reads
+    std.sys.Stdio.eprintln("Archive replay: superseded release verified, ${controls.len()} altered inputs refused")
+}
+
+priv fn archive_of(plan: Plan) -> str {
+    for a in plan.assets { if a.name.ends_with(".tar.gz") { return a.name.clone() } }
+    ""
+}
+
+priv fn release_subjects(plan: Plan) -> str {
+    let subjects = "{\"uri\":\"pkg:github/${plan.repo}@${plan.tag}\",\"digest\":{\"sha1\":\"${plan.sha}\"}}"
+    for a in plan.assets { subjects.push(",{\"name\":\"${a.name}\",\"digest\":{\"sha256\":\"${a.digest[7..]}\"}}") }
+    "{\"verificationResult\":{\"statement\":{\"subject\":[$subjects]}}}"
+}
+
+// Unlike act, serve only reads and leave out the Actions run, event and ref.
+// The fixture gh still needs the repository, commit and workflow names.
+priv fn readback(mut s: Lab, run: Run, historical: bool, latest: str, want: Replay) -> Readback needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let dir = s.dir.clone()
+    if std.sys.Fs.exists("$dir/received")? { std.sys.Fs.rename("$dir/received", "$dir/received-${s.traffic.len()}")? }
+    std.sys.write_text("$dir/attestations", "")?
+    let listener = std.sys.Unix.listen("$dir/github.sock", 8)?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let cmd = std.sys.command(std.sys.Fs.resolve("../../wax")?)
+    cmd.cwd = dir.clone()
+    cmd.timeout_ns = 60000000000
+    cmd.args = [run.mode.clone(), run.policy.clone(), run.binding.clone(), run.plan.clone()]
+    if historical { cmd.args.push("--historical") }
+    cmd.env = .Some(["HOME=$dir", "PATH=$dir/bin", "GH_TOKEN=fixture", "GITHUB_REPOSITORY=${s.plan.repo}", "GITHUB_SHA=${s.plan.sha}",
+        "GITHUB_WORKFLOW_REF=${s.plan.repo}/.github/workflows/${s.workflow}@refs/heads/main"])
+    let start = s.traffic.len()
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    serve(mut s, listener, run, mut child, latest, want.fault) catch { e => { std.sys.IoChild.abort(move child); fail e } }
+    let out = std.sys.IoChild.close(move child)?
+    std.sys.Fs.remove("$dir/github.sock")?
+    let got = std.json.decode<ResultState>(out.stdout)?.state
+    let downloaded = std.sys.Fs.exists("$dir/received")?
+    let paths = s.traffic.slice(start, s.traffic.len())
+    if got != want.state || downloaded != want.downloaded || paths.len() != want.reads {
+        std.sys.Stdio.eprintln("replay '${want.fault}' historical=$historical: $got expected ${want.state}, downloaded=$downloaded\n${std.text.join(paths, "\n")}\n${out.stderr}")
+    }
+    let code: u8 = if want.state == "complete" { 0 } else { 1 }
+    assert got == want.state && out.status == .Code { code } && downloaded == want.downloaded && paths.len() == want.reads
+    if got == "complete" {
+        let archives = 0u64
+        for a in s.plan.assets { if a.name.ends_with(".tar.gz") { archives += 1 } }
+        assert std.sys.Fs.read_text("$dir/attestations")?.lines().len() == archives
+    }
+    Readback { paths, stderr: out.stderr }
+}
+
+priv fn replay_read(mut s: Lab, fd: std.os.Fd, path: str, latest: str, fault: str, number: u64) needs { Host } fails { std.sys.IoError } {
+    let base = "/repos/${s.plan.repo}"
+    if path == "$base/releases/latest" { return reply(fd, 200, latest)? }
+    if path == "$base/releases/${s.release.id}" && fault == "title" {
+        return reply(fd, 200, std.json.encode(s.release).replace("\"body\":", "\"name\":\"Other\",\"body\":"))?
+    }
+    if number == 3 && fault == "late tag" { s.tag = "dddddddddddddddddddddddddddddddddddddddd" }
+    get(mut s, fd, path)?
+}
+
+// Bare verify and inspect use the defaults for releases without a track.
+priv fn ordinary_replay() needs { Host } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let dir = temp.path()
+    let sha = "abababababababababababababababababababab"
+    let archive = "atlas-linux.tar.gz"
+    let data = std.bytes.of_str("ordinary archive")
+    let hash = digest(data)
+    let sums = std.bytes.of_str("${hash[7..]}  $archive\n")
+    let assets: Vec<Input> = [Input { name: archive.clone(), digest: hash.clone() }, Input { name: "SHA256SUMS", digest: digest(sums) }]
+    let plan = Plan { repo: "coast/atlas", sha: sha.clone(), tag: "v1.2.3", assets }
+    let release = Release { id: 41, tag_name: "v1.2.3", target_commitish: sha.clone(), draft: false, immutable: true, prerelease: false,
+        author: Author { login: "github-actions[bot]" }, body: "Release notes\n", assets: [] }
+    for i in 0..plan.assets.len() {
+        release.assets.push(Asset { id: 101 + i, name: plan.assets[i].name.clone(), digest: plan.assets[i].digest.clone(), state: "uploaded" })
+    }
+    std.sys.Fs.make_dir_all("$dir/bin")?
+    std.sys.Fs.make_dir_all("$dir/published")?
+    std.sys.Fs.symlink("/usr/bin/shasum", "$dir/bin/shasum")?
+    std.sys.Fs.write("$dir/published/$archive", data)?
+    std.sys.Fs.write("$dir/published/SHA256SUMS", sums)?
+    std.sys.write_text("$dir/tag.json", "{\"object\":{\"sha\":\"$sha\"}}")?
+    std.sys.write_text("$dir/inventory.json", r#"[[{"id":42,"tag_name":"v1.2.4"},{"id":41,"tag_name":"v1.2.3"}]]"#)?
+    std.sys.write_text("$dir/release.json", std.json.encode(release))?
+    std.sys.write_text("$dir/proof.json", release_subjects(plan))?
+    std.sys.Fs.symlink(std.sys.Process.self_path()?, "$dir/bin/gh")?
+    let verify: Vec<str> = ["verify", "coast/atlas", "v1.2.3", sha.clone(), "SHA256SUMS", archive.clone()]
+    ordinary_controls(dir, verify, archive, hash)?
+    assert ordinary(dir, verify, "complete")? == 7
+    assert std.sys.Fs.read_text("$dir/verified.json")? == plan_text(plan)
+    assert std.sys.Fs.read("$dir/received/$archive")? == data
+    let inspect: Vec<str> = ["inspect"]
+    ordinary_controls(dir, inspect, archive, hash)?
+    assert ordinary(dir, inspect, "complete")? == 7
+    assert std.sys.Fs.read_text("$dir/calls")?.contains("attestation verify received/$archive ")
+    std.sys.Stdio.eprintln("Archive replay: bare verify and inspect passed, 5 altered inputs refused by each")
+}
+
+priv fn archive_response(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let call = std.text.join(args, " ")
+    let calls = std.sys.Fs.read_text("calls")?
+    std.sys.write_text("calls", "$calls$call\n")?
+    let api = "api --hostname github.com --method GET"
+    let base = "repos/coast/atlas"
+    if call == "$api $base/git/ref/tags/v1.2.3" { std.sys.Stdio.write_out(std.sys.Fs.read("tag.json")?)? }
+    else if call == "$api --paginate --slurp $base/releases?per_page=100" { std.sys.Stdio.write_out(std.sys.Fs.read("inventory.json")?)? }
+    else if call == "$api $base/releases/41" { std.sys.Stdio.write_out(std.sys.Fs.read("release.json")?)? }
+    else if call == "release verify v1.2.3 -R github.com/coast/atlas --format json" { std.sys.Stdio.write_out(std.sys.Fs.read("proof.json")?)? }
+    else if args.len() == 7 && args.slice(0, 6) == ["release", "download", "v1.2.3", "-R", "github.com/coast/atlas", "--dir"] {
+        std.sys.Fs.make_dir_all(args[6])?
+        for file in std.sys.Fs.list("published")? {
+            std.sys.Fs.write("${args[6]}/${file.name}", std.sys.Fs.read("published/${file.name}")?)?
+        }
+    } else {
+        let sha = "abababababababababababababababababababab"
+        assert args.len() == 11 && args[2].ends_with("received/atlas-linux.tar.gz")
+        assert call == "attestation verify ${args[2]} -R coast/atlas --source-digest $sha --source-ref refs/heads/main --signer-workflow coast/atlas/.github/workflows/release.yml"
+    }
+    0
+}
+
+priv fn plan_text(p: Plan) -> str {
+    let assets = std.json.encode(p.assets)
+    "{\"repo\":\"${p.repo}\",\"tag\":\"${p.tag}\",\"sha\":\"${p.sha}\",\"assets\":$assets}"
+}
+
+priv fn ordinary_controls(dir: str, args: Vec<str>, archive: str, hash: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let wrong = digest(std.bytes.of_str("other archive"))
+    for file in ["tag.json", "release.json", "proof.json", "published/$archive", "denied"] {
+        let path = "$dir/$file"
+        let prior = if file == "denied" { "" } else { std.sys.Fs.read_text(path)? }
+        let changed = if file == "tag.json" { prior.replace("ab", "cd") }
+            else if file == "release.json" { prior.replace(hash, wrong) }
+            else if file == "proof.json" { prior.replace(hash[7..], wrong[7..]) } else { "$prior\n" }
+        assert changed != prior
+        std.sys.write_text(path, changed)?
+        let calls = ordinary(dir, args, if file == "denied" { "unresolved" } else { "conflict" })?
+        // The refused attestation never reaches the call log.
+        let expected = if file == "tag.json" { 1u64 } else if file == "release.json" && args[0] == "inspect" { 3 }
+            else if file == "release.json" || file == "proof.json" { 4 } else { 5 }
+        assert calls == expected
+        if args[0] == "verify" { assert !std.sys.Fs.exists("$dir/verified.json")? && !std.sys.Fs.exists("$dir/received")? }
+        if file == "denied" { std.sys.Fs.remove(path)? } else { std.sys.write_text(path, prior)? }
+    }
+}
+
+priv fn ordinary(dir: str, args: Vec<str>, want: str) -> u64 needs { Host } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.sys.write_text("$dir/calls", "")?
+    if std.sys.Fs.exists("$dir/received")? {
+        std.sys.Fs.rename("$dir/received", "$dir/received-${std.sys.Clock.now()}")?
+    }
+    let cmd = std.sys.command(std.sys.Fs.resolve("../../wax")?)
+    cmd.cwd = dir.clone()
+    cmd.args = args.clone()
+    cmd.env = .Some(["HOME=$dir", "PATH=$dir/bin", "ARCHIVE_REPLAY=1"])
+    cmd.timeout_ns = 60000000000
+    let out = std.sys.Process.run_status(cmd)?
+    let got = std.json.decode<ResultState>(out.stdout)?.state
+    let calls = std.sys.Fs.read_text("$dir/calls")?
+    if got != want { std.sys.Stdio.eprintln("${args[0]}: $got expected $want\n$calls${out.stderr}") }
+    let code: u8 = if want == "complete" { 0 } else { 1 }
+    assert got == want && out.status == .Code { code }
+    if want == "unresolved" { assert out.stderr.contains("signer mismatch") }
+    calls.lines().len()
+}

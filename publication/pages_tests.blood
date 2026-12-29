@@ -1,0 +1,65 @@
+namespace wax
+
+// Every page is full, so only the page limit can end the scan.
+priv layer FullPages: std.sys.Process needs { std.sys.Process } {
+    let read: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output {
+        let path = cmd.args[cmd.args.len() - 1]
+        if cmd.program == "shasum" {
+            return std.sys.Output { status: .Code { code: 0 }, stdout: "${text_digest("plan")[7..]}  $path", stderr: "" }
+        }
+        let page = read.load(.Relaxed) + 1
+        read.store(page, .Relaxed)
+        assert cmd.program == "curl" && path.ends_with(if page == 1 { "/releases?per_page=100" } else { "/releases?per_page=100&page=$page" })
+        let items: Vec<str> = []
+        for i in 1u64..101 {
+            let id = (page - 1) * 100 + i
+            items.push("{\"id\":$id,\"tag_name\":\"v0.0.$id\"}")
+        }
+        std.sys.Output { status: .Code { code: 0 }, stdout: "[${std.text.join(items, ",")}]", stderr: "" }
+    }
+    ..
+}
+
+priv fn pages_read(p: Plan, source: Source) -> u64 needs { Publisher, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+    let budget = publication_budget()
+    let initial = budget.remaining
+    assert valid(p) && step(p, "42", .Fresh, source, mut budget)? == .Reconcile
+    assert budget.trail.write == .Unsent
+    (initial - budget.remaining) / read_cost(source is .GitHub, false)
+}
+
+test "the simulator reads 10 release pages for every repository" {
+    let native: Vec<Asset> = [Asset { name: "SHA256SUMS", digest: text_digest("sums") }]
+    for platform in ["Darwin-arm64", "Linux-aarch64", "Linux-x86_64"] {
+        native.push(Asset { name: "$platform.pin", digest: text_digest("pin") })
+        native.push(Asset { name: "dotfiles-$platform.tar.gz", digest: text_digest(platform) })
+    }
+    for name in ["archives", "workflow", "dotfiles", "native"] {
+        let p = example()
+        if name == "workflow" { p.repo = "uinaf/.github" }
+        if name == "dotfiles" || name == "native" { p.repo = "altaywtf/dotfiles" }
+        if name != "archives" { p.assets = [] }
+        if name == "native" { p.tag = "native/v1.0.0"; p.assets = native.clone() }
+        assert native_bootstrap(p) == (name == "native")
+        provide { std.sys.Process.Test, FullPages, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.MemFs } {
+            assert pages_read(p, .Simulator)? == 10
+        }
+    }
+}
+
+test "configured publication reads 50 release pages for every repository" {
+    let config = r#"{"version":1,"tracks":[{"name":"main","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"{tag}","notes":"commits","manifest":"","assets":[],"package":"","destination":""}]}"#
+    let .Some(track) = selected(config, "main") else { assert false; return }
+    for repo in ["org/tool", "altaywtf/dotfiles"] {
+        let p = example()
+        p.repo = repo.clone()
+        p.assets = []
+        let grant = Grant { repo: repo.clone(), repositoryId: 7, track: "main", workflow: "release.yml",
+            event: "push", signer: "", operation: "empty", package: "", destination: "", target: "", targetId: 0, path: "" }
+        p.rules = .Some(Rules { track: track.clone(), grant, policy: text_digest("policy"), binding: text_digest("binding") })
+        provide { std.sys.Process.Test, FullPages, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.MemFs } {
+            assert pages_read(p, .GitHub)? == 50
+        }
+    }
+}

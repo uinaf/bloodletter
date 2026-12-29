@@ -1,0 +1,15 @@
+namespace wax
+
+test "the Wax v1.1.0 binding round trips without changing its pinned bytes" {
+    // Original binding.json from uinaf/wax release run 52551136147, notes-1.
+    let raw = r#"{"repo":"uinaf/wax","sha":"fec0e4a9fcefbda3b77ecd7ddca569af23932801","tag":"v1.1.0","track":"stable","configuration":"sha256:a4b66df1d8b83cf2fb329e87ca10f4eb34880eae1f2eed8b607df389a202a32a","notes":"sha256:86b1abf32fd1fbbf9400646cf8d4dfb62af7d1646e834d2dabda5b0b418f70ce"}"#
+    let pin = "sha256:85ff0451b8995dee9e12c02777c256b1ec0fc0f1e4c870a0c3796bc21fe50428"
+    provide { std.sys.MemFs, FixtureDigests } {
+        std.sys.write_text("binding.json", raw)?
+        let .Some(binding) = pinned_binding(pin, "")? else { assert false; return }
+        assert binding.firstPolicy.is_none() && binding.recovery.is_none()
+        assert encode_binding(binding) == raw
+        std.sys.write_text("binding.json", "$raw\n")?
+        assert pinned_binding(pin, "")?.is_none()
+    }
+}

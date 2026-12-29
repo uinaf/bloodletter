@@ -1,0 +1,229 @@
+namespace lab
+
+// One track publishes a signed archive on GitHub, then delivers its npm package.
+priv fn npm_archive_trials() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    for scenario in ["guards", "skipped", "ambiguous", "lost response"] {
+        let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+        defer std.r#test.TempDir.close(move temp)?
+        let s = setup(temp.path(), ".github")?
+        let run = publish_archive(mut s)?
+        if scenario == "guards" { npm_guards(mut s, run)? }
+        else if scenario == "lost response" { npm_lost_response(mut s, run)? }
+        else { npm_attempts(mut s, run, scenario == "skipped")? }
+        // The release took one tag, one draft, two uploads and one publication.
+        verify_changes(s, 4)
+        assert s.tag_requests == 1 && s.rejected == 0
+    }
+    std.sys.Stdio.eprintln("npm: signed archive delivery, 15 guards and prior attempts passed")
+}
+
+priv fn archive_grant(operation: str) -> str {
+    let npm = operation == "npm"
+    r#"{"repo":"coast/atlas","repositoryId":789,"track":"stable","event":"push","workflow":"build.yml","signer":"SIGNER","operation":"OP","package":"PACKAGE","destination":"","target":"","targetId":0,"path":""}"#
+        .replace("SIGNER", if npm { "coast/tools/.github/workflows/npm.yml" } else { "coast/atlas/.github/workflows/build.yml" })
+        .replace("OP", operation).replace("PACKAGE", if npm { "@grove/widget" } else { "" })
+}
+
+priv fn archive_policy(grants: Vec<str>) -> str {
+    "{\"version\":1,\"grants\":[${std.text.join(grants, ",")}]}"
+}
+
+priv fn publish_archive(mut s: Lab) -> Run needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let dir = s.dir.clone()
+    s.plan.repo = "coast/atlas"
+    s.plan.tag = "v1.3.0"
+    s.release.tag_name = s.plan.tag.clone()
+    s.release.prerelease = false
+    s.workflow = "build.yml"
+    s.existing = 1
+    let archive = "widget-1.3.0.tar.gz"
+    let data = std.bytes.of_str("signed archive")
+    let hash = digest(data)
+    s.bytes.insert(archive.clone(), move data)
+    s.bytes.insert("$archive.sha256", std.bytes.of_str("${hash[7..]}  $archive\n"))
+    std.sys.Fs.make_dir_all("$dir/input")?
+    let subjects = "{\"uri\":\"pkg:github/coast/atlas@v1.3.0\",\"digest\":{\"sha1\":\"${s.plan.sha}\"}}"
+    for name in [archive.clone(), "$archive.sha256"] {
+        let .Some(file) = s.bytes.get_view(name) else { fail std.Malformed { at: 0 } }
+        std.sys.Fs.write("$dir/input/$name", file)?
+        let sum = digest(file.view_of())
+        subjects.push(",{\"name\":\"$name\",\"digest\":{\"sha256\":\"${sum[7..]}\"}}")
+        s.plan.assets.push(Input { name: name.clone(), digest: sum })
+    }
+    let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"{tag}","notes":"commits","manifest":"{archive}.sha256","assets":["widget-{version}.tar.gz"],"package":"@grove/widget","destination":""}]}"#
+    let policy = archive_policy([archive_grant("publish"), archive_grant("npm")])
+    let config_hash = digest(std.bytes.of_str(config))
+    let notes_hash = digest(std.bytes.of_str(s.notes))
+    let binding = "{\"repo\":\"coast/atlas\",\"sha\":\"${s.plan.sha}\",\"track\":\"stable\",\"tag\":\"v1.3.0\",\"configuration\":\"$config_hash\",\"notes\":\"$notes_hash\"}"
+    std.sys.write_text("$dir/remote.json", config)?
+    std.sys.write_text("$dir/authority.json", policy)?
+    std.sys.write_text("$dir/binding.json", binding)?
+    std.sys.write_text("$dir/attestations", "")?
+    let package = npm_pack(dir)?
+    let run = Run { mode: "prepare-track", owner: "123", attempt: "1", reserved: "",
+        policy: digest(std.bytes.of_str(policy)), binding: digest(std.bytes.of_str(binding)) }
+    act(mut s, run, "complete")?
+    run.plan = digest(std.sys.Fs.read("$dir/verified.json")?)
+    run.mode = "publish-track"
+    act(mut s, run, "complete")?
+    verify_changes(s, 4)
+    assert s.release.immutable && s.release.assets.len() == 2
+
+    std.sys.write_text("$dir/payload/binding.json", binding)?
+    std.sys.write_text("$dir/payload/notes.md", s.notes)?
+    std.sys.write_text("$dir/proof.json", "{\"verificationResult\":{\"statement\":{\"subject\":[$subjects]}}}")?
+    std.sys.write_text("$dir/inventory.json", "[[${std.json.encode(s.release)}]]")?
+    std.sys.Fs.rename("$dir/input", "$dir/published")?
+    // From here the socket rejects every GitHub write.
+    s.npm_hash = package
+    run.mode = "inspect-track"
+    act(mut s, run, "complete")?
+    assert std.sys.Fs.read_text("$dir/attestations")? == "input/$archive\nreceived/$archive\n"
+    std.sys.write_text("$dir/statement.json", npm_statement(s))?
+    run.mode = "decide-npm"
+    run
+}
+
+priv fn release_reads(s: Lab) -> Vec<str> {
+    let base = "GET /repos/coast/atlas"
+    ["$base/git/ref/tags/v1.3.0", "$base/releases/${s.release.id}", "$base/releases/latest"]
+}
+
+// Return only the requests made by this command and require its exact step output.
+priv fn npm_step(mut s: Lab, run: Run, want: str) -> Vec<str> needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    std.sys.write_text("${s.dir}/output", "")?
+    let start = s.traffic.len()
+    act(mut s, run, want)?
+    let decided = run.mode == "decide-npm" && (want == "eligible" || want == "complete")
+    assert std.sys.Fs.read_text("${s.dir}/output")? == (if decided { "state=$want\n" } else { "" })
+    let requests = s.traffic.slice(start, s.traffic.len())
+    for request in requests { assert request.starts_with("GET ") }
+    requests
+}
+
+priv fn npm_guards(mut s: Lab, run: Run) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let dir = s.dir.clone()
+    let policy = std.sys.Fs.read_text("$dir/authority.json")?
+    let proof = std.sys.Fs.read_text("$dir/proof.json")?
+    let release = s.release.clone()
+    let sum = release.assets[0].digest[7..].clone()
+    let zero = "0000000000000000000000000000000000000000"
+    for guard in ["npm grant", "publish grant", "publish workflow", "package", "event", "moved tag", "missing release",
+        "mutable", "draft", "notes", "wrong title", "missing asset", "other latest", "signed digest", "signed source"] {
+        let trial = run.clone()
+        let grants = policy.clone()
+        let statement = proof.clone()
+        if guard == "npm grant" { grants = archive_policy([archive_grant("publish")]) }
+        if guard == "publish grant" { grants = archive_policy([archive_grant("npm")]) }
+        if guard == "publish workflow" {
+            grants = archive_policy([archive_grant("publish").replace("\"workflow\":\"build.yml\"", "\"workflow\":\"other.yml\""), archive_grant("npm")])
+        }
+        if guard == "package" { grants = policy.replace("@grove/widget", "@grove/other") }
+        if guard == "event" { trial.invalid = "GITHUB_EVENT_NAME=workflow_dispatch" }
+        if guard == "moved tag" { s.tag = zero.clone() }
+        if guard == "mutable" { s.release.immutable = false }
+        if guard == "draft" { s.release.draft = true }
+        if guard == "notes" { s.release.body = "Different notes\n" }
+        if guard == "missing asset" { s.release.assets = s.release.assets.slice(0, 1) }
+        if guard == "wrong title" || guard == "other latest" { s.fault = guard.clone() }
+        if guard == "signed digest" { statement = proof.replace(sum, digest(std.bytes.of_str("other"))[7..]) }
+        if guard == "signed source" { statement = proof.replace(s.plan.sha, zero) }
+        assert (grants != policy) == (guard.ends_with("grant") || guard == "publish workflow" || guard == "package")
+        assert (statement != proof) == guard.starts_with("signed")
+        trial.policy = digest(std.bytes.of_str(grants))
+        std.sys.write_text("$dir/authority.json", grants)?
+        std.sys.write_text("$dir/proof.json", statement)?
+        let count: u64 = if grants != policy || guard == "event" { 0 }
+            else if guard == "moved tag" || guard == "missing release" { 1 }
+            else if guard == "other latest" || guard.starts_with("signed") { 3 } else { 2 }
+        std.sys.write_text("$dir/inventory.json", if guard == "missing release" { "[[]]" } else { "[[${std.json.encode(s.release)}]]" })?
+        for mode in ["decide-npm", "inspect-npm"] {
+            trial.mode = mode.clone()
+            // Refused deliveries never reach the npm registry.
+            assert npm_step(mut s, trial, "conflict")? == release_reads(s).slice(0, count)
+        }
+        s.fault = ""
+        s.tag = s.plan.sha.clone()
+        s.release = release.clone()
+    }
+    std.sys.write_text("$dir/authority.json", policy)?
+    std.sys.write_text("$dir/proof.json", proof)?
+    std.sys.write_text("$dir/inventory.json", "[[${std.json.encode(s.release)}]]")?
+    let allowed = run.clone()
+    for mode in ["reserve-npm", "finalize-npm"] {
+        allowed.mode = mode.clone()
+        // The track rule stops these before their own release reads.
+        assert npm_step(mut s, allowed, "conflict")? == release_reads(s)
+    }
+    let _ = npm_step(mut s, run, "eligible")?
+}
+
+priv fn npm_jobs(s: Lab, attempt: u64, name: str, result: str, step: str) -> str {
+    let steps = if step.is_empty() { "" } else { "{\"name\":\"Publish tested npm archive\",\"conclusion\":\"$step\"}" }
+    "{\"total_count\":1,\"jobs\":[{\"name\":\"$name\",\"run_id\":123,\"run_attempt\":$attempt,\"head_sha\":\"${s.plan.sha}\",\"status\":\"completed\",\"conclusion\":\"$result\",\"steps\":[$steps]}]}"
+}
+
+priv fn npm_jobs_path(attempt: u64) -> str {
+    "/repos/coast/atlas/actions/runs/123/attempts/$attempt/jobs?per_page=100"
+}
+
+priv fn npm_attempts(mut s: Lab, run: Run, skipped: bool) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let _ = npm_step(mut s, run, "eligible")?
+    assert s.history_reads == 0
+    let retry = retry_writer(run, "2")
+    let skips: Vec<str> = [npm_jobs(s, 1, "release / npm", "failure", "skipped"), npm_jobs(s, 1, "npm", "skipped", ""),
+        npm_jobs(s, 1, "release", "skipped", "")]
+    let unclear: Vec<str> = [npm_jobs(s, 1, "release / npm", "failure", "failure"), npm_jobs(s, 1, "release / npm", "cancelled", "cancelled"),
+        npm_jobs(s, 1, "release / npm", "success", "success"), npm_jobs(s, 1, "release / npm", "failure", ""),
+        npm_jobs(s, 1, "release", "failure", ""), ""]
+    let want = if skipped { "eligible" } else { "reconcile" }
+    let cases = if skipped { skips } else { unclear }
+    for jobs in cases {
+        // An empty case leaves GitHub's job history unavailable.
+        if jobs.is_empty() { s.history = Map.new() } else { s.history.insert(npm_jobs_path(1), jobs.clone()) }
+        let reads = s.history_reads
+        let requests = npm_step(mut s, retry, want)?
+        assert s.history_reads == reads + 1 && requests.contains("GET ${npm_jobs_path(1)}")
+        assert std.sys.Fs.read_text("${s.dir}/waits")? == (if skipped { "" } else { "2 4 8 16 30 30 30 30 30 " })
+    }
+    // A later skipped attempt cannot clear an earlier upload, even with a claimed reservation.
+    s.history.insert(npm_jobs_path(1), if skipped { npm_jobs(s, 1, "release / npm", "failure", "skipped") } else { npm_jobs(s, 1, "release / npm", "failure", "failure") })
+    s.history.insert(npm_jobs_path(2), npm_jobs(s, 2, "release / npm", "failure", "skipped"))
+    let third = retry_writer(run, "3")
+    third.reserved = "3"
+    let reads = s.history_reads
+    let _ = npm_step(mut s, third, want)?
+    assert s.history_reads == reads + (if skipped { 2 } else { 1 })
+}
+
+priv fn npm_lost_response(mut s: Lab, run: Run) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let base = "GET /repos/coast/atlas"
+    let package = "$base/registry/@grove%2fwidget"
+    let decision = release_reads(s)
+    for path in ["$base/commits/tags/v1.3.0", package.clone()] { decision.push(path.clone()) }
+    assert npm_step(mut s, run, "eligible")? == decision
+    // npm accepts the upload, but the job loses the response and metadata stays old.
+    s.history.insert(npm_jobs_path(1), npm_jobs(s, 1, "release / npm", "failure", "failure"))
+    let retry = retry_writer(run, "2")
+    let _ = npm_step(mut s, retry, "reconcile")?
+    let reads = s.history_reads
+    npm_upload(mut s)?
+    assert npm_step(mut s, retry, "complete")? == decision && s.history_reads == reads
+    retry.mode = "inspect-npm"
+    s.fault = "provenance"
+    let _ = npm_step(mut s, retry, "reconcile")?
+    s.fault = ""
+    let inspection = decision.clone()
+    for path in ["$base/registry/@grove/widget/-/widget-1.3.0.tgz",
+        "$base/registry/-/npm/v1/attestations/@grove%2fwidget@1.3.0", "$base/commits/tags/v1.3.0"] {
+        inspection.push(path.clone())
+    }
+    assert npm_step(mut s, retry, "complete")? == inspection
+    let .Some(record) = s.bytes.get_view("metadata") else { fail std.Malformed { at: 0 } }
+    let damaged = std.text.from_utf8_slice(record.view_of())?.replace("sha512-", "sha512-x")
+    s.bytes.insert("metadata", std.bytes.of_str(damaged))
+    for mode in ["decide-npm", "inspect-npm"] {
+        retry.mode = mode.clone()
+        assert npm_step(mut s, retry, "conflict")? == decision
+    }
+}

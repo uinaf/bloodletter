@@ -7,6 +7,7 @@ priv fn configured_writer() needs { Host } fails { std.sys.IoError, std.Malforme
     configured_dispatch("upload lag")?
     configured_dispatch("last detail lag")?
     for fault in ["old first", "nested", "rejected", "loss", "before patch", "stale"] { configured_attempt(fault)? }
+    archive_replay()?
 }
 
 priv fn configured_dispatch(fault: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {

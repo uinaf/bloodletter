@@ -249,7 +249,7 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source, mut budget: Publicat
         }
     }
     budget.trail.stage = .Inventory
-    let pages = if p.rules.is_some() { 50u64 } else { legacy_pages(p) }
+    let pages = match source { .Simulator => 10u64, .GitHub => 50u64 }
     for page in 1u64..pages + 1 {
         let suffix = if page == 1 { "" } else { "&page=$page" }
         // Unrelated historical releases may have a null body or asset digest.
