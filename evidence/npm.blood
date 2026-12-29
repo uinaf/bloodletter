@@ -219,11 +219,10 @@ priv fn npm_name(p: Npm) -> str {
     if p.repo == "uinaf/react-json-logic" { "react-json-logic" } else { "@${std.text.ascii_lower_str(p.repo)}" }
 }
 
-priv fn inspect_npm(decide: bool = false) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
-    npm_inspection(npm_inputs(), decide)?
-}
+@derive(Copy, std.Eq)
+priv enum NpmPhase { Decide, Inspect, Finalize }
 
-priv fn npm_inspection(p: Npm, decide: bool) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn npm_inspection(p: Npm, phase: NpmPhase) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     if (std.sys.Env.var("GITHUB_REF") ?? "") != "refs/heads/main" || !npm_valid(p) { return .Usage }
     let name = npm_name(p)
     if !npm_archive("payload/package.tgz", p.hash)? { return .Conflict }
@@ -231,15 +230,16 @@ priv fn npm_inspection(p: Npm, decide: bool) -> Outcome needs { std.sys.Env, std
     if !npm_manifest(manifest, name, p.version)? { return .Conflict }
     let tag = "repos/${p.repo}/commits/tags/v${p.version}"
     if std.json.decode<ObjectRef>(get(tag)?)?.sha != p.sha { return .Conflict }
-    if decide {
+    if phase == .Decide {
         if (std.sys.Env.var("GITHUB_EVENT_NAME") ?? "") != "push" { return .Usage }
         return decide_npm(p, name)?
     }
     let result = npm_evidence(p, name, false)?
     let waits = npm_waits()
-    // Allow two more reads after upload without extending upload authorization.
-    waits.push("30")
-    waits.push("30")
+    if phase == .Inspect {
+        waits.push("30")
+        waits.push("30")
+    }
     for i in 0..waits.len() {
         if result != .Wait { break }
         npm_delay(waits[i])?

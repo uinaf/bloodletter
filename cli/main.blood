@@ -82,9 +82,9 @@ priv fn run(args: Vec<str>) -> Outcome needs { std.sys.Env, std.sys.Stdio, std.s
         } else if args[0] != "inspect-npm" && args[0] != "decide-npm" {
             return .Usage
         }
-        if args[0] == "inspect-npm" { return npm_inspection(p, false)? }
+        if args[0] == "inspect-npm" { return npm_inspection(p, .Inspect)? }
         if args[0] != "decide-npm" { return npm_writer(p, args[0] == "reserve-npm")? }
-        let state = npm_inspection(p, true)?
+        let state = npm_inspection(p, .Decide)?
         if (state == .Eligible || state == .Complete) && std.sys.Env.var("GITHUB_OUTPUT") is .Some(path) {
             let fd = std.sys.Fs.open(path, .Append)?
             defer std.sys.Fs.close(move fd)?
@@ -220,7 +220,10 @@ priv fn diagnostic(args: Vec<str>, state: Outcome) -> str {
     if state == .Usage { return "Check the arguments and environment. Run wax --help." }
     if args.is_empty() { return "" }
     if args[0] == "inspect-npm" {
-        if state == .Reconcile || state == .Unresolved {
+        if state == .Unresolved {
+            return "Check the original inputs and restore access to GitHub and npm before inspecting again. Do not repeat the upload."
+        }
+        if state == .Reconcile {
             return "Retry inspection with the original archive and inputs. Do not repeat the upload."
         }
         if state == .Conflict { return "Check the binding, tag, archive and provenance. Do not replace the package." }

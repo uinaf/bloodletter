@@ -300,7 +300,7 @@ test "npm inspection retries pending evidence within budget and propagates verif
         for cause in ["ok", "pending", "late", "timeout", "missing", "unavailable", "proof", "denied", "payload/package.tgz", "registry.tgz", "tag", "signature", "unscoped"] {
             let fault = cause.clone()
             provide { NpmFixture(move fault, false), std.sys.SystemStdio } {
-                let result = inspect_npm() catch {
+                let result = npm_inspection(npm_inputs(), .Inspect) catch {
                     std.sys.Nonzero { output } => {
                         assert cause == "signature" && output.stderr == "gh"
                         continue
@@ -335,7 +335,7 @@ test "npm inspects the legacy unscoped package and rejects name and tarball subs
         for cause in ["ok", "scoped", "filename"] {
             let fault = cause.clone()
             provide { NpmFixture(move fault, true), std.sys.SystemStdio } {
-                let result = inspect_npm()?
+                let result = npm_inspection(npm_inputs(), .Inspect)?
                 if cause == "ok" { assert result == .Complete }
                 else { assert result == .Conflict }
             }

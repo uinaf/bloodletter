@@ -45,6 +45,7 @@ priv fn npm_get(s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
     if path == "$base/commits/tags/v1.3.0" { return reply(fd, 200, "{\"sha\":\"${s.tag}\"}")? }
     let registry = "$base/registry"
     if path == "$registry/@grove%2fwidget" {
+        if s.fault == "denied" { return read_failure(fd, 403)? }
         if s.fault == "metadata" {
             return reply(fd, 200, r#"{"dist-tags":{"latest":"1.2.3"},"versions":{}}"#)?
         }
@@ -159,6 +160,16 @@ priv fn npm_trial(fault: str) needs { Host } fails { std.sys.IoError, std.Malfor
         std.sys.write_text("$dir/output", "")?
         act(mut s, run, "complete")?
         assert std.sys.Fs.read_text("$dir/output")? == "state=complete\n"
+        run.mode = "inspect-npm"
+        s.fault = "denied"
+        act(mut s, run, "unresolved")?
+        assert std.sys.Fs.read_text("$dir/waits")?.is_empty()
+        s.fault = "metadata"
+        run.mode = "finalize-npm"
+        act(mut s, run, "reconcile")?
+        assert std.sys.Fs.read_text("$dir/waits")? == "2 4 8 16 30 30 30 30 30 "
+        assert s.requests.is_empty() && s.tag_requests == 1
+        s.fault = "normal"
         run.mode = "inspect-npm"
         s.bytes.insert("package.tgz", std.bytes.of_str("damaged"))
         act(mut s, run, "conflict")?
