@@ -181,11 +181,11 @@ stderr messages without copying arbitrary child output.
 Use one disposable edit at a time. Require a nonzero exit with the indicated
 evidence, then undo the edit and repeat the same command:
 
-- In [fixture_lab](lab.blood), write `sample` under a missing directory.
+- In [fixture_lab](fixture.blood), write `sample` under a missing directory.
   Run `publish`. Expect setup, `write sample`, not found and no requests.
 - Change only the initial `sample.zip` read to a missing path. Run `publish`.
   Expect setup, `read sample.zip`, not found and recoverable bytes and checksum.
-- In [run_child](lab.blood), read a missing output file only for the ZIP
+- In [run_child](runner.blood), read a missing output file only for the ZIP
   success case. Run `publish`. Expect publication, `read output`, not found
   and the successful request sequence through `PATCH release`.
 - Apply control 3 above with the extra condition `p.assets.len() == 2`

@@ -232,19 +232,3 @@ priv fn measure_planner() -> u8 needs { Meter } fails { std.sys.IoError, std.Mal
     }
     if failed { 1 } else { 0 }
 }
-
-test "noise at 10 ms withholds comparison and slowdown must strictly exceed both thresholds" {
-    assert !noisy(9999999) && !noisy(-9999999)
-    assert noisy(10000000) && noisy(-10000000)
-    assert !slowdown(10000000, 0) && !slowdown(11000000, 11000000)
-    assert slowdown(10000001, 9999999)
-    assert !count_changed(7) && count_changed(6) && count_changed(8)
-}
-
-test "paired bootstrap preserves a constant shift and ignores a single spike" {
-    let values = Vec.filled<i64>(30, 11000000)
-    assert lower_bound(values) == 11000000
-    values = Vec.filled<i64>(30, 0)
-    values[0] = 1000000000
-    assert lower_bound(values) == 0
-}

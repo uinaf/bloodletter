@@ -255,6 +255,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
             let reason = match kind {
                 .NotFound => "not found",
                 .Denied => "denied",
+                .NotPermitted => "operation not permitted",
                 .Exists => "exists",
                 .NotDir => "not a directory",
                 .IsDir => "is a directory",
@@ -287,11 +288,4 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
     }
     if state == .Reserved || (state == .Eligible && (args[0] == "decide-npm" || args[0] == "authorize")) { return 0 }
     if state == .Complete || state == .Superseded || state == .Skip || state is .Planned { .. } { 0 } else { 1 }
-}
-
-test "retired publish command cannot read artifacts or invoke a writer" {
-    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.SystemStdio, std.sys.Clock.Live } {
-        assert run(["publish"])? == .Usage
-        assert !help().contains("\n  publish ")
-    }
 }

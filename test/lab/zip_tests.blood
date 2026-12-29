@@ -1,0 +1,14 @@
+namespace lab
+
+test "ZIP trace records only known operations and synthetic asset labels" {
+    assert known_state("conflict") == "conflict"
+    assert known_state("private") == "unknown"
+    assert diagnostics("private/path: not found\nprivate URL") == ["not found"]
+    assert diagnostics("private") == ["unrecognized stderr"]
+    assert diagnostics("Draft creation response ID: 7\n", 7) == ["Draft creation response ID: 7"]
+    assert diagnostics("Draft creation response ID: private\n", 7) == ["unexpected draft ID"]
+    assert route("POST", "/releases/7/assets?name=sample.zip") == "POST sample.zip"
+    assert route("POST", "/releases/7/assets?name=private") == "POST unknown upload"
+    assert route("GET", "/repos/private/releases?token=private") == "GET releases"
+    assert route("private", "/private") == "unknown unknown"
+}

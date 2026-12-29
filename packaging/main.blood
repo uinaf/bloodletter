@@ -23,9 +23,9 @@ priv fn run() needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { Rejecte
     let version = required("VERSION")?
     if !valid_version(version) { fail Rejected { reason: "Invalid version" } }
     if args[0] == "ready" {
-        let repo = required("GITHUB_REPOSITORY")?
-        let recovery = checked_binding(std.sys.Fs.read_text("binding.json")?, required("BINDING")?, repo, required("GITHUB_SHA")?, version)?
-        return ready(repo, recovery)?
+        let expected = ExpectedRelease { repo: required("GITHUB_REPOSITORY")?, sha: required("GITHUB_SHA")?, version }
+        let recovery = checked_binding(std.sys.Fs.read_text("binding.json")?, required("BINDING")?, expected)?
+        return ready(expected.repo, recovery)?
     }
     if args[0] == "pack" {
         let arch = target(command("uname", ["-sm"])?)?

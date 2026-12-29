@@ -1,0 +1,156 @@
+namespace lab
+
+@derive(std.Json)
+priv struct Asset { priv name: str, priv digest: str, priv id: u64, priv state: str }
+@derive(std.Json)
+priv struct Author { priv login: str }
+@derive(std.Json)
+priv struct Release {
+    priv id: u64
+    priv tag_name: str
+    priv target_commitish: str
+    priv draft: bool
+    priv immutable: bool
+    priv prerelease: bool
+    priv author: Author
+    priv body: str
+    priv assets: Vec<Asset>
+}
+
+@derive(std.Json)
+priv struct Input { priv name: str, priv digest: str }
+@derive(std.Json)
+priv struct Plan { priv repo: str, priv sha: str, priv tag: str, priv assets: Vec<Input> }
+
+priv struct Lab {
+    priv trace: ZipTrace
+    priv dir: str
+    priv plan: Plan
+    priv bytes: Map<str, Vec<u8>>
+    priv release: Release
+    priv tag: str = ""
+    priv main_sha: str
+    priv existing: u64 = 0
+    priv prior: str = ""
+    priv draft_owner: str = "123"
+    priv workflow: str = "release.yml"
+    priv event: str = "push"
+    priv notes: str = "Release notes\n"
+    priv traffic: Vec<str> = []
+    priv status: u64 = 0
+    priv injected: bool = false
+    priv lag_at: u64 = 0
+    priv details: u64 = 0
+    priv changes: Vec<str> = []
+    priv requests: Vec<str> = []
+    priv tag_requests: u64 = 0
+    priv rejected: u64 = 0
+    priv reads: Set<u64>
+    priv stale: str = ""
+    priv invisible: bool = false
+    priv stale_detail: bool = false
+    priv duplicate: bool = false
+    priv read_error: bool = false
+    priv damage: bool = false
+    priv fault: str = ""
+    priv boundary: u64 = 0
+    priv history: Map<str, str>
+    priv history_reads: u64 = 0
+    priv reserved_sha: str = ""
+    priv reserved_draft: str = ""
+    priv first: bool = false
+    priv npm_hash: str = ""
+}
+
+priv fn digest(data: [u8]) -> str {
+    "sha256:${std.enc.hex_32(std.crypto.sha256(data))}"
+}
+
+priv fn setup(dir: str, name: str, trial: ZipTrace = ZipTrace {}) -> Lab needs { Host } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let trace = if name == "zip" { trial.clone() } else { ZipTrace {} }
+    assert name != "zip" || !trace.group.is_empty()
+    fixture_lab(dir, name, mut trace) catch {
+        std.sys.IoError { kind, path } => {
+            report_zip(trace, dir, "$kind")
+            fail std.sys.IoError { kind, path }
+        },
+        std.Malformed { at } => { report_zip(trace, dir, "malformed fixture at $at"); fail std.Malformed { at } },
+        e => { report_zip(trace, dir, "invalid fixture JSON"); fail e },
+    }
+}
+
+priv fn fixture_lab(dir: str, name: str, mut trace: ZipTrace) -> Lab needs { Host } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let fixture = if name == "tiny" || name == ".github" || name == "zip" { "recall" } else { name.clone() }
+    let release = std.json.decode<Release>(std.sys.Fs.read_text("../$fixture.json")?)?
+    let sha = if fixture == "recall" { "a54eba31ccb35f6d009a358e5aa279612e0f7bff" }
+        else { "2b52d6d3404dc88ede6ea77768e5cfba0b181463" }
+    let files = Map.new<str, Vec<u8>>()
+    if name == "tiny" {
+        files.insert("sample", std.bytes.of_str("trial"))
+    } else if name == "zip" {
+        trace.operation = "write sample"
+        std.sys.write_text("$dir/sample", "trial")?
+        trace.operation = "zip sample"
+        let cmd = std.sys.command("zip")
+        cmd.cwd = dir.clone()
+        cmd.args = ["-q", "sample.zip", "sample"]
+        let out = std.sys.Process.run_status(cmd)?
+        if out.status != (.Code { code: 0 }) {
+            trace.operation = "zip sample exit=${exit_code(out.status)}"
+            fail std.sys.io(.Invalid, "zip")
+        }
+        trace.operation = "read sample.zip"
+        let data = std.sys.Fs.read("$dir/sample.zip")?
+        let hash = digest(data)
+        trace.archive = data.clone()
+        trace.checksum = "${hash[7..]}  sample.zip\n"
+        files.insert("sample.zip", move data)
+        files.insert("SHA256SUMS", std.bytes.of_str(trace.checksum))
+    } else if name != ".github" {
+        let live = (std.sys.Env.var("WAX_FIXTURES") ?? "") == "live"
+        let sums = ""
+        let manifest = ""
+        for a in release.assets {
+            let data: Vec<u8> = [0, 255, 128]
+            if live {
+                data = std.sys.Fs.read("../inputs/$fixture/${a.name}")?
+                assert digest(data) == a.digest
+            } else if a.name.ends_with(".tar.gz") {
+                for i in 0..a.name.len() { data.push(a.name.byte(i)) }
+                let hash = digest(data)
+                sums.push("${hash[7..]}  ${a.name}\n")
+            } else { manifest = a.name.clone() }
+            files.insert(a.name.clone(), move data)
+        }
+        if !live {
+            assert !manifest.is_empty()
+            files.insert(move manifest, std.bytes.of_str(sums))
+        }
+    }
+    let repo = if name == ".github" { "uinaf/.github" } else { "uinaf/$fixture" }
+    let plan = Plan { repo, sha, tag: release.tag_name.clone(), assets: [] }
+    for key in files.keys_view() {
+        let .Some(data) = files.get_view(key) else { fail std.Malformed { at: 0 } }
+        plan.assets.push(Input { name: key.clone(), digest: digest(data.view_of()) })
+    }
+    for cwd in [dir.clone(), "$dir/other"] {
+        if name == ".github" {
+            std.sys.Fs.make_dir_all(cwd)?
+            continue
+        }
+        trace.operation = "create input"
+        std.sys.Fs.make_dir_all("$cwd/input")?
+        for key in files.keys_view() {
+            let .Some(data) = files.get_view(key) else { fail std.Malformed { at: 0 } }
+            trace.operation = "write input/$key"
+            std.sys.Fs.write("$cwd/input/$key", data)?
+        }
+        trace.operation = "write verified.json"
+        std.sys.write_text("$cwd/verified.json", std.json.encode(plan))?
+    }
+    trace.operation = "link socket"
+    std.sys.Fs.symlink("../github.sock", "$dir/other/github.sock")?
+    trace.phase = trace.group.clone()
+    release.assets.clear()
+    Lab { trace: trace.clone(), dir: dir.clone(), main_sha: plan.sha.clone(), plan, release, bytes: move files, reads: Set.new(), history: Map.new() }
+}

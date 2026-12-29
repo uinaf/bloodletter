@@ -1,0 +1,24 @@
+namespace wax
+
+test "only a matching readback verifies an accepted write" {
+    let trail = Trail { write: .Unknown { phase: .Tag } }
+    confirm_tag(mut trail)
+    assert stop_position(trail) == "stage=inputs verified=tag write=tag:unknown"
+    trail.write = .Accepted { phase: .Publish }
+    confirm_draft(mut trail, 7, 2)
+    confirm_tag(mut trail)
+    assert stop_position(trail) == "stage=inputs verified=draft release_id=7 assets=2 write=publish:accepted"
+    trail.write = .Accepted { phase: .Upload }
+    confirm_draft(mut trail, 7, 3)
+    assert stop_position(trail) == "stage=inputs verified=draft release_id=7 assets=3 write=upload:verified"
+}
+
+test "a deadline before the next write does not blame the verified one" {
+    let trail = Trail { stage: .Write, verified: .Tag, write: .Verified { phase: .Tag } }
+    assert next_check(trail) == "Wax verified the tag request. Do not send it again. The next write was not sent. Read the tag and release first."
+}
+
+test "an unreadable draft response still counts as an accepted request" {
+    let trail = Trail { stage: .Write, verified: .Tag, write: .Accepted { phase: .Draft } }
+    assert next_check(trail).ends_with("Read every page of the release list, including drafts, and compare any match with verified.json.")
+}

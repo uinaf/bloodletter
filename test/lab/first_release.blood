@@ -101,10 +101,11 @@ priv fn first_release() needs { Host } fails { std.sys.IoError, std.Malformed, s
     let hash = digest(std.bytes.of_str(notes))
     exact("planner outputs", "existing=1\nprevious=\nversion=1.3.1\nnotes_digest=$hash\nbinding_digest=$bound\n", std.sys.Fs.read_text("${h.dir}/output")?)?
 
+    let planned_files = PlanFiles { binding, notes }
     for fault in ["private draft", "existing tag", "late tag", "success", "tag response", "loss"] {
         let job = "$dir/$fault"
         let s = setup(job, ".github")?
-        let run = prepare_first(mut s, head, "v1.3.1", config, grant, binding, notes)?
+        let run = prepare_first(mut s, head, "v1.3.1", planned_files, config, grant)?
         if fault == "success" {
             let swapped = grant.replace("true", "false")
             std.sys.write_text("$job/authority.json", swapped)?
@@ -143,7 +144,9 @@ priv fn first_release() needs { Host } fails { std.sys.IoError, std.Malformed, s
     std.sys.Stdio.eprintln("First release: planned v1.3.1, prepared, published once, replayed with GETs and inspected; grant, draft and tag controls passed")
 }
 
-priv fn prepare_first(mut s: Lab, head: str, tag: str, config: str, grant: str, binding: str, notes: str) -> Run needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+priv struct PlanFiles { priv binding: str, priv notes: str }
+
+priv fn prepare_first(mut s: Lab, head: str, tag: str, files: PlanFiles, config: str, grant: str) -> Run needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     s.first = true
     s.workflow = "build.yml"
     s.plan.repo = "coast/atlas"
@@ -151,13 +154,13 @@ priv fn prepare_first(mut s: Lab, head: str, tag: str, config: str, grant: str, 
     s.main_sha = head.clone()
     s.plan.tag = tag.clone()
     s.release.tag_name = tag.clone()
-    s.notes = notes.clone()
+    s.notes = files.notes.clone()
     std.sys.write_text("${s.dir}/authority.json", grant)?
     std.sys.write_text("${s.dir}/remote.json", config)?
-    std.sys.write_text("${s.dir}/binding.json", binding)?
+    std.sys.write_text("${s.dir}/binding.json", files.binding)?
     if !s.reserved_sha.is_empty() { s.draft_owner = "124" }
     let run = Run { mode: "prepare-track", owner: s.draft_owner.clone(), attempt: "1",
-        policy: digest(std.bytes.of_str(grant)), binding: digest(std.bytes.of_str(binding)) }
+        policy: digest(std.bytes.of_str(grant)), binding: digest(std.bytes.of_str(files.binding)) }
     act(mut s, run, "complete")?
     run.plan = digest(std.sys.Fs.read("${s.dir}/verified.json")?)
     assert std.sys.Fs.read_text("${s.dir}/output")? == "plan_digest=${run.plan}\n"
@@ -225,7 +228,7 @@ priv fn first_successor(h: History, old: Lab, original: Run, config: str, grant:
     s.reserved_sha = old.tag.clone()
     s.reserved_draft = draft.clone()
     s.existing = if id == 0 { 0 } else { 1 }
-    let run = prepare_first(mut s, head, "v1.3.2", config, policy, binding, notes)?
+    let run = prepare_first(mut s, head, "v1.3.2", PlanFiles { binding, notes }, config, policy)?
     s.fault = "moved"
     act(mut s, run, "conflict")?
     assert s.traffic.contains("GET /repos/coast/atlas/git/ref/tags/v1.3.1")

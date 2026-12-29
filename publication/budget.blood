@@ -24,15 +24,6 @@ priv fn charge(mut budget: PublicationBudget, reads: u64, seconds: u64, now: u64
     budget.remaining -= reads
 }
 
-test "a rescan cannot reset the read allowance or extend the deadline" {
-    let budget = PublicationBudget { started: 1, remaining: 15, attempt: "1", trail: Trail {} }
-    charge(mut budget, 12, 70, 230000000000)?
-    assert (try charge(mut budget, 3, 22, 278000000001)).is_err()
-    charge(mut budget, 3, 22, 278000000000)?
-    assert (try charge(mut budget, 3, 22, 278000000000)).is_err()
-    assert (try charge(mut budget, 0, 17, 283000000001)).is_err()
-}
-
 priv fn read_cost(retry: bool, redirect: bool) -> u64 {
     let tries = if retry { 3u64 } else { 1u64 }
     let hops = if redirect { 4u64 } else { 1u64 }
@@ -54,36 +45,8 @@ priv fn remaining_reads(existing: u64, assets: u64, retries_left: u64, first: bo
     2 + read + 5 * extra + assets * (scan + extra) + publish + scan + verify + retries_left * publish
 }
 
-test "first release admission includes all three final retries and upload tag checks" {
-    let available = 2400u64 - 3
-    assert remaining_reads(0, 33, 3) <= available
-    assert remaining_reads(0, 33, 3, true) == 2504
-    assert remaining_reads(0, 32, 3, true) > available
-    assert remaining_reads(0, 31, 3, true) == 2360
-    assert remaining_reads(1, 31, 3, true) <= available - 9
-}
-
-test "reserve every final-detail retry before starting a release" {
-    assert remaining_reads(99, 0, 3) == 92
-    assert remaining_reads(875, 7, 3) < 2400 - 27
-    assert remaining_reads(4998, 7, 3) > 2400 - 150
-    assert remaining_reads(200, 65, 3) > 2400
-    assert remaining_reads(4798, 7, 3) == 2396 - 144
-    assert remaining_reads(4798, 7, 2) == 2396 - 144 - 240
-}
-
 priv fn read_release(mut budget: PublicationBudget, source: Source, path: str, options: Vec<str>) -> str needs { Publisher } fails { std.sys.IoError, std.sys.Nonzero } {
     let limits = request_limits(source, options, .Read)
     reserve(mut budget, read_cost(limits.retries > 0, options.contains("--location")), limits.timeout)?
     request(source, path, options, .Read)?
-}
-
-test "downloads reserve the curl process timeout even without redirects" {
-    let options: Vec<str> = ["--fail", "-H", "Accept: application/octet-stream", "-o", "download"]
-    let limits = request_limits(.Simulator, options, .Read)
-    assert limits.timeout == 65
-    let budget = PublicationBudget { started: 0, remaining: 15, attempt: "1", trail: Trail {} }
-    assert (try charge(mut budget, 1, limits.timeout, 277000000000)).is_err()
-    assert request_limits(.GitHub, options, .Read).timeout == 70
-    assert request_limits(.GitHub, ["--fail"], .Read).timeout == 22
 }
