@@ -184,23 +184,35 @@ priv fn tap_branch(route: FormulaRoute) -> str {
 priv fn confirm_tap(route: FormulaRoute, expected: TapCommit) -> bool needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     let hint = "Tap delivery unconfirmed. Inspect ${route.destination} commit ${expected.oid}: verify its signature and sole parent ${expected.base}. Compare the diff with the audited proposal for ${expected.path} and check for other changes. Check that ${tap_branch(route)} points to it or a descendant. Do not push again."
     errdefer std.sys.Stdio.eprintln(hint)
-    let delivered = formula_delivered(route, expected) catch {
+    let delivered = formula_delivered(route, expected)?
+    if !delivered { std.sys.Stdio.eprintln(hint) }
+    delivered
+}
+
+priv fn tap_read(path: str, step: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    get(path) catch {
         std.sys.Nonzero { output } => {
-            output.stderr = "GitHub tap readback failed: ${output.status}"
+            let message = output.stderr.trim()
+            let cause = for code in ["401", "403", "404", "409", "422", "429", "500", "502", "503", "504"] {
+                if message == "gh: HTTP $code" || message.ends_with("(HTTP $code)") {
+                    if code == "404" { break "HTTP 404: missing or hidden from this reader" }
+                    if code == "401" || code == "403" { break "HTTP $code: check authentication, read permissions and rate limits" }
+                    break "HTTP $code"
+                }
+            } else { "gh exited with ${output.status}" }
+            output.stderr = "GitHub tap $step read failed: $cause"
             fail std.sys.Nonzero { output }
         },
         _ => ?
     }
-    if !delivered { std.sys.Stdio.eprintln(hint) }
-    delivered
 }
 
 priv fn formula_delivered(route: FormulaRoute, expected: TapCommit) -> bool needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     let repo = "repos/${route.destination}"
     let oid = expected.oid.clone()
-    if !formula_commit(get("$repo/commits/$oid")?, expected)? { return false }
+    if !formula_commit(tap_read("$repo/commits/$oid", "commit")?, expected)? { return false }
     let name = tap_branch(route)
-    let branch = std.json.Cursor.new(get("$repo/git/ref/heads/$name")?)
+    let branch = std.json.Cursor.new(tap_read("$repo/git/ref/heads/$name", "branch")?)
     if !unambiguous(branch, ["ref", "object"])? || branch.field("ref")?.as_str()? != "refs/heads/$name" { return false }
     let object = branch.field("object")?
     if !unambiguous(object, ["type", "sha"])? || object.field("type")?.as_str()? != "commit" { return false }
@@ -209,7 +221,7 @@ priv fn formula_delivered(route: FormulaRoute, expected: TapCommit) -> bool need
     if head.len() != 40 || !in_alphabet(head, "0123456789abcdef") { return false }
 
     // Compare immutable IDs so a second branch movement cannot change the evidence.
-    let comparison = std.json.Cursor.new(get("$repo/compare/$oid...$head?per_page=1")?)
+    let comparison = std.json.Cursor.new(tap_read("$repo/compare/$oid...$head?per_page=1", "ancestry")?)
     if !unambiguous(comparison, ["status", "base_commit", "merge_base_commit"])? ||
         comparison.field("status")?.as_str()? != "ahead" { return false }
     for key in ["base_commit", "merge_base_commit"] {

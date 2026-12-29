@@ -49,8 +49,8 @@ priv fn tap_response(args: Vec<str>, sha: str) -> u8 needs { Host } fails { std.
             } else if !source.is_empty() && path == "$remote/git/ref/heads/wax-review" {
                 body = std.sys.Fs.read_text("wax-review.json")?
             } else if path == "$remote/commits/${std.sys.Fs.read_text("oid")?}" {
-                if std.sys.Env.var("LAB_LOST_READ").is_some() {
-                    std.sys.Stdio.eprintln("private tap response")
+                if std.sys.Env.var("LAB_LOST_READ") is .Some(code) {
+                    std.sys.Stdio.eprintln(if code == "lost" { "private tap response" } else { "gh: private tap response (HTTP $code)" })
                     return 1
                 }
                 body = std.sys.Fs.read_text("commit.json")?
@@ -128,6 +128,9 @@ priv fn tap_run(cmd: std.sys.Command, mode: str, extra: Vec<str>, want: str, out
         assert result.stderr.contains("Check that $branch points to it or a descendant. Do not push again.")
         assert !result.stderr.contains("private tap response")
         assert !result.stderr.contains("Re-run failed jobs")
+        if extra.contains("LAB_LOST_READ=lost") { assert result.stderr.contains("commit read failed: gh exited") }
+        if extra.contains("LAB_LOST_READ=403") { assert result.stderr.contains("commit read failed: HTTP 403: check authentication") }
+        if extra.contains("LAB_LOST_READ=404") { assert result.stderr.contains("commit read failed: HTTP 404: missing or hidden") }
     }
     if want == "complete" && (mode == "prepare" || mode == "stage") {
         assert traffic.contains("proof\n")
@@ -216,10 +219,12 @@ priv fn tap_trials() needs { Host } fails { std.sys.IoError, std.Malformed } {
             tap_run(cmd, "readback", readback, "conflict", "", "main")?
         }
         std.sys.write_text("$dir/commit.json", signed)?
-        let lost = readback.clone()
-        lost.push("LAB_LOST_READ=1")
-        tap_run(cmd, "readback", lost, "unresolved", "", "main")?
-        assert std.sys.Fs.read_text("$dir/traffic")?.ends_with("repos/example/packages\nrepos/example/packages/commits/$oid\n")
+        for code in ["lost", "403", "404"] {
+            let lost = readback.clone()
+            lost.push("LAB_LOST_READ=$code")
+            tap_run(cmd, "readback", lost, "unresolved", "", "main")?
+            assert std.sys.Fs.read_text("$dir/traffic")?.ends_with("repos/example/packages\nrepos/example/packages/commits/$oid\n")
+        }
         tap_run(cmd, "readback", ["TAP_OID=$oid", "BASE=$base", "PROPOSAL=YmFk"], "conflict")?
         tap_run(cmd, "readback", readback, "complete")?
         std.sys.write_text("$dir/main.json", branch.replace(oid, head))?

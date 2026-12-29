@@ -220,7 +220,7 @@ priv fn diagnostic(args: Vec<str>, state: Outcome) -> str {
     }
     if args[0] == "formula" || args[0] == "cask" {
         if state == .Conflict { return "Compare the audited ${args[0]}, signed tap commit and release assets. Do not overwrite a changed ${args[0]}." }
-        if state == .Reconcile || state == .Unresolved { return "Check the original proposal, immutable release and signed tap history. Restore read access before inspecting again." }
+        if state == .Reconcile || state == .Unresolved { return "Check the original proposal, immutable release and signed tap history before proceeding." }
     }
     if args[0] == "reserve-npm" || args[0] == "finalize-npm" {
         if state == .Reconcile || state == .Unresolved { return "Check the original run, tag and GitHub release before any further writes. Re-run failed jobs only." }
