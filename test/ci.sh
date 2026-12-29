@@ -51,8 +51,8 @@ mv source.blood README.md
 merge
 scope renamed-source recovery
 mv README.md source.blood
-mkdir -p test/first test/lab
-for doc in README.md AGENTS.md test/first/README.md test/lab/README.md; do
+mkdir -p docs test/first test/lab
+for doc in README.md AGENTS.md docs/reference.md docs/recovery.md test/first/README.md test/lab/README.md; do
   echo change > "$doc"
 done
 merge

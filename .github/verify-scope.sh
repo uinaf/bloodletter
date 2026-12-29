@@ -10,7 +10,7 @@ git diff --name-only --no-renames -z "$BASE" HEAD > "$paths" || exit 0
 docs=true
 while IFS= read -r -d '' path; do
   case "$path" in
-    README.md|AGENTS.md|test/first/README.md|test/lab/README.md) ;;
+    README.md|AGENTS.md|docs/reference.md|docs/recovery.md|test/first/README.md|test/lab/README.md) ;;
     packaging/*|test/first/*|test/live/*) docs=false ;;
     *) exit 0 ;;
   esac

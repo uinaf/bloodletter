@@ -1,0 +1,48 @@
+# Recover a release
+
+Find the original run and the last operation you can confirm. Save the
+attempt logs, job outputs and artifacts before they expire. Keep the original
+workflow and Wax pins. A missing response leaves the write uncertain.
+
+## GitHub
+
+Check the protected tag against the source commit. Match the draft ID to
+`Draft creation response ID` in the writer log. Check uploaded names and
+digests against `verified.json`. Stop if the ID is missing or the records disagree.
+Never move a tag, replace a draft or repeat an uncertain write.
+
+If the release is already public, restore `authority.json`, `binding.json`,
+`notes.md` and `verified.json` in a fresh directory. Obtain the digests from
+the trusted policy and original job outputs. With read-only access, run:
+
+```sh
+wax verify-track "$POLICY" "$BINDING" "$PLAN"
+```
+
+Use `--historical` only if a newer release has superseded this one.
+For an interrupted writer, [check the retry rules](reference.md#publish-from-github-actions).
+If the version must remain unpublished, the credential owner can
+[reserve it permanently](reference.md#move-past-an-interrupted-configured-release).
+
+## npm
+
+| Last observation | Next action |
+| --- | --- |
+| Tag exists without a reservation output | Stop and compare the original run and tag manually. |
+| Upload outcome unknown | Inspect the registry with the original archive. An absent version alone cannot authorize another upload. |
+| Upload succeeded, inspection returned `reconcile` | Check the pending step on stderr. Rerun only the original inspection job and its downstream jobs. |
+| Inspection returned `unresolved` | Check the inputs and restore read access before inspecting again. |
+| Inspection returned `conflict` | Stop. Compare the binding, tag, tested bytes and signer with the registry evidence. |
+| GitHub finalization failed | Inspect the tag and GitHub release first. Keep the original upload and notes. |
+
+The [npm reference](reference.md#npm) lists the exact inputs and retry limits.
+In [Design 1.20.3](https://github.com/uinaf/wax/issues/51#issuecomment-8176879525),
+inspection timed out after a successful upload. The second attempt verified
+the same archive and finalized GitHub without repeating the upload.
+
+## Homebrew
+
+Keep the published release. Compare the audited proposal, signed commit,
+destination and current tap history. If a push response was lost, use
+[signed readback](reference.md#homebrew) to check whether the commit landed.
+Stop if the formula or cask changed. Never overwrite a newer version.
