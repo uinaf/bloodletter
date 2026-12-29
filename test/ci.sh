@@ -32,7 +32,8 @@ scope() {
   bash "$root/.github/verify-scope.sh" > "$tmp/log" || status=$?
   case "$status:$(cat "$GITHUB_OUTPUT")" in
     0:docs=true) actual=docs ;;
-    0:) actual=packages ;;
+    0:packages=true) actual=packages ;;
+    0:) actual=recovery ;;
     2:) actual=whitespace ;;
     *) fail "$1: unexpected scope output or exit $status" ;;
   esac
@@ -44,11 +45,11 @@ git add source.blood
 BASE=$(git commit-tree "$(git write-tree)" -m base)
 export BASE HEAD_SHA
 merge
-scope empty packages
+scope empty recovery
 other_base=$(git rev-parse HEAD)
 mv source.blood README.md
 merge
-scope renamed-source packages
+scope renamed-source recovery
 mv README.md source.blood
 mkdir -p test/first test/lab
 for doc in README.md AGENTS.md test/first/README.md test/lab/README.md; do
@@ -56,21 +57,35 @@ for doc in README.md AGENTS.md test/first/README.md test/lab/README.md; do
 done
 merge
 scope allowlist docs
-HEAD_SHA=$BASE scope wrong-head packages
-BASE=$other_base scope wrong-base packages
+HEAD_SHA=$BASE scope wrong-head recovery
+BASE=$other_base scope wrong-base recovery
 git update-ref HEAD "$HEAD_SHA"
-scope non-merge packages
+scope non-merge recovery
 printf 'trailing space \n' > README.md
 merge
 scope whitespace whitespace
 echo change > README.md
 echo changed > source.blood
 merge
-scope mixed-paths packages
+scope mixed-paths recovery
 echo original > source.blood
 echo change > $'README.md\nAGENTS.md'
 merge
-scope newline-path packages
+scope newline-path recovery
+rm $'README.md\nAGENTS.md'
+mkdir -p packaging test/live
+for path in packaging/main.blood test/live/live.blood test/first/tests.blood; do
+  echo change > "$path"
+  merge
+  scope "$path" packages
+done
+for path in test/lab/npm.blood publication/github.blood mise.toml; do
+  mkdir -p "$(dirname "$path")"
+  echo change > "$path"
+  merge
+  scope "$path" recovery
+  rm "$path"
+done
 
 # Exercise the same launcher as `mise run lab`, without a release build.
 cd "$tmp"
@@ -99,3 +114,8 @@ if FAIL=groups bash "$launcher"; then
   fail "launcher swallowed a listing failure"
 fi
 [[ ! -e calls ]] || fail "launcher used a partial group list"
+FAIL=groups bash "$launcher" first last
+[[ $(sort calls) == $'first\nlast' ]] || fail "launcher ignored selected groups"
+if FAIL=last bash "$launcher" first last; then
+  fail "launcher swallowed a selected group failure"
+fi

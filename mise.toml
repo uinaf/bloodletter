@@ -28,6 +28,15 @@ description = "Compare two local release planners on macOS"
 dir = "test/lab"
 run = "blood run --release -- measure"
 
+[tasks.recovery]
+description = "Check interrupted writes, delayed npm evidence and signed tap delivery"
+depends = ["build"]
+dir = "test/lab"
+run = [
+  "blood build --release -o .blood/lab",
+  "bash ../run-lab-groups.sh recovery npm tap",
+]
+
 [tasks.lab]
 description = "Exercise the compiled CLI on a local socket"
 dir = "test/lab"
