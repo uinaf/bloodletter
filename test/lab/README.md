@@ -27,11 +27,19 @@ Separate trials hold back metadata, the tarball or provenance until the
 inspection budget expires. Each checks the diagnostic and request count,
 then restores the evidence and repeats only inspection on attempt two.
 
+For a combined track the lab packs the npm archive before publishing the
+GitHub release. It checks both grants, the signed release and the prior
+attempts before allowing an upload. An ambiguous upload stays blocked even
+if a later attempt skipped the upload step. Once the original package
+appears, only read requests are allowed.
+
 Run `blood run -- tap` here for the configured formula and cask lifecycles.
 The compiled Wax routes, prepares and stages each update in a local Git
 repository. The lab commits the staged file locally. A fake `gh` supplies
 release evidence, signature status and a separate view of remote `main`.
-Readback checks both an exact tip and a later descendant. Controls include
+Readback checks both an exact tip and a later descendant. When the tap
+already matches, the lab holds `index.lock` and checks that staging verifies
+the signed commit, parent and blob without changing the index. Controls include
 swapped digests, a different push URL, incorrect proposals, unsigned changes
 and divergent history. No signing, push or live GitHub request takes place.
 
@@ -103,8 +111,9 @@ reports request counts and elapsed milliseconds before, between and after
 those boundaries. This excludes independent inspection and real network
 conditions. Only counts and safety checks gate CI.
 
-The generic `boundary` trials still refuse at 999. Their simulator uses a
-different page limit and one asset. `insertion` checks the regular and native
+The `boundary` trials run the local simulator, which reads at most 10 listing
+pages for every repository and refuses at 999 prior releases. The configured
+publisher reads at most 50. `insertion` checks the regular and native
 success sequences separately, including all seven uploads and both sets of
 downloads. Local attestation and checksum commands are outside HTTP counts.
 
