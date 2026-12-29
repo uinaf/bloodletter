@@ -72,7 +72,7 @@ priv fn published(p: Plan) -> Option<Release> needs { std.sys.Process } fails { 
         let object = std.json.Cursor.new(raw)
         if !unambiguous(object, ["name"])? { return .None }
         let name = object.field("name")?.as_str() catch { std.json.Bad { .. } => return .None }
-        if name != track_title(p, r.track) { return .None }
+        if name != track_title(r.track, p.tag, p.sha) { return .None }
     }
     .Some(move release)
 }

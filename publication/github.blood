@@ -31,13 +31,8 @@ priv struct NativePublication {
     priv make_latest: str
 }
 
-priv fn track_title(p: Plan, track: Track) -> str {
-    let version = p.tag[track.prefix.len()..]
-    track.title.replace("{tag}", p.tag).replace("{version}", version).replace("{sha}", p.sha)
-}
-
 priv fn publication(p: Plan, track: Track, notes: str) -> str {
-    let title = track_title(p, track)
+    let title = track_title(track, p.tag, p.sha)
     if track.latest { return std.json.encode(Publication { name: title, body: notes.clone(), draft: false }) }
     std.json.encode(NativePublication { name: title, body: notes.clone(), draft: false, make_latest: "false" })
 }
@@ -65,7 +60,7 @@ priv fn checksums(p: Plan, dir: str) -> bool needs { std.sys.Fs } fails { std.sy
                 for link in pins {
                     if link.file.replace("{version}", pin[0]) == asset.name { archive = link.archive.replace("{version}", pin[0]) }
                 }
-            } else { archive = "dotfiles-${asset.name.split(".")[0]}.tar.gz" }
+            } else { archive = legacy_pin_archive(asset.name) }
             if !p.assets.contains(Asset { name: archive, digest: "sha256:${pin[1]}" }) { return false }
         } else {
             if !archive_name(asset.name) { return false }
@@ -519,7 +514,7 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source, mut budget: Publicat
             needs_predecessor = source is .GitHub && rules.track.latest && rules.grant.event == "push" && !p.first && !p.recovering
         }
     }
-    let pages = if p.rules.is_some() || p.repo == "altaywtf/dotfiles" { 50u64 } else { 10u64 }
+    let pages = if p.rules.is_some() { 50u64 } else { legacy_pages(p) }
     for page in 1u64..pages + 1 {
         let suffix = if page == 1 { "" } else { "&page=$page" }
         // Unrelated historical releases may have a null body or asset digest.

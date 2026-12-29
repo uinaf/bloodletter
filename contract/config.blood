@@ -1,5 +1,9 @@
 namespace wax
 
+priv fn track_title(track: Track, tag: str, sha: str) -> str {
+    track.title.replace("{tag}", tag).replace("{version}", tag[track.prefix.len()..]).replace("{sha}", sha)
+}
+
 @derive(std.Json)
 priv struct ReleaseConfig {
     priv version: u64

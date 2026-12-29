@@ -1,0 +1,56 @@
+namespace wax
+
+// Historical records predate tracks. These defaults can identify evidence
+// for inspection, but they cannot supply a grant.
+@derive(Copy, std.Eq)
+priv enum LegacyRelease { Archives, Workflow, Dotfiles, Native, Cask }
+
+priv fn legacy_release(p: Plan) -> LegacyRelease {
+    if p.repo == "uinaf/.github" { return .Workflow }
+    if p.repo == "uinaf/slopwake" { return .Cask }
+    if p.repo == "altaywtf/dotfiles" {
+        if p.tag.starts_with("native/v") { return .Native }
+        return .Dotfiles
+    }
+    .Archives
+}
+
+priv fn native_bootstrap(p: Plan) -> bool {
+    p.rules.is_none() && legacy_release(p) == .Native
+}
+
+priv fn native_notes(p: Plan) -> str {
+    "Native bootstrap from ${p.sha}. Checkout pins advance separately."
+}
+
+priv fn legacy_pin_archive(file: str) -> str {
+    "dotfiles-${file.split(".")[0]}.tar.gz"
+}
+
+priv fn legacy_native_assets(names: Set<str>) -> bool {
+    if names.len() != 7 || !names.contains("SHA256SUMS") { return false }
+    for platform in ["Darwin-arm64", "Linux-aarch64", "Linux-x86_64"] {
+        if !names.contains("$platform.pin") || !names.contains("dotfiles-$platform.tar.gz") { return false }
+    }
+    true
+}
+
+priv fn legacy_pages(p: Plan) -> u64 {
+    let kind = legacy_release(p)
+    if kind == .Native || kind == .Dotfiles { 50 } else { 10 }
+}
+
+priv fn npm_workflow(p: Npm) -> str {
+    if p.grant is .Some(g) { return g.workflow.clone() }
+    if p.repo == "uinaf/react-json-logic" { "ci.yml" } else { "release.yml" }
+}
+
+priv fn npm_name(p: Npm) -> str {
+    if p.grant is .Some(g) { return g.package.clone() }
+    if p.repo == "uinaf/react-json-logic" { "react-json-logic" } else { "@${std.text.ascii_lower_str(p.repo)}" }
+}
+
+priv fn npm_signer_workflow(p: Npm) -> str {
+    if p.grant is .Some(g) { return g.signer.clone() }
+    "uinaf/.github/.github/workflows/publish-npm.yml"
+}
