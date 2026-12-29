@@ -1,0 +1,131 @@
+namespace first
+
+// Historical predicates from the canary's pinned Wax revision dc9b1044.
+// Preserve the draft-first sequence for tests without executing any intent.
+
+priv fn source() -> str needs { std.sys.Env } { env("GITHUB_SHA") }
+priv fn repo() -> str { "uinaf/wax-canary" }
+
+priv fn notes() -> str {
+    "Run `wax-canary --version` to check the installation.\n\nVerify the Linux x64 or notarized macOS arm64 archive against `SHA256SUMS` before extracting it."
+}
+
+@derive(std.Json)
+priv struct Ref { priv sha: str }
+@derive(std.Json)
+priv struct Tag { priv name: str, priv commit: Ref }
+@derive(std.Json)
+priv struct Author { priv login: str }
+@derive(std.Json, std.Eq)
+priv struct Asset { priv id: u64, priv name: str, priv digest: str, priv state: str }
+@derive(std.Json)
+priv struct Release {
+    priv id: u64
+    priv tag_name: str
+    priv target_commitish: str
+    priv name: str
+    priv body: str
+    priv draft: bool
+    priv prerelease: bool
+    priv author: Author
+    priv assets: Vec<Asset>
+}
+
+@derive(Copy, std.Eq)
+priv enum Phase { Draft, Tag, Linux, Mac, Sums, Publish }
+
+priv fn tagged(phase: Phase) -> bool { phase != .Draft && phase != .Tag }
+
+priv fn count(phase: Phase) -> u64 {
+    match phase {
+        .Draft => 0,
+        .Tag => 0,
+        .Linux => 0,
+        .Mac => 1,
+        .Sums => 2,
+        .Publish => 3,
+    }
+}
+
+priv fn matches(assets: Vec<Asset>, expected: u64) -> bool needs { std.sys.Env } {
+    if assets.len() != expected { return false }
+    let ids = Set.new<u64>()
+    for i in 0u64..expected {
+        let found = for asset in assets {
+            if asset.name == name(i) && asset.state == "uploaded" && asset.id > 0 &&
+                asset.digest == "sha256:${hash(i)}" && ids.insert(asset.id) { break true }
+        } else { false }
+        if !found { return false }
+    }
+    true
+}
+
+priv fn inventory(phase: Phase, tags: Vec<Vec<Tag>>, releases: Vec<Vec<Release>>, id: u64) -> bool needs { std.sys.Env } {
+    if tags.len() != 1 || releases.len() != 1 { return false }
+    if tagged(phase) {
+        if tags[0].len() != 1 || tags[0][0].name != "v0.1.0" || tags[0][0].commit.sha != source() { return false }
+    } else if !tags[0].is_empty() { return false }
+    if phase == .Draft { return id == 0 && releases[0].is_empty() }
+    if id == 0 || releases[0].len() != 1 { return false }
+    let r = releases[0][0]
+    r.id == id && r.tag_name == "v0.1.0" && r.target_commitish == source() && r.name == "v0.1.0" &&
+        r.draft && !r.prerelease && r.body == notes() && r.author.login == "github-actions[bot]" && matches(r.assets, count(phase))
+}
+
+priv fn digits(text: str) -> bool {
+    if text.is_empty() || text.starts_with("0") { return false }
+    for c in text.chars() { if c < 48 || c > 57 { return false } }
+    true
+}
+
+priv fn context() -> bool needs { std.sys.Env } {
+    env("GITHUB_ACTIONS") == "true" && env("GITHUB_REPOSITORY") == repo() && env("GITHUB_REPOSITORY_ID") == "1514157219" &&
+        env("GITHUB_EVENT_NAME") == "push" && env("GITHUB_REF") == "refs/heads/main" && env("GITHUB_RUN_ATTEMPT") == "1" &&
+        digits(env("GITHUB_RUN_ID")) && env("GITHUB_WORKFLOW_REF") == "${repo()}/.github/workflows/release.yml@refs/heads/main" &&
+        env("GITHUB_WORKFLOW_SHA") == env("GITHUB_SHA") && env("GITHUB_SHA").len() == 40
+}
+
+@derive(std.Json)
+priv struct Draft { priv tag_name: str, priv target_commitish: str, priv name: str, priv body: str, priv draft: bool }
+@derive(std.Json)
+priv struct Intent { priv run: str, priv attempt: str, priv head: str, priv source: str, priv checksums_sha256: str, priv draft: u64, priv path: str, priv body: str }
+
+priv fn intent(phase: Phase, id: u64) -> str needs { std.sys.Env } {
+    let path = match phase {
+        .Draft => "releases",
+        .Tag => "git/refs",
+        .Publish => "releases/$id",
+        _ => "releases/$id/assets?name=${name(count(phase))}",
+    }
+    let body = match phase {
+        .Draft => std.json.encode(Draft { tag_name: "v0.1.0", target_commitish: source(), name: "v0.1.0", body: notes(), draft: true }),
+        .Tag => "{\"ref\":\"refs/tags/v0.1.0\",\"sha\":\"${source()}\"}",
+        .Publish => "{\"draft\":false}",
+        _ => "@original/${name(count(phase))}",
+    }
+    std.json.encode(Intent { run: env("GITHUB_RUN_ID"), attempt: "1", head: env("GITHUB_SHA"), source: source(), checksums_sha256: hash(2), draft: id, path, body })
+}
+
+priv fn category(body: str) -> str {
+    let message = std.json.Cursor.new(body).field("message")?.as_str()? catch { std.json.Bad { .. } => return "unknown" }
+    let limit = "You have exceeded a secondary rate limit."
+    if message.starts_with(limit) { return limit }
+    for known in ["Resource not accessible by integration", "Validation Failed", "Not Found", "Bad credentials",
+        "Repository access blocked"] {
+        if message == known { return known.clone() }
+    }
+    "unknown"
+}
+
+priv fn request_id(headers: str) -> str {
+    for line in headers.lines() {
+        if !std.text.ascii_lower_str(line).starts_with("x-github-request-id:") { continue }
+        let id = line[20..].trim()
+        if id.len() < 8 || id.len() > 80 { return "unknown" }
+        for c in id.chars() {
+            if !(c >= 48 && c <= 58 || c >= 65 && c <= 70 || c >= 97 && c <= 102) { return "unknown" }
+        }
+        return id.clone()
+    }
+    "unknown"
+}
