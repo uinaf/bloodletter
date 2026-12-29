@@ -1,6 +1,6 @@
 namespace wax
 
-priv fn plan_release(dir: str, track_name: str, pin: str = "") -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn plan_release(dir: str, track_name: str, pin: str = "") -> Outcome needs { Digests, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     let c = Candidate {
         repo: std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
         sha: std.sys.Env.var("GITHUB_SHA") ?? ""
@@ -62,22 +62,22 @@ priv fn plan_release(dir: str, track_name: str, pin: str = "") -> Outcome needs 
                     let notes = if t.notes == "commits" { configured_notes(commits, preset, ctx, t.prefix, t.noteTypes ?? t.patch) }
                         else { expand_template(t, version, c.sha) }
                     let binding = Binding { repo: c.repo.clone(), sha: c.sha.clone(), tag: "${t.prefix}$version",
-                        track: t.name.clone(), configuration: text_digest(config), notes: text_digest(notes) }
+                        track: t.name.clone(), configuration: Digests.text(config)?, notes: Digests.text(notes)? }
                     if tag.is_empty() && retirement.is_none() { binding.firstPolicy = .Some(pin.clone()) }
                     if retirement is .Some(r) {
                         if r.previous == tag {
                             binding.recovery = .Some(Recovery { policy: pin.clone(), tag: r.tag.clone(), previous: tag.clone() })
                         }
                     }
-                    if !binding_valid(binding, config, notes) { return .Conflict }
+                    if !valid_binding_fields(binding, config, notes) { return .Conflict }
                     let raw = encode_binding(binding)
                     std.sys.write_text("binding.json", raw)?
                     std.sys.write_text("notes.md", notes)?
                     let hash = digest("notes.md")?
-                    if !sha256_digest(hash) { return .Conflict }
+                    if hash != binding.notes { return .Conflict }
                     let fd = std.sys.Fs.open(output, .Append)?
                     defer std.sys.Fs.close(move fd)?
-                    std.sys.Fs.write_all(fd, "previous=$tag\nversion=$version\nnotes_digest=$hash\nbinding_digest=${text_digest(raw)}\n")?
+                    std.sys.Fs.write_all(fd, "previous=$tag\nversion=$version\nnotes_digest=$hash\nbinding_digest=${Digests.text(raw)?}\n")?
                     .Planned { major: major, minor: minor, patch: patch }
                 },
             }

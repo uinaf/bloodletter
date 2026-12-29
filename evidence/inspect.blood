@@ -106,7 +106,7 @@ priv fn prepare_workflow(p: Plan) -> Outcome needs { std.sys.Fs } fails { std.sy
     .Complete
 }
 
-priv fn prepare(move p: Plan, manifest: str, archives: Vec<str>) -> Outcome needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+priv fn prepare(move p: Plan, manifest: str, archives: Vec<str>) -> Outcome needs { Digests, std.sys.Fs } fails { std.sys.Nonzero, std.sys.IoError, std.Malformed } {
     let .Some(names) = expected_files(p, manifest, archives) else { return .Conflict }
     if std.sys.Fs.exists("verified.json")? { return .Conflict }
     for file in std.sys.Fs.list("input")? {
@@ -116,8 +116,7 @@ priv fn prepare(move p: Plan, manifest: str, archives: Vec<str>) -> Outcome need
     let ordered = archives.clone()
     ordered.push(manifest.clone())
     for name in ordered {
-        let hash = std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("input/$name")?))
-        p.assets.push(Asset { name: name.clone(), digest: "sha256:$hash" })
+        p.assets.push(Asset { name: name.clone(), digest: Digests.file("input/$name")? })
     }
     if !valid(p) || !checksums(p, "input")? { return .Conflict }
     if native_bootstrap(p) {

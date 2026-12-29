@@ -1,0 +1,28 @@
+namespace wax
+
+priv service Digests {
+    fn text(value: str) -> str fails { std.sys.IoError, std.sys.Nonzero }
+    fn file(path: str) -> str fails { std.sys.IoError, std.sys.Nonzero }
+}
+
+priv layer Shasum: Digests needs { std.sys.Fs, std.sys.Process } {
+    fn text(value: str) -> str fails { std.sys.IoError, std.sys.Nonzero } {
+        // Hash the exact bytes decoded by the caller, including trailing newlines.
+        let tmp = std.r#test.TempDir.new_in("/tmp", "wax-")?
+        defer tmp.close()?
+        let path = tmp.join("data")?
+        std.sys.write_text(path, value)?
+        digest(path, "/usr/bin/shasum")?
+    }
+
+    fn file(path: str) -> str fails { std.sys.IoError, std.sys.Nonzero } {
+        digest(path, "/usr/bin/shasum")?
+    }
+}
+
+priv fn digest(path: str, program: str = "shasum") -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let result = command(program, ["-a", "256", path.clone()])?
+    let hash = "sha256:${result.split("  ")[0]}"
+    if !sha256_digest(hash) || result != "${hash[7..]}  $path" { fail std.sys.io(.Invalid, "shasum") }
+    hash
+}

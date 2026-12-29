@@ -117,7 +117,7 @@ test "checksums cover each archive once regardless of order" {
 priv layer ReleaseFixture(move proof: str): std.sys.Process needs { std.sys.Process } {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output {
         let output = if cmd.program == "shasum" {
-            "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef  received/tool.tar.gz"
+            "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef  ${cmd.args[2]}"
         } else if cmd.args[0] == "release" && cmd.args[1] == "verify" {
             proof.clone()
         } else if cmd.args.contains("--paginate") {

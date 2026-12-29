@@ -44,8 +44,8 @@ priv struct FormulaCaller { priv repo: str, priv event: str, priv workflow: str,
 @derive(std.Json)
 priv struct FormulaReview { priv source: str, priv sourceId: u64, priv target: str, priv targetId: u64, priv path: str }
 
-priv fn review_routes(raw: str, pin: str) -> Option<Vec<FormulaRoute>> fails { std.json.Bad } {
-    if raw.len() > 262144 || text_digest(raw) != pin { return .None }
+priv fn review_routes(raw: str, pin: str) -> Option<Vec<FormulaRoute>> needs { Digests } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    if raw.len() > 262144 || Digests.text(raw)? != pin { return .None }
     let items = std.json.Cursor.new(raw)
     while items.next_elem()? is .Some(item) {
         if !exact_keys(item, ["source", "sourceId", "target", "targetId", "path"])? { return .None }
@@ -272,7 +272,7 @@ priv fn granted_formula(r: Rules) -> Option<FormulaRoute> {
     .Some(route)
 }
 
-priv fn formula_delivery(mode: str, pin: str, rules: Option<Rules> = .None) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn formula_delivery(mode: str, pin: str, rules: Option<Rules> = .None) -> Outcome needs { Digests, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     let caller = FormulaCaller {
         repo: std.sys.Env.var("GITHUB_REPOSITORY") ?? ""
         event: std.sys.Env.var("GITHUB_EVENT_NAME") ?? ""

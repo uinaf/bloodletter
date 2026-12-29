@@ -47,11 +47,6 @@ priv fn request(source: Source, path: str, options: Vec<str>, kind: RequestKind)
     command("curl", move args, limits.timeout)?
 }
 
-priv fn digest(path: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let output = command("shasum", ["-a", "256", path.clone()])?
-    "sha256:${output.split("  ")[0]}"
-}
-
 priv enum Mutation {
     Create { json: str }
     Upload { name: str }

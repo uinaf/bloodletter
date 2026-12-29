@@ -11,8 +11,18 @@ test "only canonical release versions and supported Linux targets name archives"
     assert (target("Linux ppc64") ?? "") == ""
 }
 
+priv layer ArchiveSums: std.sys.Process needs { std.sys.Process, std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let path = cmd.args[2]
+        assert cmd.program == "/usr/bin/shasum" && cmd.args == ["-a", "256", path.clone()]
+        let hash = std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read(path)?))
+        std.sys.Output { status: .Code { code: 0 }, stdout: "$hash  $path\n", stderr: "" }
+    }
+    ..
+}
+
 test "collection binds the sorted archive checksums and their exact file bytes to the release" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test, ArchiveSums } {
         std.sys.Fs.make_dir_all("input")?
         let arm = "wax-1.2.3-linux-arm64.tar.gz"
         let x64 = "wax-1.2.3-linux-x64.tar.gz"
@@ -33,7 +43,7 @@ test "collection binds the sorted archive checksums and their exact file bytes t
 }
 
 test "collection rejects a different version before writing either output" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         std.sys.Fs.make_dir_all("input")?
         std.sys.write_text("input/wax-1.2.3-linux-arm64.tar.gz", "")?
         std.sys.write_text("input/wax-1.2.2-linux-x64.tar.gz", "")?
