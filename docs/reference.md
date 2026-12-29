@@ -466,6 +466,18 @@ Look for `phase=publish` in stderr. A response includes the HTTP status and
 GitHub request ID when available. A sending line alone leaves the outcome
 unknown. Missing logs cannot rule out a request. Never replay an uncertain write.
 
+When publication stops, `phase=stopped` can narrow the search. `stage` shows
+where Wax stopped. `verified` records the last tag or draft it confirmed in
+this attempt. The draft asset count comes from GitHub metadata. It does
+not establish that every download matched.
+
+`write` describes only this attempt's last request to change GitHub.
+`none` says nothing about previous attempts. `unknown` means the request
+may have taken effect. `refused` records a 409 or 422. `accepted` means
+GitHub acknowledged the request and Wax still needs to check the result.
+`verified` means Wax confirmed that step. Check the release separately
+before treating publication as complete.
+
 Compare any tag or draft with the run's `verified.json`. Match the draft ID
 to `Draft creation response ID` in the original publisher log. If the response
 was lost or the ID differs, stop and escalate. A completed release
@@ -525,8 +537,10 @@ only the audited bytes. An unrelated tap update can proceed. A changed
 formula stops the push unless it already matches or is newer.
 
 After the signed push, `wax formula readback "$POLICY" "$BINDING"` checks the parent, path and
-blob. If the reply is lost, re-run failed jobs. Wax checks the signed history
-for an existing update before the workflow installs from the tap.
+blob. If the reply is lost, keep the audited proposal and inspect the signed
+history before any further action. Confirm that the expected commit is on
+the destination branch and changes only the audited file. Never repeat an
+uncertain push. Wax checks signed delivery before installation.
 
 The [primary](https://github.com/uinaf/homebrew-wax-canary),
 [secondary](https://github.com/uinaf/homebrew-wax-canary-secondary) and

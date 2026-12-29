@@ -37,7 +37,7 @@ priv fn diagnostics(stderr: str, draft: u64 = 0) -> Vec<str> {
     for label in ["output failed", "GITHUB_OUTPUT write failed", "malformed text", "invalid JSON data",
         "not found", "denied", "timeout", "broken pipe", "unexpected EOF", "Empty reply", "reset by peer",
         "503", "curl:", "Never move the tag", "Restore missing inputs from the original artifacts",
-        "Re-run failed jobs", "wax --help"] {
+        "phase=stopped", "Do not send it again", "Re-run failed jobs", "wax --help"] {
         if stderr.contains(label) { labels.push(label.clone()) }
     }
     if labels.is_empty() && !stderr.is_empty() { labels.push("unrecognized stderr") }

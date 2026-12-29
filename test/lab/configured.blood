@@ -6,7 +6,7 @@ priv fn configured_writer() needs { Host } fails { std.sys.IoError, std.Malforme
     for state in ["tag", "draft", "partial"] { successor(state)? }
     configured_dispatch("upload lag")?
     configured_dispatch("last detail lag")?
-    for fault in ["old first", "nested", "rejected", "loss", "before patch"] { configured_attempt(fault)? }
+    for fault in ["old first", "nested", "rejected", "loss", "before patch", "stale"] { configured_attempt(fault)? }
 }
 
 priv fn configured_dispatch(fault: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
@@ -149,15 +149,23 @@ priv fn configured_attempt(fault: str) needs { Host } fails { std.sys.IoError, s
         run.attempt = "2"
     } else if fault == "rejected" { s.status = 422 }
     else { s.fault = fault.clone() }
-    if fault == "loss" { s.boundary = 2 }
+    if fault == "loss" || fault == "stale" { s.boundary = 2 }
     let accepted = fault != "rejected" && fault != "before patch"
     let lost = fault == "loss" || fault == "before patch"
-    act(mut s, run, if lost { "unresolved" } else if accepted { "complete" } else { "reconcile" })?
+    act(mut s, run, if lost { "unresolved" } else if accepted && fault != "stale" { "complete" } else { "reconcile" })?
     if fault == "old first" { assert s.injected }
     assert s.tag_requests == 1 && s.requests.len() == 2 && s.release.immutable == accepted
     if fault == "nested" {
         assert s.traffic.slice(0, 2) == prior_attempt(s, true) && s.changes == ["create", "publish"]
         return
+    }
+    if fault == "stale" {
+        // GitHub accepted the PATCH, but the detail stays a draft through every reread.
+        assert std.sys.Fs.read_text("${s.dir}/waits")? == "1 2 4 "
+        let tail = s.traffic.slice(s.traffic.len() - 17, s.traffic.len())
+        assert tail[0].starts_with("PATCH ")
+        for request in tail.slice(1, 17) { assert request.starts_with("GET ") }
+        visibility(mut s, false)
     }
     let start = s.traffic.len()
     s.fault = ""
