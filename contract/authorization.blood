@@ -110,6 +110,18 @@ priv fn permission(policy: OwnerPolicy, track: Track, context: Context, id: str,
     .None
 }
 
+priv fn delivery_rules(operation: str, pin: str, expected: str) -> Option<Rules> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+    let .Some(policy) = owner_policy(std.sys.Fs.read_text("authority.json")?, pin)? else { return .None }
+    let prefix = if operation == "npm" { "payload/" } else { "" }
+    let .Some(bound) = bound_track(expected, prefix)? else { return .None }
+    let id = std.sys.Env.var("GITHUB_REPOSITORY_ID") ?? ""
+    let .Some(grant) = permission(policy, bound.track, workflow_context(), id, operation) else { return .None }
+    if bound.binding.tag != "v${std.sys.Env.var("VERSION") ?? ""}" { return .None }
+    if operation == "npm" && (!bound.track.latest || bound.binding.notes != (std.sys.Env.var("NOTES_DIGEST") ?? "")) { return .None }
+    if !identity(grant.repo, grant.repositoryId)? { return .None }
+    .Some(Rules { track: bound.track, grant, policy: pin.clone(), binding: expected.clone() })
+}
+
 priv fn identity(repo: str, id: u64) -> bool needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     let object = std.json.Cursor.new(get("repos/$repo")?)
     unambiguous(object, ["id", "full_name"])? && object.field("id")?.as_u64()? == id &&

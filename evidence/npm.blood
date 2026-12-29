@@ -75,11 +75,6 @@ priv fn npm_publication(text: str, p: Npm, tarball: str) -> Outcome fails { std.
     .Inspect
 }
 
-priv fn npm_workflow(p: Npm) -> str {
-    if p.grant is .Some(g) { return g.workflow.clone() }
-    if p.repo == "uinaf/react-json-logic" { "ci.yml" } else { "release.yml" }
-}
-
 priv fn npm_statement(text: str, p: Npm) -> bool fails { std.json.Bad } {
     let results = std.json.Cursor.new(text)
     if results.raw()?.len() != text.len() { return false }
@@ -110,7 +105,7 @@ priv fn npm_proof(text: str, p: Npm) -> Outcome needs { std.sys.Process, std.sys
         std.sys.write_text("provenance.json", std.text.from_utf8_slice(bundle.raw()?)?)?
         let cmd = std.sys.command("gh")
         cmd.timeout_ns = 60000000000
-        let signer = if p.grant is .Some(g) { g.signer.clone() } else { "uinaf/.github/.github/workflows/publish-npm.yml" }
+        let signer = npm_signer_workflow(p)
         cmd.args = ["attestation", "verify", "payload/package.tgz", "--repo", p.repo.clone(),
             "--bundle", "provenance.json", "--digest-alg", "sha512", "--source-ref", "refs/heads/main",
             "--source-digest", p.sha.clone(), "--signer-workflow", signer,
@@ -212,11 +207,6 @@ priv fn npm_inputs() -> Npm needs { std.sys.Env } {
         version: std.sys.Env.var("VERSION") ?? ""
         hash: std.sys.Env.var("DIGEST") ?? ""
     }
-}
-
-priv fn npm_name(p: Npm) -> str {
-    if p.grant is .Some(g) { return g.package.clone() }
-    if p.repo == "uinaf/react-json-logic" { "react-json-logic" } else { "@${std.text.ascii_lower_str(p.repo)}" }
 }
 
 @derive(Copy, std.Eq)

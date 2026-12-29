@@ -91,24 +91,17 @@ priv fn leaf(s: str) -> bool {
         in_alphabet(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
 }
 
-priv fn native_bootstrap(p: Plan) -> bool {
-    if p.rules.is_some() { return false }
-    p.repo == "altaywtf/dotfiles" && p.tag.starts_with("native/v")
-}
-
-priv fn native_notes(p: Plan) -> str {
-    "Native bootstrap from ${p.sha}. Checkout pins advance separately."
-}
-
 priv fn workflow_repo(p: Plan) -> bool {
     if p.rules is .Some(r) { return r.grant.operation == "empty" }
-    p.repo == "uinaf/.github" || (p.repo == "altaywtf/dotfiles" && p.tag.starts_with("v"))
+    let kind = legacy_release(p)
+    kind == .Workflow || (kind == .Dotfiles && p.tag.starts_with("v"))
 }
 
 priv fn publisher(p: Plan) -> str {
     if p.rules is .Some(r) { return r.grant.workflow.clone() }
-    if native_bootstrap(p) { return "native.yml" }
-    if p.repo == "altaywtf/dotfiles" { return "verify.yml" }
+    let kind = legacy_release(p)
+    if kind == .Native { return "native.yml" }
+    if kind == .Dotfiles { return "verify.yml" }
     "release.yml"
 }
 
@@ -155,12 +148,7 @@ priv fn valid(p: Plan) -> bool {
         if !leaf(a.name) || !names.insert(a.name.clone()) { return false }
         if !sha256_digest(a.digest) { return false }
     }
-    if native_bootstrap(p) {
-        if names.len() != 7 || !names.contains("SHA256SUMS") { return false }
-        for platform in ["Darwin-arm64", "Linux-aarch64", "Linux-x86_64"] {
-            if !names.contains("$platform.pin") || !names.contains("dotfiles-$platform.tar.gz") { return false }
-        }
-    }
+    if native_bootstrap(p) { return legacy_native_assets(names) }
     !p.assets.is_empty()
 }
 

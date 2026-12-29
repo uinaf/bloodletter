@@ -89,7 +89,7 @@ priv fn app_cask(p: Plan, text: str) -> Tap {
 
 priv fn cask_plan(p: Plan) -> bool {
     if p.rules is .Some(r) { return r.grant.operation == "cask" }
-    p.repo == "uinaf/slopwake"
+    legacy_release(p) == .Cask
 }
 
 priv fn tap(p: Plan, formula: str) -> Tap {
