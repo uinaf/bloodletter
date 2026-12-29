@@ -608,11 +608,14 @@ and the pinned owner policy, and pass `"$POLICY" "$BINDING"` after each
 exact target repository. By default the stable track supplies the checksum
 manifest and three platform archives.
 
-For a formula with a GitHub source tarball, explicit version and platform
+For a formula with a GitHub source tarball and platform
 blocks, list its binary URLs in `formula` on the track. For example,
 `[{"os":"linux","arch":"intel","archive":"tool-{version}-amd64.tar.gz"}]`
 selects the archive inside `on_linux` / `on_intel`. Each pair must be unique
 and refer to a declared archive. Other release files still undergo verification.
+Wax reads the stable version from the source URL ending in
+`/archive/refs/tags/vX.Y.Z.tar.gz`. An existing `version` line must match
+that tag. Wax omits it on update because Homebrew infers the version.
 Wax hashes the tagged source tarball during preparation and staging. It leaves
 the tap's installation and test code intact.
 

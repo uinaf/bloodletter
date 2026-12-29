@@ -25,10 +25,23 @@ test "a source formula selects a subset of signed archives and preserves its ins
     }
     current.push("  livecheck do\n    url :stable\n  end\n  def install\n    bin.install \"press\"\n  end\n")
     let .Update { formula } = tap(p, current, source) else { assert false; return }
+    let inferred = current.replace("  version \"0.9.0\"\n", "")
+    assert !formula.contains("  version \"")
+    assert formula.contains("  url \"$home/archive/refs/tags/v1.0.0.tar.gz\"\n  sha256 \"${source[7..]}\"")
+    assert tap(p, inferred, source) == .Update { formula: formula.clone() }
+    assert tap(p, inferred.replace("tags/v", "heads/v"), source) == .Conflict
+    assert tap(p, inferred.replace(".tar.gz\"", ".tar.gz?download\""), source) == .Conflict
+    assert tap(p, current.replace("  version ", "  version \"0.9.0\"\n  version "), source) == .Conflict
+    assert tap(p, inferred.replace("  livecheck", "  version \"0.9.0\"\n  livecheck"), source) == .Conflict
+    assert tap(p, inferred.replace("tags/v0.9.0", "tags/v0.9.1"), source) == .Conflict
+    assert tap(p, inferred.replace("tags/v0.9.0", "tags/v0.09.0"), source) == .Conflict
+    assert tap(p, current.replace("version \"0.9.0\"", "version \"0.9.1\""), source) == .Conflict
+    assert tap(p, inferred.replace("0.9.0", "2.0.0"), source) == .Newer
     assert formula.contains("apple-1.0.0.tar.gz") && formula.contains("unix-1.0.0.tar.gz") && !formula.contains("other-")
     assert formula.contains("bin.install \"press\"") && formula.contains(source[7..])
     assert formula.contains("livecheck do\n    url :stable\n  end")
     assert tap(p, formula, source) == .Current
+    assert tap(p, formula.replace("  sha256 \"${source[7..]}\"", "  version \"1.0.0\"\n  sha256 \"${source[7..]}\""), source) == .Current
     assert tap(p, formula, old) == .Conflict
     assert tap(p, current.replace("on_arm", "on_intel"), source) == .Conflict
     assert tap(p, current.replace("apple-", "other-"), source) == .Conflict
