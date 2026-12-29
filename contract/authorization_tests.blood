@@ -1,5 +1,26 @@
 namespace wax
 
+test "archive publication and registry delivery use independent grants on one track" {
+    let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"{tag}","notes":"commits","manifest":"{archive}.sha256","assets":["tool-{version}.zip"],"package":"@forge/mill","destination":"tools","formula":[{"os":"macos","arch":"arm","archive":"tool-{version}.zip"}]}]}"#
+    let .Some(t) = selected(config, "stable") else { assert false; return }
+    let .Some(files) = resolved_assets(t, "2.3.4") else { assert false; return }
+    assert files.len() == 2 && files.contains("tool-2.3.4.zip.sha256")
+    assert selected(config.replace("macos", "windows"), "stable").is_none()
+    assert selected(config.replace("{archive}.sha256", "{archive}.txt"), "stable").is_none()
+    let publish = Grant { repo: "forge/mill", repositoryId: 12, track: "stable", workflow: "build.yml", event: "push",
+        signer: "forge/mill/.github/workflows/build.yml", operation: "publish", package: "", destination: "", target: "", targetId: 0, path: "" }
+    let policy = OwnerPolicy { version: 1, grants: [publish.clone()] }
+    assert matching_grant(policy, t, "forge/mill", "12", "publish").is_some()
+    assert matching_grant(policy, t, "forge/mill", "12", "npm").is_none()
+    let registry = publish.clone()
+    registry.operation = "npm"
+    registry.package = t.package.clone()
+    policy.grants.push(registry)
+    assert matching_grant(policy, t, "forge/mill", "12", "npm").is_some()
+    t.package = "@forge/other"
+    assert matching_grant(policy, t, "forge/mill", "12", "npm").is_none()
+}
+
 test "only the pinned manual publication grant selects the second branch" {
     provide { std.sys.MemFs, FixtureDigests } {
         let raw = r#"{"version":1,"grants":[{"repo":"example/project","repositoryId":42,"track":"stable","event":"workflow_dispatch","workflow":"build.yml","signer":"example/project/.github/workflows/build.yml","operation":"publish","package":"","destination":"","target":"","targetId":0,"path":""}]}"#

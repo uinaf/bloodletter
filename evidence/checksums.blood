@@ -5,6 +5,16 @@ priv fn archive_name(name: str) -> bool {
 }
 
 priv fn checksums(p: Plan, dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if p.rules is .Some(r) && r.track.manifest == "{archive}.sha256" {
+        if !valid(p) { return false }
+        for asset in p.assets {
+            if !archive_name(asset.name) { continue }
+            let row = "${asset.digest[7..]}  ${asset.name}"
+            let actual = std.sys.Fs.read_text("$dir/${asset.name}.sha256")?
+            if actual != row && actual != "$row\n" { return false }
+        }
+        return true
+    }
     let list = ""
     let expected = Set.new<str>()
     for asset in p.assets {

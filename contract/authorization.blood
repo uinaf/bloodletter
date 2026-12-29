@@ -107,7 +107,8 @@ priv fn permission(policy: OwnerPolicy, track: Track, context: Context, id: str,
 priv fn matching_grant(policy: OwnerPolicy, track: Track, repo: str, id: str, operation: str) -> Option<Grant> {
     for g in policy.grants {
         if g.operation != operation || g.repo != repo || "${g.repositoryId}" != id || g.track != track.name { continue }
-        if g.package != track.package { return .None }
+        if operation == "npm" && g.package != track.package { return .None }
+        if operation == "empty" && !track.package.is_empty() { return .None }
         if (g.retirement.is_some() || (g.firstRelease ?? false)) && !track.latest { return .None }
         if g.retirement is .Some(r) {
             if r.previous.is_empty() && r.tag != "v${track.initialVersion ?? ""}" { return .None }
@@ -129,6 +130,16 @@ priv fn delivery_rules(operation: str, pin: str, expected: str) -> Option<Rules>
     if bound.binding.tag != "v${std.sys.Env.var("VERSION") ?? ""}" { return .None }
     if operation == "npm" && (!bound.track.latest || bound.binding.notes != (std.sys.Env.var("NOTES_DIGEST") ?? "")) { return .None }
     if !identity(grant.repo, grant.repositoryId)? { return .None }
+    if operation == "npm" && !bound.track.assets.is_empty() {
+        // A registry delivery can only follow the exact immutable release.
+        let .Some(writer) = permission(policy, bound.track, workflow_context(), id, "publish") else { return .None }
+        let p = Plan { repo: grant.repo.clone(), tag: bound.binding.tag.clone(), sha: bound.binding.sha.clone(), assets: [] }
+        p.rules = .Some(Rules { track: bound.track.clone(), grant: writer, policy: pin.clone(), binding: expected.clone() })
+        let .Some(release) = published(p)? else { return .None }
+        if release.body != bound.notes || !release.immutable || release.draft || release.prerelease { return .None }
+        for asset in release.assets { p.assets.push(Asset { name: asset.name.clone(), digest: asset.digest.clone() }) }
+        if !valid(p) || !latest_matches(p.repo, release, true)? || !signed(release_proof(p)?, p)? { return .None }
+    }
     .Some(Rules { track: bound.track, grant, policy: pin.clone(), binding: expected.clone() })
 }
 

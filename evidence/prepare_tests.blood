@@ -1,5 +1,30 @@
 namespace wax
 
+test "per-archive checksums bind each filename and digest with or without a final newline" {
+    provide { FixtureDigests, std.sys.MemFs } {
+        let p = example()
+        p.assets = []
+        let rules = formula_fixture(p.repo, 12, "{archive}.sha256", "x64")?
+        rules.track.assets = ["one.tar.gz", "two.zip"]
+        assert valid_track(rules.track)
+        p.rules = .Some(rules)
+        let names: Vec<str> = ["one.tar.gz", "two.zip"]
+        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        std.sys.Fs.make_dir_all("input")?
+        for name in names { std.sys.write_text("input/$name", "abc")? }
+        std.sys.write_text("input/one.tar.gz.sha256", "$hash  one.tar.gz\n")?
+        assert prepare(p.clone(), "{archive}.sha256", names)? == .Conflict
+        for bad in ["$hash  one.tar.gz", "$hash  two.zip\n\n", "$hash two.zip", "wrong  two.zip"] {
+            std.sys.write_text("input/two.zip.sha256", bad)?
+            assert prepare(p.clone(), "{archive}.sha256", names)? == .Conflict
+        }
+        std.sys.write_text("input/two.zip.sha256", "$hash  two.zip")?
+        assert prepare(move p, "{archive}.sha256", names)? == .Complete
+        let plan = decode_plan(std.sys.Fs.read_text("verified.json")?)?
+        assert plan.assets.len() == 4
+    }
+}
+
 test "workflow preparation accepts only the exact repository and an empty plan in a fresh directory" {
     provide { FixtureDigests, std.sys.MemFs, std.sys.Process.Test } {
         let p = example()

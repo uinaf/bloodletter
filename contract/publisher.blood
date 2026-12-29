@@ -34,7 +34,10 @@ priv fn track_operation(args: Vec<str>) -> Outcome needs { Digests, Publisher, s
         let .Some(output) = std.sys.Env.var("GITHUB_OUTPUT") else { return .Usage }
         let result = if files.is_empty() { prepare_workflow(p)? } else {
             let archives: Vec<str> = []
-            for file in files { if file != bound.track.manifest { archives.push(file.clone()) } }
+            for file in files {
+                if bound.track.manifest == "{archive}.sha256" && file.ends_with(".sha256") { continue }
+                if file != bound.track.manifest { archives.push(file.clone()) }
+            }
             prepare(move p, bound.track.manifest, archives)?
         }
         if result != .Complete { return result }

@@ -71,7 +71,7 @@ without a `v` prefix. If omitted, the example version is `initialVersion`
 or `1.0.0`. This command does not predict the next release.
 
 `checked` includes `track`, the example `tag`, sorted `files` including
-the manifest and pins, `package` and `destination`. For npm, `files` is
+the manifest and pins, `package` and `destination`. For npm-only releases, `files` is
 empty. With `--grant`, pass an owner policy file, `owner/repo`, numeric
 repository ID and operation. Wax checks the track against that grant and
 reports its `operation`, caller `workflow` and `event`. These three fields
@@ -172,6 +172,10 @@ Remove both opt-ins after onboarding.
    Each entry names a `file` ending in `.pin` and
    an `archive` from the asset list. A pin holds the version, archive SHA-256
    and binary SHA-256 separated by spaces.
+   For one checksum file per archive, set `manifest` to `"{archive}.sha256"`
+   and list only the archives in `assets` (up to 32, no pins). Each companion
+   file contains the lowercase SHA-256, two spaces and the exact filename,
+   optionally followed by one LF. Both files are signed release subjects.
 2. Name the serialized job `publish`. For a reusable workflow use `publish`
    for both the caller job and the inner writer (`publish / publish`).
    A different job name prevents Wax from proving a skipped writer and
@@ -314,7 +318,15 @@ archive and finish the release. Never repeat an uncertain upload.
 <details>
 <summary><code>reserve-npm</code> · <code>decide-npm</code> · <code>finalize-npm</code></summary>
 
-Keep the tag, npm upload, inspection and GitHub release in separate jobs.
+For a stable track with both `assets` and `package`, build and retain the
+tested npm archive before publishing the binaries. Use the `publish` grant
+for the GitHub release. After `inspect-track` succeeds, run only `decide-npm`,
+the conditional npm upload and `inspect-npm` with the same binding and
+both `publish` and `npm` grants. Wax checks the latest immutable release,
+notes, tag, commit and signed subjects. It refuses `reserve-npm` and
+`finalize-npm` for this track. Keep the original attempt for retry checks.
+
+For npm-only tracks, keep the tag, npm upload, inspection and GitHub release in separate jobs.
 Give only the tag and GitHub release jobs `contents: write`. Both require
 the original Actions push context and the `inspect-npm` environment.
 
@@ -589,8 +601,16 @@ the same version stop the update.
 For a main push, restore the original binding and notes, supply `VERSION`
 and the pinned owner policy, and pass `"$POLICY" "$BINDING"` after each
 `formula` subcommand. The grant must allow `Formula/<repository>.rb` in the
-exact target repository. The stable track supplies the checksum manifest
-and three platform archives.
+exact target repository. By default the stable track supplies the checksum
+manifest and three platform archives.
+
+For a formula with a GitHub source tarball, explicit version and platform
+blocks, list its binary URLs in `formula` on the track. For example,
+`[{"os":"linux","arch":"intel","archive":"tool-{version}-amd64.tar.gz"}]`
+selects the archive inside `on_linux` / `on_intel`. Each pair must be unique
+and refer to a declared archive. Other release files still undergo verification.
+Wax hashes the tagged source tarball during preparation and staging. It leaves
+the tap's installation and test code intact.
 
 Run `wax formula prepare "$POLICY" "$BINDING"` against a clean `homebrew-tap`
 checkout. Audit and install the proposed formula on macOS.

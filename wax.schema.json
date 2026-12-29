@@ -30,12 +30,20 @@
           "if": { "properties": { "assets": { "minItems": 1 } } },
           "then": {
             "properties": {
-              "manifest": { "$ref": "#/$defs/name" },
-              "package": { "const": "" },
+              "manifest": { "minLength": 1 },
               "assets": { "contains": { "$ref": "#/$defs/archive" } }
             }
           },
           "else": { "properties": { "manifest": { "const": "" }, "destination": { "const": "" }, "pins": false } }
+        }, {
+          "if": { "properties": { "manifest": { "const": "{archive}.sha256" } } },
+          "then": { "properties": { "assets": { "maxItems": 32, "items": { "$ref": "#/$defs/archive" } }, "pins": false } }
+        }, {
+          "if": { "properties": { "assets": { "minItems": 1 }, "package": { "minLength": 1 } } },
+          "then": { "properties": { "latest": { "const": true } } }
+        }, {
+          "if": { "required": ["formula"] },
+          "then": { "properties": { "latest": { "const": true }, "destination": { "minLength": 1 } } }
         }],
         "required": ["name", "prefix", "preset", "patch", "preOne", "latest", "title", "notes", "manifest", "assets", "package", "destination"],
         "properties": {
@@ -62,7 +70,18 @@
           "initialVersion": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,14})(\\.(0|[1-9][0-9]{0,14})){2}$" },
           "title": { "$ref": "#/$defs/presentation", "pattern": "\\{(tag|version)\\}" },
           "notes": { "$ref": "#/$defs/presentation", "pattern": "^commits$|\\{sha\\}" },
-          "manifest": { "$ref": "#/$defs/optionalName" },
+          "manifest": { "anyOf": [{ "$ref": "#/$defs/optionalName" }, { "const": "{archive}.sha256" }] },
+          "formula": {
+            "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true,
+            "items": {
+              "type": "object", "additionalProperties": false, "required": ["os", "arch", "archive"],
+              "properties": {
+                "os": { "enum": ["macos", "linux"] },
+                "arch": { "enum": ["arm", "intel"] },
+                "archive": { "$ref": "#/$defs/archive", "pattern": "\\{version\\}" }
+              }
+            }
+          },
           "assets": {
             "description": "At most 64 distinct files including linked pins, excluding the manifest. A pin also listed here counts once.",
             "type": "array", "uniqueItems": true, "maxItems": 64,

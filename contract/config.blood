@@ -14,6 +14,9 @@ priv struct ReleaseConfig {
 priv struct Pin { priv file: str, priv archive: str }
 
 @derive(std.Json)
+priv struct FormulaArchive { priv os: str, priv arch: str, priv archive: str }
+
+@derive(std.Json)
 priv struct Track {
     priv name: str
     priv prefix: str
@@ -32,6 +35,7 @@ priv struct Track {
     priv package: str
     priv packageDirectory: Option<str>
     priv destination: str
+    priv formula: Option<Vec<FormulaArchive>> = .None
 }
 
 priv fn exact_keys(object: std.json.Cursor, keys: Vec<str>) -> bool fails { std.json.Bad } {
@@ -94,10 +98,23 @@ priv fn valid_track(t: Track) -> bool {
             let name = if parts.len() == 2 && part.starts_with("@") { part[1..].clone() } else { part.clone() }
             if !in_alphabet(name, "abcdefghijklmnopqrstuvwxyz0123456789-_.") || !leaf(name) { return false }
         }
-        if parts[parts.len() - 1].starts_with("@") || !t.destination.is_empty() { return false }
+        if parts[parts.len() - 1].starts_with("@") { return false }
+        if !t.assets.is_empty() && (!t.latest || t.prefix != "v") { return false }
+    }
+    if t.formula is .Some(slots) {
+        if slots.is_empty() || t.destination.is_empty() || !t.latest || t.prefix != "v" { return false }
+        let platforms = Set.new<str>()
+        for slot in slots {
+            if (slot.os != "macos" && slot.os != "linux") || (slot.arch != "arm" && slot.arch != "intel") ||
+                !platforms.insert("${slot.os}/${slot.arch}") || !t.assets.contains(slot.archive) ||
+                !slot.archive.contains("{version}") || !archive_name(slot.archive) { return false }
+        }
     }
     if t.assets.is_empty() { return t.manifest.is_empty() && t.destination.is_empty() && t.pins.is_none() }
-    if !t.package.is_empty() || !leaf(t.manifest) || t.assets.len() > 64 { return false }
+    let paired = t.manifest == "{archive}.sha256"
+    if paired {
+        if t.assets.len() > 32 || t.pins.is_some() { return false }
+    } else if !leaf(t.manifest) || t.assets.len() > 64 { return false }
     let names = Set.new<str>()
     let _ = names.insert(t.manifest.clone())
     let archives = 0u64
@@ -105,7 +122,7 @@ priv fn valid_track(t: Track) -> bool {
         let name = asset.replace("{version}", "0")
         if !leaf(name) || !names.insert(asset.clone()) { return false }
         if archive_name(name) { archives += 1 }
-        else if !name.ends_with(".pin") { return false }
+        else if paired || !name.ends_with(".pin") { return false }
     }
     if t.pins is .Some(pins) {
         if pins.is_empty() || pins.len() > 32 { return false }
@@ -123,10 +140,12 @@ priv fn valid_track(t: Track) -> bool {
 
 priv fn resolved_assets(t: Track, version: str) -> Option<Vec<str>> {
     let names = Set.new<str>()
-    if !t.manifest.is_empty() { let _ = names.insert(t.manifest.clone()) }
+    let paired = t.manifest == "{archive}.sha256"
+    if !paired && !t.manifest.is_empty() { let _ = names.insert(t.manifest.clone()) }
     for pattern in t.assets {
         let name = pattern.replace("{version}", version)
         if !leaf(name) || !names.insert(name.clone()) { return .None }
+        if paired && (!leaf("$name.sha256") || !names.insert("$name.sha256")) { return .None }
     }
     if t.pins is .Some(pins) {
         for pin in pins {
@@ -163,6 +182,11 @@ priv fn release_config(text: str) -> Option<ReleaseConfig> fails { std.json.Bad 
             let rows = value
             while rows.next_elem()? is .Some(row) { let _ = row.as_str()? }
             keys.push("noteTypes")
+        }
+        if item.get_field("formula")? is .Some(slots) {
+            keys.push("formula")
+            let rows = slots
+            while rows.next_elem()? is .Some(slot) { if !exact_keys(slot, ["os", "arch", "archive"])? { return .None } }
         }
         if item.get_field("pins")? is .Some(pins) {
             keys.push("pins")
