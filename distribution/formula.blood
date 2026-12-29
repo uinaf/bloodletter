@@ -142,7 +142,7 @@ priv fn formula_stage(p: Plan, route: FormulaRoute, audit: FormulaAudit, output:
                 git(dir, ["show", ":$path"])? != bytes { return .Conflict }
         } else {
             let remote = route.destination.clone()
-            let history = get("repos/$remote/commits?path=$path&sha=$base&per_page=1")?
+            let history = tap_read("repos/$remote/commits?path=$path&sha=$base&per_page=1", "history")?
             let item = std.json.Cursor.new(history).index(0)?
             let oid = item.field("sha")?.as_str()?
             let parent = item.field("parents")?.index(0)?.field("sha")?.as_str()?
@@ -150,7 +150,7 @@ priv fn formula_stage(p: Plan, route: FormulaRoute, audit: FormulaAudit, output:
                 if hash.len() != 40 || !in_alphabet(hash, "0123456789abcdef") { return .Conflict }
             }
             if audit.original != blob {
-                let before = get("repos/$remote/contents/$path?ref=$parent")?
+                let before = tap_read("repos/$remote/contents/$path?ref=$parent", "parent file")?
                 if std.json.Cursor.new(before).field("sha")?.as_str()? != audit.original { return .Conflict }
             }
             let expected = TapCommit { path, oid: oid.clone(), base: parent, blob: blob.clone() }
@@ -195,7 +195,7 @@ priv fn tap_read(path: str, step: str) -> str needs { std.sys.Process } fails { 
             let message = output.stderr.trim()
             let cause = for code in ["401", "403", "404", "409", "422", "429", "500", "502", "503", "504"] {
                 if message == "gh: HTTP $code" || message.ends_with("(HTTP $code)") {
-                    if code == "404" { break "HTTP 404: missing or hidden from this reader" }
+                    if code == "404" { break "HTTP 404: missing or hidden from this reader. Check the tap name and the workflow token's read access." }
                     if code == "401" || code == "403" { break "HTTP $code: check authentication, read permissions and rate limits" }
                     break "HTTP $code"
                 }
@@ -296,7 +296,7 @@ priv fn formula_delivery(mode: str, pin: str, rules: Option<Rules> = .None) -> O
     if route.review_source_id is .Some(id) {
         if !identity(repo, id)? { return .Conflict }
     }
-    if !formula_target(route, get("repos/${route.destination}")?)? { return .Conflict }
+    if !formula_target(route, tap_read("repos/${route.destination}", "repository")?)? { return .Conflict }
     if mode == "route" {
         let tap = route.destination.replace("/homebrew-", "/")
         let writer = if route.review_source_id.is_some() { "review" } else { "app" }
