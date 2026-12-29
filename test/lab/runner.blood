@@ -1,0 +1,246 @@
+namespace lab
+
+priv struct Run {
+    priv mode: str = "resume"
+    priv owner: str = "run1"
+    priv other: bool = false
+    priv attempt: str = "-"
+    priv invalid: str = ""
+    priv policy: str = ""
+    priv binding: str = ""
+    priv plan: str = ""
+}
+
+priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(std.sys.Fs.resolve("../../wax")?)
+    cmd.timeout_ns = 60000000000
+    cmd.cwd = if run.other { "${s.dir}/other" } else { s.dir.clone() }
+    cmd.args = [run.mode.clone()]
+    if !run.policy.is_empty() {
+        cmd.args.push(run.policy.clone())
+        cmd.args.push(run.binding.clone())
+        if run.mode != "prepare-track" && !run.mode.ends_with("-npm") { cmd.args.push(run.plan.clone()) }
+    } else if run.mode == "prepare-workflow" {
+        cmd.args = [run.mode.clone(), s.plan.repo.clone(), s.plan.tag.clone(), s.plan.sha.clone()]
+    } else if run.mode != "deliver" { cmd.args.push(run.owner.clone()) }
+    let env: Vec<str> = ["HOME=${cmd.cwd}"]
+    if run.attempt != "-" {
+        env.push("GITHUB_RUN_ATTEMPT=${run.attempt}")
+        env.push("GITHUB_RUN_ID=${run.owner}")
+    }
+    if run.mode == "publish-track" || run.mode == "prepare-track" || run.mode == "inspect-track" || run.mode == "verify-track" || run.mode.ends_with("-npm") {
+        std.sys.write_text("${cmd.cwd}/waits", "")?
+        if !std.sys.Fs.exists("${s.dir}/bin")? {
+            std.sys.Fs.make_dir_all("${s.dir}/bin")?
+            for tool in ["curl", "gh", "sleep"] {
+                std.sys.Fs.symlink(std.sys.Process.self_path()?, "${s.dir}/bin/$tool")?
+            }
+            std.sys.Fs.symlink("/usr/bin/shasum", "${s.dir}/bin/shasum")?
+            if run.mode.ends_with("-npm") {
+                // GNU tar launches gzip through PATH.
+                for tool in ["tar", "gzip"] { std.sys.Fs.symlink("/usr/bin/$tool", "${s.dir}/bin/$tool")? }
+            }
+            std.sys.write_text("${s.dir}/notes.md", s.notes)?
+            std.sys.write_text("${s.dir}/other/notes.md", s.notes)?
+        }
+        env.push("PATH=${s.dir}/bin")
+        env.push("GITHUB_OUTPUT=${cmd.cwd}/output")
+        env.push("GITHUB_REPOSITORY_ID=789")
+        if run.mode.ends_with("-npm") {
+            for item in ["DIGEST=${s.npm_hash}", "SIGNER_SHA=${npm_signer()}", "VERSION=1.3.0",
+                "NOTES_DIGEST=${digest(std.bytes.of_str(s.notes))}", "PREVIOUS=v1.2.3", "RESERVED_ATTEMPT=1"] {
+                env.push(item.clone())
+            }
+        }
+        if s.bytes.contains("sample.zip") { env.push("ZIP_FIXTURE=1") }
+        for item in ["GH_TOKEN=fixture", "GITHUB_REPOSITORY=${s.plan.repo}", "GITHUB_SHA=${s.plan.sha}",
+            "GITHUB_ACTIONS=true", "GITHUB_EVENT_NAME=${s.event}", "GITHUB_REF=refs/heads/main",
+            "GITHUB_WORKFLOW_REF=${s.plan.repo}/.github/workflows/${s.workflow}@refs/heads/main"] {
+            if !run.invalid.is_empty() && item.split("=")[0] == run.invalid.split("=")[0] { env.push(run.invalid.clone()) }
+            else { env.push(item.clone()) }
+        }
+    } else { env.push("PATH=/usr/bin:/bin") }
+    cmd.env = .Some(move env)
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+}
+
+priv fn serve(mut s: Lab, listener: std.os.Fd, run: Run, mut child: std.sys.IoChild) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    loop {
+        s.trace.operation = "accept"
+        let fd = std.sys.Unix.accept(listener) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                s.trace.operation = "wait for child"
+                if child.wait_within(2000000)? is .Some(_) { break }
+                continue
+            },
+            _ => ?
+        }
+        defer std.sys.Net.close_quiet(move fd)
+        s.trace.operation = "receive"
+        std.sys.Net.set_nonblocking(fd, false)?
+        let req = receive(fd, mut s.trace)?
+        s.traffic.push("${req.method} ${req.path}")
+        if s.fault == "concurrent" && req.method == "PATCH" && !s.injected {
+            s.injected = true
+            seed(mut s, 1, "unfinished")
+            let start = s.traffic.len()
+            let retry = retry_writer(run, "2")
+            retry.other = true
+            run_child(mut s, listener, retry, "reconcile")?
+            inspection(s, start, "unfinished")
+            let next = s.traffic.len()
+            run_child(mut s, listener, retry_writer(retry, "1", "124"), "conflict")?
+            inspection(s, next, "competing")
+        }
+        if s.fault == "race" && req.path.ends_with("/git/refs") {
+            s.fault = ""
+            run_child(mut s, listener, Run { mode: "start", owner: "run2", other: true }, "inspect")?
+        }
+        handle(mut s, fd, req, child.pid())?
+    }
+}
+
+@derive(std.Json)
+priv struct ResultState { priv state: str }
+
+priv fn act(mut s: Lab, run: Run, want: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    s.trace.operation = "listen"
+    s.trace.child_exit = ""
+    s.trace.child_state = ""
+    s.trace.diagnostics = []
+    if !s.trace.group.is_empty() { s.trace.order.push("${run.mode} attempt=${run.attempt} expected=$want") }
+    socket_trial(mut s, run, want) catch {
+        std.sys.IoError { kind, path } => {
+            report_zip(s.trace, s.dir, "$kind")
+            fail std.sys.IoError { kind, path }
+        },
+        std.Malformed { at } => { report_zip(s.trace, s.dir, "malformed data at $at"); fail std.Malformed { at } },
+        e => { report_zip(s.trace, s.dir, "socket or response failure"); fail e },
+    }
+}
+
+priv fn socket_trial(mut s: Lab, run: Run, want: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let path = "${s.dir}/github.sock"
+    let listener = std.sys.Unix.listen(path, 8)?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    run_child(mut s, listener, run, want) catch {
+        e => {
+            std.sys.Stdio.eprintln("${run.mode} attempt=${run.attempt} fault=${s.fault} boundary=${s.boundary} writes=${s.changes.len()} expected=$want")
+            std.sys.Fs.remove(path) catch {
+                std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("socket cleanup: $kind"),
+            }
+            fail e
+        },
+    }
+    s.trace.operation = "remove socket"
+    std.sys.Fs.remove(path)?
+    s.trace.operation = "verify ${run.mode} effects"
+}
+
+// Work out where the publisher stopped from requests the server saw and changes it applied.
+priv fn stopped_at(s: Lab, got: str, wrote: bool) -> str {
+    let draft = "verified=draft release_id=${s.release.id} assets="
+    let assets = s.release.assets.len()
+    if !wrote {
+        if got == "wait" { return "stage=detail verified=tag write=none" }
+        if s.changes.is_empty() { return "stage=inventory verified=none write=none" }
+        return "stage=draft $draft$assets write=none"
+    }
+    if s.fault == "tag response" { return "stage=write verified=none write=tag:unknown" }
+    if s.fault == "draft rejected" { return "stage=write verified=tag write=draft:refused" }
+    if s.fault == "draft dropped" { return "stage=write verified=tag write=draft:unknown" }
+    if s.fault == "read outage" { return "stage=tag verified=none write=tag:accepted" }
+    if s.fault == "duplicate id" || s.fault == "missing id" { return "stage=inventory verified=tag write=draft:accepted" }
+    if s.fault == "after success" { return "stage=inventory $draft$assets write=publish:accepted" }
+    if s.fault == "stale" { return "stage=detail $draft$assets write=publish:accepted" }
+    if s.fault == "loss" {
+        let change = s.changes[s.changes.len() - 1]
+        if change == "create" { return "stage=write verified=tag write=draft:unknown" }
+        if change.starts_with("upload:") { return "stage=write $draft${assets - 1} write=upload:unknown" }
+    }
+    if s.status == 409 || s.status == 422 { return "stage=write $draft$assets write=publish:refused" }
+    "stage=write $draft$assets write=publish:unknown"
+}
+
+priv fn stop_advice(position: str) -> str {
+    if position.ends_with("write=none") { return "This attempt sent no writes. " }
+    let write = position.split("write=")
+    let fields = write[write.len() - 1].split(":")
+    if fields[1] == "refused" { return "GitHub refused the ${fields[0]} request. Do not send it again. " }
+    if fields[1] == "unknown" { return "The ${fields[0]} request may have been applied. Do not send it again. " }
+    let cause = if position.starts_with("stage=inventory ") { "release list" }
+        else if position.starts_with("stage=detail ") { "release details" } else { "tag" }
+    "GitHub accepted the ${fields[0]} request, but Wax could not verify the result. Do not send it again. Wax could not confirm the $cause. "
+}
+
+priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let before = s.changes.len()
+    let sent = s.tag_requests + s.requests.len()
+    s.trace.operation = "launch ${run.mode}"
+    let child = launch(s, run)?
+    serve(mut s, listener, run, mut child) catch { e => { std.sys.IoChild.abort(move child); fail e } }
+    s.trace.operation = "close child"
+    let out = std.sys.IoChild.close(move child)?
+    s.trace.child_exit = exit_code(out.status)
+    let id = if s.fault == "changed draft" { 7 } else { s.release.id }
+    if !s.trace.group.is_empty() { s.trace.diagnostics = diagnostics(out.stderr, id) }
+    s.trace.operation = "verify ${run.mode} exit=${exit_code(out.status)} expected=$want"
+    if want == "killed" {
+        check(s, out.status == .Signal { number: 9 }, "expected SIGKILL")
+        return
+    }
+    if out.stdout.is_empty() && s.trace.group.is_empty() { std.sys.Stdio.eprintln(out.stderr) }
+    s.trace.operation = if out.stdout.is_empty() { "empty child stdout" } else { "decode ${run.mode} state" }
+    let got = std.json.decode<ResultState>(out.stdout)?.state
+    s.trace.child_state = known_state(got)
+    s.trace.operation = "verify ${run.mode} state"
+    if got != want && s.trace.group.is_empty() { std.sys.Stdio.eprintln("${run.mode} ${s.fault} ${s.boundary}: $got expected $want ${out.stderr}") }
+    check(s, got == want, "unexpected child state, expected $want")
+    if run.mode == "inspect-npm" && got == "reconcile" {
+        check(s, out.stderr.contains("pending: ${s.fault}"), "missing npm evidence stage")
+        check(s, out.stderr.contains("Do not repeat the upload"), "missing npm recovery warning")
+    }
+    if run.mode == "publish-track" {
+        s.trace.operation = "read output"
+        let output = if run.other { "${s.dir}/other/output" } else { "${s.dir}/output" }
+        check(s, std.sys.Fs.read_text(output)? == "state=$got\n", "expected state=$got in output")
+        s.trace.operation = "verify publish diagnostics"
+        if got == "usage" { check(s, out.stderr.contains("wax --help"), "missing usage hint") }
+        if got == "reconcile" || got == "unresolved" {
+            check(s, out.stderr.contains("Restore missing inputs from the original artifacts"), "missing artifact recovery hint")
+            check(s, out.stderr.contains("Re-run failed jobs"), "missing rerun hint")
+        }
+        if got == "conflict" { check(s, out.stderr.contains("Never move the tag"), "missing tag warning") }
+        let wrote = s.tag_requests + s.requests.len() > sent
+        if got == "reconcile" || got == "unresolved" || got == "wait" {
+            let position = stopped_at(s, got, wrote)
+            check(s, out.stderr.contains("phase=stopped attempt=${run.attempt} $position\n${stop_advice(position)}"), "wrong stop: expected $position")
+        } else {
+            check(s, out.stderr.contains("phase=stopped ") == (got == "conflict" && wrote), "unexpected stop position")
+            check(s, !out.stderr.contains("Do not send it again"), "unexpected write advice")
+        }
+        let created = before == 0 && !s.changes.is_empty() && !(s.fault == "loss" && s.boundary == 1)
+        if created { check(s, out.stderr.contains("Draft creation response ID: $id\n"), "missing draft ID $id") }
+        else { check(s, !out.stderr.contains("Draft creation response ID:"), "unexpected draft ID") }
+        if s.fault == "status" {
+            check(s, out.stderr.contains("phase=publish attempt=1 status=${s.status} request_id=A1:B2:CD"), "missing PATCH receipt")
+        }
+        if s.fault == "old first" || s.fault == "post shift" || s.fault == "duplicate id" {
+            check(s, out.stderr.contains("phase=inventory reason=duplicate-id page=2"), "missing overlap diagnostic")
+        }
+    }
+    let code: u8 = if got == "complete" || got == "superseded" || got == "reserved" || got == "eligible" { 0 } else { 1 }
+    check(s, out.status == .Code { code }, "expected exit $code")
+    if got == "unresolved" {
+        if run.mode == "inspect-npm" && s.fault == "denied" {
+            check(s, out.stderr.contains("403") && out.stderr.contains("restore access"), "missing access guidance")
+            check(s, out.stderr.contains("Do not repeat the upload"), "missing npm recovery warning")
+        }
+        else if s.fault == "latest 404" { check(s, out.stderr.contains("404"), "missing 404") }
+        else if s.read_error || s.fault == "page error" || s.fault == "read outage" || s.fault == "after success" || s.fault == "latest 503" { check(s, out.stderr.contains("503"), "missing 503") }
+        else if s.fault == "missing id" { check(s, out.stderr.contains("invalid JSON data"), "missing JSON error") }
+        else if run.other && !std.sys.Fs.exists("${s.dir}/other/verified.json")? { check(s, out.stderr.contains("verified.json: not found"), "missing verified.json cause") }
+        else { check(s, out.stderr.contains("Empty reply") || out.stderr.contains("reset by peer"), "missing connection loss cause") }
+    }
+}

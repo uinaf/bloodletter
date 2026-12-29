@@ -210,7 +210,7 @@ priv fn trial(h: History, head: str, want: Expect) needs { Host } fails { std.sy
     }
 }
 
-priv fn retirement_trial() needs { Host } fails { std.sys.IoError, std.Malformed } {
+priv fn retirement_trial() needs { Host } fails { std.sys.IoError } {
     let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
     defer std.r#test.TempDir.close(move temp)?
     let h = planner_history(temp.path())?

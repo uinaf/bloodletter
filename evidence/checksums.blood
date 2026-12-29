@@ -1,0 +1,50 @@
+namespace wax
+
+priv fn archive_name(name: str) -> bool {
+    name.ends_with(".tar.gz") || name.ends_with(".zip")
+}
+
+priv fn checksums(p: Plan, dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let list = ""
+    let expected = Set.new<str>()
+    for asset in p.assets {
+        let manifest = if p.rules is .Some(r) { asset.name == r.track.manifest }
+            else { asset.name == "SHA256SUMS" || asset.name == "checksums.txt" }
+        if manifest {
+            if !list.is_empty() { return false }
+            list = asset.name.clone()
+        } else if (native_bootstrap(p) || p.rules.is_some()) && asset.name.ends_with(".pin") {
+            let pin = std.sys.Fs.read_text("$dir/${asset.name}")?.trim().split(" ")
+            let start = if p.rules is .Some(r) { r.track.prefix.len() } else { 8u64 }
+            if pin.len() != 3 || pin[0] != p.tag[start..] || !sha256_digest("sha256:${pin[2]}") { return false }
+            let archive = ""
+            if p.rules is .Some(r) {
+                let .Some(pins) = r.track.pins else { return false }
+                for link in pins {
+                    if link.file.replace("{version}", pin[0]) == asset.name { archive = link.archive.replace("{version}", pin[0]) }
+                }
+            } else { archive = legacy_pin_archive(asset.name) }
+            if !p.assets.contains(Asset { name: archive, digest: "sha256:${pin[1]}" }) { return false }
+        } else {
+            if !archive_name(asset.name) { return false }
+            expected.insert("${asset.digest[7..]}  ${asset.name}")
+        }
+    }
+    if list.is_empty() || p.assets.len() < 2 { return false }
+    let rows = std.sys.Fs.read_text("$dir/$list")?.lines()
+    if rows.len() != expected.len() { return false }
+    let seen = Set.new<str>()
+    for row in rows {
+        if !expected.contains(row) || !seen.insert(row.clone()) { return false }
+    }
+    true
+}
+
+priv fn verified_inputs(p: Plan) -> bool needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    if workflow_repo(p) { return p.assets.is_empty() && !std.sys.Fs.exists("input")? }
+    if !checksums(p, "input")? { return false }
+    for asset in p.assets {
+        if archive_name(asset.name) { provenance(p, "input/${asset.name}")? }
+    }
+    true
+}

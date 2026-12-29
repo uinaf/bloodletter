@@ -1,0 +1,7 @@
+namespace wax
+
+test "request IDs cannot add commands to workflow logs" {
+    assert receipt("AC:123:ef") == "AC:123:ef"
+    assert receipt("AC\n::warning::untrusted") == "unknown"
+    assert receipt("") == "unknown"
+}

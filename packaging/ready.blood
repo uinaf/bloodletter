@@ -33,10 +33,13 @@ priv fn newer_version(version: str, reserved: str) -> bool {
     false
 }
 
-priv fn checked_binding(text: str, pin: str, repo: str, sha: str, version: str) -> Option<Recovery> fails { Rejected, std.json.Bad } {
+priv struct ExpectedRelease { priv repo: str, priv sha: str, priv version: str }
+
+priv fn checked_binding(text: str, pin: str, expected: ExpectedRelease) -> Option<Recovery> fails { Rejected, std.json.Bad } {
     if "sha256:${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text)))}" != pin { fail Rejected { reason: "Changed planning artifact" } }
     let b = std.json.decode<Binding>(text)?
-    if b.repo != repo || b.sha != sha || b.tag != "v$version" { fail Rejected { reason: "Wrong planning artifact" } }
+    let version = expected.version
+    if b.repo != expected.repo || b.sha != expected.sha || b.tag != "v$version" { fail Rejected { reason: "Wrong planning artifact" } }
     if b.recovery is .Some(r) {
         if !r.tag.starts_with("v") || !valid_version(r.tag[1..]) { fail Rejected { reason: "Invalid recovery tag" } }
         if r.previous.is_empty() {

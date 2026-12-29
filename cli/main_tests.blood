@@ -1,0 +1,8 @@
+namespace wax
+
+test "retired publish command cannot read artifacts or invoke a writer" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.SystemStdio, std.sys.Clock.Live } {
+        assert run(["publish"])? == .Usage
+        assert !help().contains("\n  publish ")
+    }
+}
