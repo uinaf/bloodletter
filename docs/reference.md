@@ -240,7 +240,7 @@ Remove the record in the next owner policy update.
 
 ## Check a release
 
-Sign in with `gh auth login` and keep `shasum` on your `PATH`.
+Release checks require an authenticated `gh` and `shasum` on your `PATH`.
 Wax hashes configuration, notes and policy bytes in private temporary
 directories under `/tmp`. It hashes release archives directly.
 
