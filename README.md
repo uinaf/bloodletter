@@ -78,7 +78,7 @@ The original [setup](setup/action.yml) action still accepts `version` and
 <details>
 <summary>Linux · x64 or ARM64</summary>
 
-Sign in with [GitHub CLI](https://cli.github.com/) (`gh auth login`).
+These commands require an authenticated [GitHub CLI](https://cli.github.com/).
 Run in an empty directory. Set `arch=arm64` for ARM64.
 
 ```sh
@@ -238,5 +238,5 @@ Run `mise run planner` to check [generated histories](test/lab/planner.blood)
 with local Git, a fixed date and simulated GitHub reads. See the
 [lab guide](test/lab/README.md) for timings and negative controls.
 
-For a read-only check against GitHub, sign in with `gh auth login` and run `mise run live`. It downloads
+With an authenticated `gh`, run `mise run live` for a read-only check against GitHub. It downloads
 [historical releases](test/live/live.blood) into `test/inputs/` without running them.
