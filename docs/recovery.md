@@ -56,6 +56,23 @@ If npm never shows it, the group stays incomplete and has no GitHub release.
 Wax has no safe way past this yet. Keep the run and its artifacts, and decide
 by hand. Do not upload the archive, move the tag or create the release yourself.
 
+### The first npm release stopped
+
+Use the same rules. Keep `initialVersion` and `firstRelease` until the
+release is complete. The version `0.0.0-stage` on npm does not prove that
+no upload started. Only the job history can prove that.
+
+| Observation | Next action |
+| --- | --- |
+| npm answers 404 for a package | The owner creates the package on npm. `reserve-npm` made no tag, and it does not run again in this run. Start a new run with a new push to `main`. |
+| The repository has another tag or any other release | `conflict`. Stop. Compare them with the original run. |
+| The tag exists without a reservation output | `reconcile`. Stop and compare the run and the tag by hand. |
+| The reply to the release write was lost | Re-run the release job. It only reads, and completes if the release is correct. |
+
+If the tag exists and the original run cannot finish, a new run cannot make
+the first release. Wax has no safe way past this yet. Keep the run and its
+artifacts, and decide by hand.
+
 The [npm reference](reference.md#npm) lists the exact inputs and retry limits.
 In [Design 1.20.3](https://github.com/uinaf/wax/issues/51#issuecomment-8176879525),
 inspection timed out after a successful upload. The second attempt verified

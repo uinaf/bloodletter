@@ -148,11 +148,8 @@ origin and signed readback checks in the job that performs the operation.
 ### Name a group of npm packages
 
 A group releases several npm packages with one version, one tag and one
-GitHub release. The commands are below in [npm](#npm). Two limits apply today:
-
-- The shared `publish-npm` workflow does not support groups yet.
-- The first release of a group is not supported yet. Each package must
-  already be on npm, with the previous release as its `latest` version.
+GitHub release. The commands are below in [npm](#npm). The shared
+`publish-npm` workflow does not support groups yet.
 
 In the track, leave `package` empty and list the names in `packages`:
 
@@ -163,7 +160,8 @@ In the track, leave `package` empty and list the names in `packages`:
 
 - List 2 to 50 different names. For one package, use `package`.
 - Use the `latest` track with the prefix `v`.
-- Leave `assets` empty. Omit `packageDirectory` and `initialVersion`.
+- Leave `assets` empty. Omit `packageDirectory`.
+- For the first release, see [First npm release](#first-npm-release).
 
 In the owner's `npm` grant, use the same two fields. Other operations
 cannot have `packages`. The grant and the track must have the same names.
@@ -203,6 +201,9 @@ order of `wax.json`.
 Use a clean directory in each job. Pass the original `binding.json` and
 `notes.md` as artifacts. Provide `authority.json` independently from the
 credential owner. Keep its digest pinned in the trusted workflow.
+
+This section is for tracks without npm packages. For npm, see
+[First npm release](#first-npm-release).
 
 For a repository without tags or releases, set `"initialVersion": "0.1.0"`
 on the latest `v` track and `"firstRelease": true` on its owner-controlled
@@ -438,6 +439,49 @@ explicitly skipped the npm job or its upload step. Wax reads public Actions
 history without credentials. Private or unavailable history makes retries
 read-only. Wax waits up to 180 seconds between registry checks in total.
 On any nonzero exit, stop without uploading.
+
+#### First npm release
+
+The owner must create every package on npm first. GitHub cannot create
+it. npm's [staged publishing](https://docs.npmjs.com/staged-publishing/)
+leaves one version, `0.0.0-stage`. Wax calls this the placeholder.
+
+Wax reads the npm record of each package before the upload:
+
+| npm shows | Result |
+| --- | --- |
+| `latest` is the previous release | The package is free. This does not apply to the first release of a repository. |
+| Only `0.0.0-stage`, and `latest` is that version or absent | The package is free. |
+| The placeholder and any other version, also a deprecated or unpublished one | `conflict` |
+| 404 | Refused. Stderr says that the owner must create the package first. |
+
+Wax finds unpublished versions in the `time` field of the npm record. A
+placeholder record without that field is refused.
+
+**A new package in a repository with releases.** Create the package on npm.
+Then add its name to the track and to the grant. Do not set `initialVersion`
+or `firstRelease`. The other packages continue from the previous release.
+
+**The first release of a repository.** This works for one package and for a
+group:
+
+1. Create every package on npm.
+2. Set `initialVersion` in the track, for example `"initialVersion": "0.1.0"`.
+   Leave `assets` empty.
+3. The owner sets `"firstRelease": true` in the `npm` grant.
+4. Run `wax plan-track stable CHECKOUT "$POLICY"`. The `previous` output is
+   empty. Pass it on as an empty `PREVIOUS`. `VERSION` must be `initialVersion`.
+5. Continue with the normal npm steps.
+6. After the release, remove `initialVersion` and `firstRelease`. Wax refuses
+   the next release while they are still there.
+
+The repository must have no releases and no tags. This includes drafts if
+the token can see them. Wax checks this before it creates the tag, before
+each upload and before it creates the release. After the tag exists, Wax
+accepts only that tag on the release commit.
+
+On a retry, the placeholder means only that npm does not show the upload.
+The job history still decides whether an upload is permitted.
 
 #### Release a group
 
