@@ -61,6 +61,7 @@ priv struct Lab {
     priv reserved_sha: str = ""
     priv reserved_draft: str = ""
     priv first: bool = false
+    priv on_demand: Option<OnDemand> = .None
     priv npm_hash: str = ""
     priv group: Vec<GroupPackage> = []
     // Empty for the first release of a repository.

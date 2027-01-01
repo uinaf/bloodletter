@@ -82,6 +82,43 @@ release history, credentials, signatures or actual files offline.
 For a [group of npm packages](#name-a-group-of-npm-packages), `package` is
 empty and the result adds `packages` with all names.
 
+### Release on demand
+
+By default every push to `main` can release. If `main` moves before Wax
+creates the tag, Wax returns `superseded` and expects the newer push to
+release both changes.
+
+Some repositories release only from a chosen commit, for example one whose
+subject starts with `release:`. There the newer push releases nothing. Set
+`"onDemand": true` on the track. Wax then releases the planned commit even
+if `main` has newer commits. They wait for the next release.
+
+Just before the tag, Wax checks in this order:
+
+1. The latest release is still the one that the plan follows, and no newer
+   `v` tag exists. Otherwise the version or the notes can be wrong.
+2. `main` is the planned commit, or GitHub reports `main` as ahead of it
+   with that commit as the merge base.
+
+| Wax finds | Result |
+| --- | --- |
+| Both are true | The release goes ahead. |
+| `main` no longer contains the commit | `conflict` |
+| A newer release or tag, or this version's tag | `conflict` |
+| GitHub does not answer, or the answer is incomplete | `unresolved` |
+
+A refusal exits with 1 and creates no tag. All other checks stay the same.
+An on-demand track never returns `superseded`.
+
+- The track must be `latest`. Npm-only tracks cannot use `onDemand`, because
+  `reserve-npm` still expects the newest commit.
+- Serialize the whole workflow, from the plan to the release. Then a second
+  release commit is planned after the first release. Without this, the
+  second one is refused if the first release finishes after its plan.
+- The setting is in the release commit. `binding.json` gains a `previous`
+  field. Every job needs a Wax version that knows both. Older versions refuse
+  them.
+
 ### Plan from a checkout
 
 `wax plan-track stable CHECKOUT` compares GitHub's `wax.json` at the push
@@ -670,6 +707,7 @@ Run `wax publish-track "$POLICY" "$BINDING" "$PLAN"` as its own step.
 It writes `state` to `GITHUB_OUTPUT`.
 Only `complete` should start inspection and Homebrew updates. If the final read
 of `main` sees a newer commit, `superseded` exits successfully without publishing.
+A track that [releases on demand](#release-on-demand) checks ancestry instead.
 A push after that read can still leave the tag on the verified commit.
 
 </details>

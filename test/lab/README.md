@@ -80,6 +80,15 @@ with `expected reconcile`. For the first release, drop the version count in
 or let `decide_npm` ignore the job history when `p.first` is set (`expected
 reconcile`).
 
+Run `blood run -- on-demand` here for a track with `onDemand`. `main` moves
+before or after the last check, and the release commit still gets the tag.
+An ordinary track stays `superseded` without a comparison. Every refusal
+must leave no tag: a replaced `main`, a newer release or tag, a failed or
+partial read, a wrong binding, commit, workflow, policy or archive. For
+controls, remove one condition at a time from `contains_commit`,
+`still_next` or `valid_previous` and rebuild. Each must fail with
+`unexpected child state`.
+
 Run `blood run -- tap` here for the configured formula and cask lifecycles.
 The compiled Wax routes, prepares and stages each update in a local Git
 repository. The lab commits the staged file locally. A fake `gh` supplies

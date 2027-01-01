@@ -50,6 +50,37 @@ priv fn first_inventory(p: Plan, tagged: bool, current: Option<Release>, source:
         initial_releases(read_release(mut budget, source, "$base/releases?per_page=3", ["--fail"])?, retired, current)?
 }
 
+// Compare immutable IDs so that another branch movement cannot change the evidence.
+priv fn contains_commit(raw: str, oid: str) -> bool fails { std.json.Bad } {
+    let comparison = std.json.Cursor.new(raw)
+    if comparison.raw()?.len() != raw.trim().len() ||
+        !unambiguous(comparison, ["status", "base_commit", "merge_base_commit"])? ||
+        comparison.field("status")?.as_str()? != "ahead" { return false }
+    for key in ["base_commit", "merge_base_commit"] {
+        let commit = comparison.field(key)?
+        if !unambiguous(commit, ["sha"])? || commit.field("sha")?.as_str()? != oid { return false }
+    }
+    true
+}
+
+// The version and notes of an on-demand plan hold only while the release it
+// follows is the latest and no newer tag exists.
+priv fn still_next(p: Plan, previous: str, source: Source, mut budget: PublicationBudget) -> bool needs { Publisher } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let base = "repos/${p.repo}"
+    budget.trail.stage = .Source
+    let latest = std.json.decode<Predecessor>(read_release(mut budget, source, "$base/releases/latest", ["--fail"])?)?
+    if latest.tag_name != previous || !latest.immutable || latest.draft || latest.prerelease { return false }
+    let refs = std.json.Cursor.new(read_release(mut budget, source, "$base/git/matching-refs/tags/v", ["--fail"])?)
+    let found = false
+    while refs.next_elem()? is .Some(item) {
+        let name = item.field("ref")?.as_str()?
+        if !name.starts_with("refs/tags/v") { return false }
+        if name == "refs/tags/$previous" { found = true }
+        else if blocks_release(name[10..], stable_version(previous[1..])) { return false }
+    }
+    found
+}
+
 // Only the writer sees private drafts. Check the entire reviewed snapshot
 // against both inventory and detail before creating the successor tag.
 priv fn reservation_matches(p: Plan, r: Retirement, listed: Option<Release>, source: Source, mut budget: PublicationBudget) -> bool needs { Publisher } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {

@@ -199,3 +199,20 @@ test "a group can set a first version and excludes a single package, a directory
     assert selected(assets.replace(group, ""), "stable").is_some()
     assert selected(secondary.replace(group, ""), "stable").is_some()
 }
+
+test "only a latest track whose tag publish-track creates may release on demand" {
+    let text = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"onDemand":true,"title":"{tag}","notes":"From {sha}","manifest":"SUMS","assets":["tool.zip"],"package":"","destination":""}]}"#
+    let empty = text.replace("\"SUMS\"", "\"\"").replace("\"tool.zip\"", "")
+    let .Some(t) = selected(text, "stable") else { assert false; return }
+    assert t.onDemand ?? false
+    for good in [empty.clone(), text.replace("\"package\":\"\"", "\"package\":\"tool\""), text.replace("\"onDemand\":true", "\"onDemand\":false")] {
+        assert good != text && selected(good, "stable").is_some()
+    }
+    let secondary = text.replace("\"latest\":true", "\"latest\":false").replace("\"v\"", "\"tools/v\"")
+    assert selected(secondary.replace("\"onDemand\":true,", ""), "stable").is_some()
+    for bad in [secondary, empty.replace("\"package\":\"\"", "\"package\":\"tool\""), group_config().replace("\"latest\":true", "\"latest\":true,\"onDemand\":true"),
+        text.replace("\"onDemand\":true", "\"onDemand\":null"), text.replace("\"onDemand\":true", "\"onDemand\":\"true\""),
+        text.replace("\"onDemand\":true", "\"onDemand\":true,\"onDemand\":true")] {
+        assert selected(bad, "stable").is_none()
+    }
+}

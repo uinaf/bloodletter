@@ -17,10 +17,11 @@ priv struct Binding {
     priv notes: str
     priv recovery: Option<Recovery> = .None
     priv firstPolicy: Option<str> = .None
+    priv previous: Option<str> = .None
 }
 
 priv fn encode_binding(b: Binding) -> str {
-    let raw = std.json.encode(b).replace(",\"firstPolicy\":null", "")
+    let raw = std.json.encode(b).replace(",\"firstPolicy\":null", "").replace(",\"previous\":null", "")
     // Earlier v1 readers require exactly six fields. Keep those bytes for
     // ordinary releases; an actual recovery must fail on those readers.
     if b.recovery.is_none() { return raw.replace(",\"recovery\":null", "") }
@@ -56,8 +57,20 @@ priv fn valid_binding_fields(binding: Binding, config: str, notes: str) -> bool 
     if binding.firstPolicy is .Some(pin) {
         if !sha256_digest(pin) || binding.recovery.is_some() || (track.initialVersion ?? "") != version { return false }
     }
+    if !valid_previous(binding, track.onDemand ?? false) { return false }
     if stable_version(version).len() != 3 || resolved_assets(track, version).is_none() { return false }
     track.notes == "commits" || notes == expand_template(track, version, binding.sha)
+}
+
+// An on-demand plan names the release it follows, so the writer can tell
+// whether that is still the latest one.
+priv fn valid_previous(binding: Binding, on_demand: bool) -> bool {
+    let .Some(previous) = binding.previous else { return !on_demand }
+    if !on_demand { return false }
+    if binding.recovery is .Some(r) { return previous == r.previous }
+    if binding.firstPolicy.is_some() { return previous.is_empty() }
+    numeric_tag(previous) && stable_version(previous[1..]).len() == 3 &&
+        blocks_release(binding.tag, stable_version(previous[1..]))
 }
 
 priv fn expand_template(track: Track, version: str, sha: str) -> str {
@@ -76,11 +89,15 @@ priv fn pinned_binding(expected: str, prefix: str) -> Option<Binding> needs { Di
         if !sha256_digest(value.as_str()?) || keys.len() != 6 { return .None }
         keys.push("firstPolicy")
     }
+    if object.get_field("previous")? is .Some(value) {
+        let _ = value.as_str()?
+        keys.push("previous")
+    }
     if !exact_keys(object, keys)? { return .None }
     let b = std.json.decode<Binding>(raw)?
     if b.recovery is .Some(r) {
         if !exact_keys(object.field("recovery")?, ["policy", "tag", "previous"])? || !sha256_digest(r.policy) { return .None }
-    } else if keys.len() != 6 && b.firstPolicy.is_none() { return .None }
+    } else if object.get_field("recovery")?.is_some() { return .None }
     if !repository_name(b.repo) || b.sha.len() != 40 || !in_alphabet(b.sha, "0123456789abcdef") { return .None }
     .Some(move b)
 }

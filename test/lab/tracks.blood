@@ -9,6 +9,7 @@ priv fn track_trials() needs { Host } fails { std.sys.IoError, std.Malformed } {
     let library = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"Library {version}","notes":"Source {sha}","manifest":"","assets":[],"package":"@grove/fern","destination":""}]}"#
     track_trial("forge/mill", mill_config(true))?
     track_trial("forge/mill", mill_config(false))?
+    track_trial("forge/mill", mill_config(true).replace("\"latest\":true", "\"latest\":true,\"onDemand\":true"))?
     track_trial("grove/fern", library)?
 }
 
@@ -36,6 +37,8 @@ priv fn track_trial(repo: str, config: str) needs { Host } fails { std.sys.IoErr
         let file = "${h.dir}/binding.json"
         let binding = std.sys.Fs.read_text(file)?
         assert !binding.contains("\"recovery\"")
+        let on_demand = config.contains("\"onDemand\":true")
+        assert binding.contains("\"previous\":") == on_demand && binding.ends_with(",\"previous\":\"v1.2.3\"}") == on_demand
         assert binding.contains(digest(std.bytes.of_str(config))) && binding.contains(digest(std.bytes.of_str(notes)))
         let hash = digest(std.bytes.of_str(binding))
         assert std.sys.Fs.read_text("${h.dir}/output")?.ends_with("binding_digest=$hash\n")
@@ -55,7 +58,7 @@ priv fn track_trial(repo: str, config: str) needs { Host } fails { std.sys.IoErr
         std.sys.write_text("${h.dir}/remote.json", config.replace("\"version\":1", "\"version\":1,\"version\":1"))?
         assert std.sys.Process.run_status(cmd)?.stdout == "{\"state\":\"conflict\"}\n"
         if repo == "forge/mill" {
-            let secondary = config.replace("\"latest\":true", "\"latest\":false").replace("\"v\"", "\"pack/v\"").replace("\"commits\"", "\"Built from {sha}\"")
+            let secondary = config.replace("\"latest\":true", "\"latest\":false").replace(",\"onDemand\":true", "").replace("\"v\"", "\"pack/v\"").replace("\"commits\"", "\"Built from {sha}\"")
             std.sys.write_text("${h.dir}/remote.json", secondary)?
             cmd.args = ["bind-version", "stable", "2.3.4"]
             assert std.sys.Process.run_status(cmd)?.stdout == "{\"state\":\"usage\"}\n"

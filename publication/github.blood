@@ -117,7 +117,13 @@ priv fn start(p: Plan, base: str, owner: str, source: Source, mut budget: Public
         if head.object.sha.len() != 40 || !in_alphabet(head.object.sha, "0123456789abcdef") { return .Conflict }
         if head.object.sha != p.sha {
             if manual { return .Conflict }
-            return .Superseded
+            if p.previous.is_none() { return .Superseded }
+            // Later pages leave out the changed files, which can exceed a megabyte.
+            let path = "$base/compare/${p.sha}...${head.object.sha}?per_page=1&page=2"
+            if !contains_commit(read_release(mut budget, source, path, ["--fail"])?, p.sha)? {
+                std.sys.Stdio.eprintln("Main no longer contains ${p.sha}. ${p.tag} was not released.")
+                return .Conflict
+            }
         }
     }
     budget.trail.stage = .Write
@@ -306,7 +312,14 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source, mut budget: Publicat
             budget.trail.stage = .Source
             if !reservation_matches(p, r, retired, source, mut budget)? { return .Conflict }
         }
-        if source is .GitHub && remaining_reads(seen.len(), p.assets.len(), retries_left, p.first) > budget.remaining {
+        if p.previous is .Some(previous) {
+            // A first release and a recovery already checked every tag and release.
+            if source is .GitHub && !p.first && !p.recovering && !still_next(p, previous, source, mut budget)? {
+                std.sys.Stdio.eprintln("$previous is no longer the latest release, or a newer tag exists. ${p.tag} was not released. Start a new release to plan again.")
+                return .Conflict
+            }
+        }
+        if source is .GitHub && remaining_reads(seen.len(), p.assets.len(), retries_left, p.first, p.previous.is_some()) > budget.remaining {
             std.sys.Stdio.eprintln("phase=inventory reason=insufficient-read-budget attempt=${budget.attempt}")
             return .Conflict
         }
