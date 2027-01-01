@@ -35,6 +35,27 @@ If the version must remain unpublished, the credential owner can
 | Inspection returned `conflict` | Stop. Compare the binding, tag, tested bytes and signer with the registry evidence. |
 | GitHub finalization failed | Inspect the tag and GitHub release first. Keep the original upload and notes. |
 
+### A group stopped halfway
+
+Choose **Re-run failed jobs** in the original run. Keep all archives and
+`SHA512SUMS`. Do not build again. Wax checks each package on its own.
+
+| State of a package | What a retry does |
+| --- | --- |
+| npm has the tested archive | `complete`. Wax skips the upload. |
+| Its upload never started | `eligible`, when all earlier packages are on npm. |
+| It waits for an earlier package | `reconcile`. Stderr names that package. Solve that one first. |
+| Its upload may have started, and npm does not show it | `reconcile`. Wax never repeats this upload. |
+| npm has another archive | `conflict`. Stop. Do not replace the package. |
+
+If npm shows the uncertain package later, re-run the failed jobs again. The
+release then continues with the next package. GitHub keeps at most nine
+attempts that Wax can use.
+
+If npm never shows it, the group stays incomplete and has no GitHub release.
+Wax has no safe way past this yet. Keep the run and its artifacts, and decide
+by hand. Do not upload the archive, move the tag or create the release yourself.
+
 The [npm reference](reference.md#npm) lists the exact inputs and retry limits.
 In [Design 1.20.3](https://github.com/uinaf/wax/issues/51#issuecomment-8176879525),
 inspection timed out after a successful upload. The second attempt verified

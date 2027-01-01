@@ -13,12 +13,14 @@ priv fn npm_verify(args: Vec<str>, sha: str) -> u8 needs { std.sys.Fs, std.sys.S
         std.sys.Stdio.write_out(if std.sys.Fs.exists("proof.json")? { std.sys.Fs.read_text("proof.json")? } else { empty })?
         std.sys.write_text("release-verified", sha)?
     } else {
-        assert args == ["attestation", "verify", "payload/package.tgz", "--repo", "coast/atlas",
+        assert args == ["attestation", "verify", args[2].clone(), "--repo", "coast/atlas",
             "--bundle", "provenance.json", "--digest-alg", "sha512", "--source-ref", "refs/heads/main",
             "--source-digest", sha.clone(), "--signer-workflow", "coast/tools/.github/workflows/npm.yml",
             "--signer-digest", npm_signer(), "--format", "json"]
         assert std.sys.Fs.read_text("provenance.json")? == r#"{"fixture":true}"#
-        std.sys.Stdio.write_out(std.sys.Fs.read("statement.json")?)?
+        let single = args[2] == "payload/package.tgz"
+        assert single || args[2].starts_with("payload/grove-")
+        std.sys.Stdio.write_out(std.sys.Fs.read(if single { "statement.json" } else { "${args[2]}.json" })?)?
     }
     0
 }

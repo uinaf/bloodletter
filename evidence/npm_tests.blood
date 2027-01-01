@@ -389,7 +389,7 @@ priv layer GroupSource(move config: str): std.sys.Process needs { std.sys.Proces
     ..
 }
 
-test "npm commands refuse a group before they contact the registry or write" {
+test "npm commands check a group before they contact the registry or write" {
     let p = npm_example()
     let config = group_config()
     let policy = group_policy()
@@ -410,11 +410,20 @@ test "npm commands refuse a group before they contact the registry or write" {
         std.sys.write_text("payload/notes.md", "notes")?
         std.sys.write_text("authority.json", policy)?
         std.sys.write_text("output", "")?
-        for command in ["reserve-npm", "decide-npm", "inspect-npm", "finalize-npm"] {
+        let pins: Vec<str> = [text_digest(policy), text_digest(binding)]
+        for row in [("prepare-npm", ""), ("reserve-npm", ""), ("decide-npm", "moss"), ("inspect-npm", ""), ("inspect-npm", "moss"), ("finalize-npm", "")] {
+            let args: Vec<str> = [row.0.clone(), pins[0].clone(), pins[1].clone()]
+            if !row.1.is_empty() { args.push(row.1.clone()) }
             std.sys.Stdio.Capture.clear_stderr()
-            assert run([command.clone(), text_digest(policy), text_digest(binding)])? == .Conflict
-            assert std.sys.Stdio.Capture.stderr_text()?.contains("cannot publish a group")
+            assert run(args)? == .Conflict
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("SHA512SUMS is missing")
         }
+        assert run(["decide-npm", pins[0].clone(), pins[1].clone()])? == .Usage
+        for command in ["decide-npm", "inspect-npm"] { assert run([command.clone(), pins[0].clone(), pins[1].clone(), ""])? == .Usage }
+        for command in ["prepare-npm", "reserve-npm", "finalize-npm"] {
+            assert run([command.clone(), pins[0].clone(), pins[1].clone(), "moss"])? == .Usage
+        }
+        assert run(["prepare-npm"])? == .Usage
         assert std.sys.Fs.read_text("output")?.is_empty()
     }
 }

@@ -26,8 +26,10 @@ priv struct Job {
     priv run_attempt: u64
     priv head_sha: str
     priv status: str
-    priv conclusion: str
+    priv conclusion: Option<str>
     priv steps: Vec<JobStep>
+    // A missing field proves nothing, so keep it apart from null.
+    priv runner_id: std.json.Value = .Str { value: "missing" }
 }
 
 @derive(std.Json)
@@ -51,9 +53,9 @@ priv fn skipped_writer(attempt: Attempt, page: Jobs) -> bool {
     let skipped = false
     for job in page.jobs {
         if job.run_id != attempt.id || job.run_attempt != attempt.run_attempt ||
-            job.head_sha != attempt.head_sha || job.status != "completed" { return false }
+            job.head_sha != attempt.head_sha || job.status != "completed" || job.conclusion.is_none() { return false }
         if job.name == "publish" || job.name == "publish / publish" {
-            if skipped || job.conclusion != "skipped" || !job.steps.is_empty() { return false }
+            if skipped || (job.conclusion ?? "") != "skipped" || !job.steps.is_empty() { return false }
             skipped = true
         }
     }

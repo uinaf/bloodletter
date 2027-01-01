@@ -1,0 +1,74 @@
+namespace wax
+
+priv fn matrix_job(name: str, conclusion: str, rest: str) -> str {
+    "{\"name\":\"$name\",\"run_id\":42,\"run_attempt\":1,\"head_sha\":\"abc\",\"status\":\"completed\",\"conclusion\":$conclusion,$rest}"
+}
+
+priv fn unstarted(jobs: Vec<str>, package: str = "@a/b", group: bool = true) -> bool fails { std.json.Bad } {
+    let page = "{\"total_count\":${jobs.len()},\"jobs\":[${std.text.join(jobs, ",")}]}"
+    npm_skipped(std.json.decode<Jobs>(page)?, "42", 1, "abc", "npm", false, package, group)
+}
+
+priv fn upload_step(conclusion: str) -> str {
+    "\"steps\":[{\"name\":\"Set up\",\"conclusion\":\"failure\"},{\"name\":\"Publish tested npm archive\",\"conclusion\":\"$conclusion\"}]"
+}
+
+test "only the package's own job proves that its upload never started" {
+    let none = "\"steps\":[]"
+    for name in ["npm (@a/b)", "release / npm (@a/b)"] {
+        let skipped = matrix_job(name, "\"skipped\"", none)
+        let stopped = matrix_job(name, "\"failure\"", upload_step("skipped"))
+        for good in [skipped.clone(), stopped.clone()] {
+            assert unstarted([good.clone()])?
+            // An unfinished or uploaded neighbor proves nothing in either direction.
+            assert unstarted([matrix_job("npm (@a/bc)", "null", none).replace("completed", "queued"), good.clone(),
+                matrix_job("npm (@a/c)", "\"failure\"", upload_step("failure"))])?
+            assert !unstarted([good.clone(), good.clone()])?
+            assert !unstarted([good.clone(), matrix_job("npm", "\"skipped\"", none)])?
+            assert !unstarted([good.clone()], "@a/bc")?
+            assert !unstarted([good.clone()], "a/b")?
+            for bad in [good.replace("abc", "def"), good.replace("42", "43"), good.replace("completed", "in_progress")] { assert !unstarted([bad.clone()])? }
+        }
+        for bad in [matrix_job(name, "\"failure\"", upload_step("failure")), matrix_job(name, "\"failure\"", upload_step("success")),
+            matrix_job(name, "\"failure\"", none), matrix_job(name, "\"success\"", upload_step("skipped")), matrix_job(name, "null", none)] {
+            assert !unstarted([bad.clone()])?
+        }
+    }
+    assert !unstarted([])?
+}
+
+test "a cancelled matrix job counts only without a runner" {
+    let job = matrix_job("npm (@a/b)", "\"cancelled\"", "\"steps\":[],\"runner_id\":null")
+    for group in [true, false] {
+        assert unstarted([job.clone()], "@a/b", group)?
+        assert unstarted([job.replace("null", "0")], "@a/b", group)?
+        for bad in [job.replace("null", "7"), job.replace(",\"runner_id\":null", ""), job.replace("null", "\"0\""), job.replace("null", "false"),
+            job.replace("[]", "[{\"name\":\"Set up\",\"conclusion\":\"cancelled\"}]"), job.replace("cancelled", "failure"),
+            job.replace("npm (@a/b)", "npm"), job.replace("npm (@a/b)", "npm (@a/bc)")] {
+            assert !unstarted([bad.clone()], "@a/b", group)?
+        }
+    }
+}
+
+test "the plain npm job covers a group only when the whole matrix was skipped" {
+    for name in ["npm", "release / npm"] {
+        assert unstarted([matrix_job(name, "\"skipped\"", "\"steps\":[]")])?
+        let stopped = matrix_job(name, "\"failure\"", upload_step("skipped"))
+        assert !unstarted([stopped.clone()])?
+        assert unstarted([stopped.clone()], "@a/b", false)?
+    }
+}
+
+test "the tag and release jobs of a group prove that their own write never started" {
+    for row in [("tag", "Reserve npm tag"), ("github", "Finalize npm release")] {
+        for name in [row.0.clone(), "release / ${row.0}"] {
+            for group in [true, false] {
+                for step in ["skipped", "failure", "success"] {
+                    let job = matrix_job(name, "\"failure\"", upload_step(step).replace("Publish tested npm archive", row.1))
+                    let page = "{\"total_count\":1,\"jobs\":[$job]}"
+                    assert npm_skipped(std.json.decode<Jobs>(page)?, "42", 1, "abc", row.0, false, "", group) == (step == "skipped")
+                }
+            }
+        }
+    }
+}

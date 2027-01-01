@@ -107,7 +107,7 @@
           },
           "package": { "anyOf": [{ "const": "" }, { "$ref": "#/$defs/packageName" }] },
           "packages": {
-            "description": "npm packages released together under one version. Leave package empty. Publishing a group is not supported yet.",
+            "description": "npm packages released together under one version. Leave package empty. Wax uploads a package after the packages it depends on, and otherwise keeps this order.",
             "type": "array", "minItems": 2, "maxItems": 50, "uniqueItems": true,
             "items": { "$ref": "#/$defs/packageName" }
           },

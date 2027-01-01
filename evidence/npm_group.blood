@@ -1,0 +1,164 @@
+namespace wax
+
+priv struct NpmPackage { priv name: str, priv file: str, priv hash: str }
+
+priv enum NpmManifest {
+    Refused { reason: str }
+    Ready { name: str, needs: Vec<str> }
+}
+
+priv fn npm_single(p: Npm) -> NpmPackage {
+    NpmPackage { name: npm_name(p), file: p.file.clone(), hash: p.hash.clone() }
+}
+
+// The registry and provenance checks read one archive at a time.
+priv fn npm_item(p: Npm, item: NpmPackage) -> Npm {
+    let one = p.clone()
+    one.package = item.name.clone()
+    one.file = item.file.clone()
+    one.hash = item.hash.clone()
+    one
+}
+
+priv fn npm_repository(text: str, repo: str) -> bool fails { std.json.Bad } {
+    let pkg = std.json.Cursor.new(text)
+    if !unambiguous(pkg, ["repository"])? { return false }
+    let .Some(source) = pkg.get_field("repository")? else { return false }
+    if !unambiguous(source, ["url"])? { return false }
+    let .Some(field) = source.get_field("url")? else { return false }
+    let url = field.as_str()?
+    // npm compares the exact repository name, including its case.
+    for prefix in ["", "git+"] {
+        for suffix in ["", ".git"] { if url == "${prefix}https://github.com/$repo$suffix" { return true } }
+    }
+    false
+}
+
+// Reasons never repeat text from an archive: a job log can interpret it.
+priv fn npm_group_manifest(text: str, p: Npm, names: Vec<str>) -> NpmManifest fails { std.json.Bad } {
+    let pkg = std.json.Cursor.new(text)
+    let sections: Vec<str> = ["dependencies", "optionalDependencies", "peerDependencies"]
+    if !unambiguous(pkg, ["name"])? || !unambiguous(pkg, sections)? { return .Refused { reason: "package.json repeats a key" } }
+    let name = pkg.field("name")?.as_str()?
+    if !names.contains(name) { return .Refused { reason: "the track does not name this package" } }
+    if !npm_manifest(text, name, p.version)? {
+        return .Refused { reason: "$name needs version ${p.version}, public access and the npm registry" }
+    }
+    // npm refuses to publish a private package, which would stop the group halfway.
+    if !unambiguous(pkg, ["private"])? { return .Refused { reason: "package.json repeats a key" } }
+    if pkg.get_field("private")? is .Some(field) {
+        let private = field.as_bool() catch { std.json.Bad { .. } => true }
+        if private { return .Refused { reason: "$name is private" } }
+    }
+    if !npm_repository(text, p.repo)? {
+        return .Refused { reason: "$name needs repository.url https://github.com/${p.repo}" }
+    }
+    let needs: Vec<str> = []
+    for section in sections {
+        let .Some(entries) = pkg.get_field(section)? else { continue }
+        if !unambiguous(entries, names)? { return .Refused { reason: "$name repeats a package in $section" } }
+        while entries.next_field()? is .Some(field) {
+            let range = field.value.as_str()?
+            for other in names {
+                if range == "npm:$other" || range.starts_with("npm:$other@") {
+                    return .Refused { reason: "$name has an alias for $other in $section" }
+                }
+                if !field.key_eq(other) { continue }
+                if range != p.version { return .Refused { reason: "$name needs $other at exactly ${p.version} in $section" } }
+                if !needs.contains(other) { needs.push(other.clone()) }
+            }
+        }
+    }
+    .Ready { name, needs }
+}
+
+// Keep the order of wax.json where dependencies allow it. Empty means a cycle.
+priv fn npm_order(names: Vec<str>, needs: Map<str, Vec<str>>) -> Vec<str> {
+    let order: Vec<str> = []
+    while order.len() < names.len() {
+        let before = order.len()
+        for name in names {
+            if order.contains(name) { continue }
+            let ready = true
+            for other in needs.lookup(name) ?? [] { if !order.contains(other) { ready = false } }
+            if ready {
+                order.push(name.clone())
+                break
+            }
+        }
+        if order.len() == before { return [] }
+    }
+    order
+}
+
+priv fn npm_refused(reason: str) -> Option<Vec<NpmPackage>> needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("npm packages refused: $reason.")
+    .None
+}
+
+priv fn npm_manifest_text(file: str) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    let text = command("tar", ["-xOzf", file.clone(), "package/package.json"]) catch {
+        std.sys.Nonzero { .. } => return .None,
+        _ => ?,
+    }
+    .Some(text)
+}
+
+priv fn npm_group(p: Npm, names: Vec<str>) -> Option<Vec<NpmPackage>> needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let sums = "payload/SHA512SUMS"
+    let waiting = Set.new<str>()
+    let listed = false
+    for entry in std.sys.Fs.list("payload")? {
+        let lower = std.text.ascii_lower_str(entry.name)
+        if entry.name == "SHA512SUMS" { listed = entry.kind == .File }
+        if !lower.ends_with(".tgz") && !lower.ends_with(".tar") && !lower.ends_with(".tar.gz") { continue }
+        if entry.kind != .File { return npm_refused("payload has an archive that is not a regular file") }
+        let _ = waiting.insert(entry.name.clone())
+    }
+    if !listed || !npm_archive(sums, p.hash)? { return npm_refused("SHA512SUMS is missing or does not match DIGEST") }
+    let archives: Vec<NpmPackage> = []
+    for row in std.sys.Fs.read_text(sums)?.lines() {
+        let parts = row.split("  ")
+        if parts.len() != 2 || parts[0].len() != 128 || !in_alphabet(parts[0], "0123456789abcdef") ||
+            !leaf(parts[1]) || !parts[1].ends_with(".tgz") { return npm_refused("SHA512SUMS has an invalid line") }
+        if !waiting.remove(parts[1]) { return npm_refused("${parts[1]} is listed twice or missing from payload") }
+        archives.push(NpmPackage { name: "", file: "payload/${parts[1]}", hash: parts[0].clone() })
+    }
+    if !waiting.is_empty() { return npm_refused("payload has an archive that SHA512SUMS does not list") }
+    let found = Map.new<str, NpmPackage>()
+    let needs = Map.new<str, Vec<str>>()
+    for archive in archives {
+        let file = archive.file.clone()
+        if !npm_archive(file, archive.hash)? { return npm_refused("$file does not match SHA512SUMS") }
+        let .Some(text) = npm_manifest_text(file)? else { return npm_refused("$file has no readable package.json") }
+        let checked = npm_group_manifest(text, p, names) catch {
+            std.json.Bad { .. } => return npm_refused("$file has an invalid package.json"),
+        }
+        match checked {
+            .Refused { reason } => return npm_refused("$file: $reason"),
+            .Ready { name, needs: others } => {
+                if found.contains(name) { return npm_refused("two archives contain $name") }
+                needs.insert(name.clone(), others.clone())
+                found.insert(name.clone(), NpmPackage { name: name.clone(), file, hash: archive.hash.clone() })
+            },
+        }
+    }
+    for name in names { if !found.contains(name) { return npm_refused("no archive contains $name") } }
+    let order = npm_order(names, needs)
+    if order.is_empty() { return npm_refused("the packages depend on each other in a cycle") }
+    let result: Vec<NpmPackage> = []
+    for name in order { if found.lookup(name) is .Some(item) { result.push(item) } }
+    .Some(result)
+}
+
+// A release is a list of packages in upload order. A single package is a list of one.
+priv fn npm_packages(p: Npm) -> Option<Vec<NpmPackage>> needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+    if p.packages is .Some(names) { return npm_group(p, names)? }
+    let item = npm_single(p)
+    if !npm_archive(item.file, item.hash)? { return npm_refused("${item.file} does not match DIGEST") }
+    let text = command("tar", ["-xOzf", item.file.clone(), "package/package.json"])?
+    if !npm_manifest(text, item.name, p.version)? {
+        return npm_refused("${item.file} needs the approved name, version ${p.version}, public access and the npm registry")
+    }
+    .Some([item])
+}

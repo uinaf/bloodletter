@@ -1,23 +1,33 @@
 namespace wax
 
-priv fn npm_skipped(page: Jobs, run: str, n: u64, sha: str, writer: str = "npm", after_archive: bool = false) -> bool {
+priv fn npm_unassigned(job: Job) -> bool {
+    (job.conclusion ?? "") == "cancelled" && job.steps.is_empty() &&
+        (job.runner_id.is_null() || (job.runner_id.as_u64() ?? 1) == 0)
+}
+
+// The upload job of a package is `npm` or the matrix job `npm (PACKAGE)`.
+// Jobs of other packages prove nothing about this one.
+priv fn npm_skipped(page: Jobs, run: str, n: u64, sha: str, writer: str = "npm", after_archive: bool = false, package: str = "", group: bool = false) -> bool {
     if page.total_count != page.jobs.len() { return false }
     let step_name = if writer == "tag" { "Reserve npm tag" } else if writer == "github" { "Finalize npm release" } else { "Publish tested npm archive" }
     let found = false
     let collapsed = false
     let nested = false
     for job in page.jobs {
+        let conclusion = job.conclusion ?? ""
         if job.name.starts_with("release / ") { nested = true }
+        let own = !package.is_empty() && (job.name == "npm ($package)" || job.name == "release / npm ($package)")
         if (writer != "npm" || after_archive) && job.name == "release" {
-            if job.conclusion != "skipped" || !job.steps.is_empty() { return false }
+            if conclusion != "skipped" || !job.steps.is_empty() { return false }
             collapsed = true
-        } else if job.name != "release / $writer" && job.name != writer { continue }
+        } else if !own && job.name != "release / $writer" && job.name != writer { continue }
         if found || "${job.run_id}" != run || job.run_attempt != n || job.head_sha != sha || job.status != "completed" { return false }
-        if job.conclusion == "skipped" && job.steps.is_empty() {
+        if (conclusion == "skipped" && job.steps.is_empty()) || (own && npm_unassigned(job)) {
             found = true
             continue
         }
-        if job.conclusion != "failure" { return false }
+        // Upload jobs of a group share the plain name only when its whole matrix was skipped.
+        if conclusion != "failure" || (group && writer == "npm" && !own) { return false }
         for step in job.steps {
             if step.name != step_name { continue }
             if found || (step.conclusion ?? "") != "skipped" { return false }
@@ -52,7 +62,7 @@ priv fn npm_skips(p: Npm, run: str, attempt: str, writer: str) -> bool needs { s
             std.sys.Stdio.eprintln("Job history for attempt $n: HTTP ${response.after}")
             return false
         }
-        if !npm_skipped(std.json.decode<Jobs>(response.before)?, run, n, p.sha, writer, p.after_archive) { return false }
+        if !npm_skipped(std.json.decode<Jobs>(response.before)?, run, n, p.sha, writer, p.after_archive, p.package, p.packages.is_some()) { return false }
     }
     true
 }
@@ -70,23 +80,39 @@ priv fn npm_status(p: Npm, name: str) -> Outcome needs { std.sys.Process, std.sy
     }
 }
 
-priv fn decide_npm(p: Npm, name: str) -> Outcome needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
-    let state = npm_status(p, name)?
+priv fn decide_npm(p: Npm, items: Vec<NpmPackage>, at: u64) -> Outcome needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+    let name = items[at].name.clone()
+    let one = npm_item(p, items[at])
+    let state = npm_status(one, name)?
     let waits = npm_waits()
     let used = 0u64
     while state == .Wait && used < waits.len() {
         npm_delay(waits[used])?
         used += 1
-        state = npm_status(p, name)?
+        state = npm_status(one, name)?
     }
     if state == .Wait { return .Unresolved }
     if state != .Eligible { return state }
     // Historical verification can confirm published bytes but cannot authorize an upload.
     if p.grant.is_none() { return .Conflict }
+    // Earlier packages get at most 30 seconds together: 2+4+8+16, or one wait of 30.
+    let limit = std.num.min(if used < 4 { 4u64 } else { used + 1 }, waits.len())
+    for i in 0..at {
+        let earlier = npm_item(p, items[i])
+        let ready = npm_status(earlier, items[i].name)?
+        while (ready == .Eligible || ready == .Wait) && used < limit {
+            npm_delay(waits[used])?
+            used += 1
+            ready = npm_status(earlier, items[i].name)?
+        }
+        if ready == .Complete { continue }
+        std.sys.Stdio.eprintln("Nothing was uploaded for $name in this attempt. It waits for ${items[i].name}, which npm does not show with the tested archive.")
+        return if ready == .Eligible || ready == .Wait { .Reconcile } else { ready }
+    }
     let run = std.sys.Env.var("GITHUB_RUN_ID") ?? ""
     let attempt = std.sys.Env.var("GITHUB_RUN_ATTEMPT") ?? ""
     let reserved = std.sys.Env.var("RESERVED_ATTEMPT") ?? ""
-    let allowed = npm_history(p, run, attempt, reserved) catch {
+    let allowed = npm_history(one, run, attempt, reserved) catch {
         std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("Cannot read job history: $path"); false },
         std.sys.Nonzero { output } => { std.sys.Stdio.eprintln(output.stderr); false },
         std.json.Bad { .. } => { std.sys.Stdio.eprintln("Invalid job history"); false },
@@ -95,7 +121,7 @@ priv fn decide_npm(p: Npm, name: str) -> Outcome needs { std.sys.Process, std.sy
     std.sys.Stdio.eprintln("Checking the original npm publication without repeating it")
     for i in used..waits.len() {
         npm_delay(waits[i])?
-        let result = npm_status(p, name)?
+        let result = npm_status(one, name)?
         if result != .Eligible && result != .Wait { return result }
     }
     .Reconcile

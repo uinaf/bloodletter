@@ -1,0 +1,79 @@
+namespace wax
+
+priv fn group_manifest() -> str {
+    r#"{"name":"@org/kit","version":"2.0.0","publishConfig":{"access":"public"},"repository":{"type":"git","url":"git+https://github.com/Org/Tool.git"},"dependencies":{"left":"^1.0.0","@org/core":"2.0.0"},"peerDependencies":{"moss":"2.0.0"},"optionalDependencies":{"@org/core":"2.0.0"},"devDependencies":{"@org/kit-extra":"*"}}"#
+}
+
+priv fn group_names() -> Vec<str> { ["@org/kit-extra", "@org/kit", "moss", "@org/core"] }
+
+priv fn refusal(text: str) -> str fails { std.json.Bad } {
+    match npm_group_manifest(text, npm_example(), group_names())? {
+        .Refused { reason } => reason.clone(),
+        .Ready { .. } => "",
+    }
+}
+
+test "a group manifest lists the packages it needs and ignores the others" {
+    let .Ready { name, needs } = npm_group_manifest(group_manifest(), npm_example(), group_names())? else { assert false; return }
+    assert name == "@org/kit" && needs == ["@org/core", "moss"]
+}
+
+test "a group manifest needs exact versions of the other packages" {
+    let text = group_manifest()
+    for range in ["^2.0.0", "1.9.9", "*", "workspace:*", "=2.0.0", "2.0.0 "] {
+        for entry in ["\"peerDependencies\":{\"moss\":", "\"dependencies\":{\"left\":\"^1.0.0\",\"@org/core\":", "\"optionalDependencies\":{\"@org/core\":"] {
+            let bad = text.replace("$entry\"2.0.0\"", "$entry\"$range\"")
+            assert bad != text && refusal(bad)?.contains("at exactly 2.0.0")
+        }
+    }
+    for alias in ["npm:moss@1.0.0", "npm:moss", "npm:@org/core@2.0.0"] {
+        assert refusal(text.replace("^1.0.0", alias))?.contains("alias")
+    }
+    assert refusal(text.replace("^1.0.0", "npm:moss-other@1.0.0"))?.is_empty()
+    assert refusal(text.replace("2.0.0\",\"publish", "2.0.1\",\"publish"))?.contains("version 2.0.0")
+    assert refusal(text.replace("@org/kit\",\"version", "@org/kit2\",\"version"))?.contains("does not name")
+}
+
+test "a group manifest refuses repeated keys" {
+    let text = group_manifest()
+    for bad in [text.replace("{\"name\"", "{\"name\":\"moss\",\"name\""), text.replace("\"dependencies\"", "\"dependencies\":{},\"dependencies\""),
+        text.replace("{\"moss\"", "{\"moss\":\"1.0.0\",\"moss\""), text.replace("{\"moss\"", "{\"mos\\u0073\":\"1.0.0\",\"moss\"")] {
+        assert bad != text && refusal(bad)?.contains("repeats")
+    }
+    for bad in [text.replace("\"repository\"", "\"repository\":{},\"repository\""), text.replace("\"type\":\"git\"", "\"url\":\"x\"")] {
+        assert bad != text && refusal(bad)?.contains("repository.url")
+    }
+}
+
+test "a group manifest refuses a private package" {
+    let text = group_manifest()
+    for bad in ["true", "\"true\"", "1"] {
+        assert refusal(text.replace("{\"name\"", "{\"private\":$bad,\"name\""))?.contains("is private")
+    }
+    assert refusal(text.replace("{\"name\"", "{\"private\":false,\"private\":true,\"name\""))?.contains("repeats")
+    assert refusal(text.replace("{\"name\"", "{\"private\":false,\"name\""))?.is_empty()
+}
+
+test "repository.url names exactly this GitHub repository" {
+    let text = group_manifest()
+    let url = "git+https://github.com/Org/Tool.git"
+    for good in ["https://github.com/Org/Tool", "https://github.com/Org/Tool.git", "git+https://github.com/Org/Tool"] {
+        assert npm_repository(text.replace(url, good), "Org/Tool")?
+    }
+    for bad in ["https://github.com/Org/Tools", "https://github.com/org/tool", "https://github.com/Other/Tool", "https://github.com/Org/Tool/",
+        "http://github.com/Org/Tool", "https://example.org/Org/Tool", "https://github.com/Org/Tool.git.git", ""] {
+        assert !npm_repository(text.replace(url, bad), "Org/Tool")?
+    }
+    assert !npm_repository("{}", "Org/Tool")?
+}
+
+test "upload order follows dependencies, keeps the configured order otherwise and refuses a cycle" {
+    let needs = Map.new<str, Vec<str>>()
+    assert npm_order(["c", "b", "a"], needs) == ["c", "b", "a"]
+    needs.insert("c", ["b"])
+    needs.insert("b", ["a"])
+    assert npm_order(["c", "b", "x", "a"], needs) == ["x", "a", "b", "c"]
+    needs.insert("a", ["c"])
+    assert npm_order(["c", "b", "x", "a"], needs).is_empty()
+    assert npm_order(["y"], { let own = Map.new<str, Vec<str>>(); own.insert("y", ["y"]); own }).is_empty()
+}

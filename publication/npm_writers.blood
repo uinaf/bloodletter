@@ -29,22 +29,32 @@ priv fn confirm_reservation(p: Npm) -> Outcome needs { std.sys.Process, std.sys.
 }
 
 priv fn reserve_npm(p: Npm, run: str, attempt: str, output: str) -> Outcome needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+    let items: Vec<NpmPackage> = [npm_single(p)]
+    if p.packages.is_some() {
+        let .Some(group) = npm_packages(p)? else { return .Conflict }
+        items = group
+    }
     let base = "repos/${p.repo}"
     let tag = "v${p.version}"
     let latest = std.json.decode<Predecessor>(get("$base/releases/latest")?)?
     if !latest.immutable || latest.draft || latest.prerelease || latest.tag_name != p.previous { return .Conflict }
     let commit = std.json.Cursor.new(get("$base/commits/${p.sha}")?)
     if commit.field("sha")?.as_str()? != p.sha || !commit.field("commit")?.field("verification")?.field("verified")?.as_bool()? { return .Conflict }
-    let name = npm_name(p)
-    let state = npm_status(p, name)?
-    for delay in ["2", "4", "8"] {
-        if state != .Wait { break }
-        npm_delay(delay)?
-        state = npm_status(p, name)?
+    let waits = ["2", "4", "8"]
+    let used = 0u64
+    for item in items {
+        let one = npm_item(p, item)
+        let state = npm_status(one, item.name)?
+        while state == .Wait && used < waits.len() {
+            npm_delay(waits[used])?
+            used += 1
+            state = npm_status(one, item.name)?
+        }
+        if state == .Eligible { continue }
+        std.sys.Stdio.eprintln("${item.name}@${p.version} is not confirmed free on npm. No tag was created.")
+        if state == .Wait { return .Unresolved }
+        return if state == .Complete { .Conflict } else { state }
     }
-    if state == .Wait { return .Unresolved }
-    if state == .Complete { return .Conflict }
-    if state != .Eligible { return state }
     let refs = std.json.Cursor.new(get("$base/git/matching-refs/tags/$tag")?)
     while refs.next_elem()? is .Some(item) {
         if item.field("ref")?.as_str()? == "refs/tags/$tag" {

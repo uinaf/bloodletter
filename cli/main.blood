@@ -67,31 +67,25 @@ priv fn run(args: Vec<str>) -> Outcome needs { Digests, std.sys.Env, std.sys.Std
         (args.len() == 4 && (args[0] == "publish-track" || args[0] == "inspect-track")) { return track_operation(args)? }
     if args.len() == 3 && args[0] == "bind-version" { return bind_version(args[1], args[2])? }
     if !args.is_empty() && (args[0] == "plan-version" || args[0] == "plan-notes") { return version_plan(args)? }
-    if (args.len() == 1 || args.len() == 3) && (args[0] == "inspect-npm" || args[0] == "reserve-npm" ||
-        args[0] == "finalize-npm" || args[0] == "decide-npm") {
+    let named = args.len() == 4 && !args[3].is_empty() && (args[0] == "decide-npm" || args[0] == "inspect-npm")
+    if (args.len() == 1 || args.len() == 3 || named) && (args[0] == "inspect-npm" || args[0] == "reserve-npm" ||
+        args[0] == "finalize-npm" || args[0] == "decide-npm" || args[0] == "prepare-npm") {
+        let writer = args[0] == "reserve-npm" || args[0] == "finalize-npm"
         let p = npm_inputs()
-        if args.len() == 3 {
-            let .Some(rules) = delivery_rules("npm", args[1], args[2])? else { return .Conflict }
-            if rules.track.packages.is_some() {
-                std.sys.Stdio.eprintln("Wax cannot publish a group of npm packages yet.")
-                return .Conflict
-            }
+        if args.len() > 1 {
+            // Preparation runs before an archive track has its GitHub release.
+            let .Some(rules) = delivery_rules("npm", args[1], args[2], args[0] != "prepare-npm")? else { return .Conflict }
             p.after_archive = !rules.track.assets.is_empty()
-            if p.after_archive && args[0] != "decide-npm" && args[0] != "inspect-npm" { return .Conflict }
+            if p.after_archive && writer { return .Conflict }
             p.title = .Some(track_title(rules.track, "v${p.version}", p.sha))
+            p.packages = rules.track.packages.clone()
             p.grant = .Some(rules.grant)
-        } else if args[0] != "inspect-npm" && args[0] != "decide-npm" {
+        } else if writer || args[0] == "prepare-npm" {
             return .Usage
         }
-        if args[0] == "inspect-npm" { return npm_inspection(p, .Inspect)? }
-        if args[0] != "decide-npm" { return npm_writer(p, args[0] == "reserve-npm")? }
-        let state = npm_inspection(p, .Decide)?
-        if (state == .Eligible || state == .Complete) && std.sys.Env.var("GITHUB_OUTPUT") is .Some(path) {
-            let fd = std.sys.Fs.open(path, .Append)?
-            defer std.sys.Fs.close(move fd)?
-            std.sys.Fs.write_all(fd, "state=${state_name(state)}\n")?
-        }
-        return state
+        if writer { return npm_writer(p, args[0] == "reserve-npm")? }
+        let phase: NpmPhase = if args[0] == "prepare-npm" { .Prepare } else if args[0] == "decide-npm" { .Decide } else { .Inspect }
+        return npm_inspection(p, phase, if named { args[3] } else { "" })?
     }
     if args.len() >= 4 && args[0] == "inspect-ghcr" {
         return inspect_ghcr(args[1], args[2], args.slice(3, args.len()))?
@@ -194,9 +188,10 @@ Check a release:
   verify-track POLICY BINDING PLAN [--historical]   Verify outside Actions
   verify OWNER/REPO TAG COMMIT CHECKSUMS ARCHIVE...
   inspect                       Compare with verified.json in this directory
-  inspect-npm [POLICY BINDING]  Check payload/package.tgz and provenance
+  inspect-npm [POLICY BINDING [PACKAGE]]  Check one package or all, with provenance
+  prepare-npm POLICY BINDING    Check the npm archives and list packages in upload order
   reserve-npm POLICY BINDING    Reserve the npm tag on a signed main push
-  decide-npm POLICY BINDING     Check whether the reserved npm version can be uploaded
+  decide-npm POLICY BINDING [PACKAGE]   Check whether one package can be uploaded; a group needs PACKAGE
   decide-npm                    Confirm an existing publication only
   finalize-npm POLICY BINDING   Publish GitHub notes after verifying npm provenance
   inspect-ghcr OWNER/IMAGE DIGEST TAG...
@@ -220,6 +215,7 @@ Inputs, credentials and recovery: https://github.com/uinaf/wax#readme
 priv fn diagnostic(args: Vec<str>, state: Outcome) -> str {
     if state == .Usage { return "Check the arguments and environment. Run wax --help." }
     if args.is_empty() { return "" }
+    if args[0] == "prepare-npm" && state == .Conflict { return "Check the binding, grant, archives and package.json files. Nothing was written to GitHub or npm." }
     if args[0] == "inspect-npm" {
         if state == .Unresolved {
             return "Check the original inputs and restore access to GitHub and npm before inspecting again. Do not repeat the upload."
