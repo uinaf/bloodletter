@@ -84,8 +84,11 @@ Run `blood run -- on-demand` here for a track with `onDemand`. `main` moves
 before or after the last check, and the release commit still gets the tag.
 An ordinary track stays `superseded` without a comparison. Every refusal
 must leave no tag: a replaced `main`, a newer release or tag, a failed or
-partial read, a wrong binding, commit, workflow, policy or archive. For
-controls, remove one condition at a time from `contains_commit`,
+partial read, a wrong binding, commit, workflow, policy or archive. All
+trials run once on a push and once on a manual run. A manual run without
+`onDemand` still needs the approval branch. The `planner` group plans manual
+runs. The `npm`, `tap` and `recovery` groups also repeat their trials on
+one. For controls, remove one condition at a time from `contains_commit`,
 `still_next` or `valid_previous` and rebuild. Each must fail with
 `unexpected child state`.
 

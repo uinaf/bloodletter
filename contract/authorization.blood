@@ -29,7 +29,7 @@ priv struct OwnerPolicy {
 priv fn valid_grant(g: Grant) -> bool {
     if !repository_name(g.repo) || g.repositoryId == 0 || !leaf(g.track) || !leaf(g.workflow) ||
         !g.workflow.ends_with(".yml") || (g.event != "push" && g.event != "workflow_dispatch") { return false }
-    if g.firstRelease.is_some() && (g.event != "push" || (g.operation != "publish" && g.operation != "empty" && g.operation != "npm")) { return false }
+    if g.firstRelease.is_some() && (g.manualBranch.is_some() || (g.operation != "publish" && g.operation != "empty" && g.operation != "npm")) { return false }
     if g.manualBranch is .Some(branch) {
         if g.event != "workflow_dispatch" || (g.operation != "publish" && g.operation != "empty") ||
             !leaf(branch) || branch == "main" || branch == "HEAD" || branch.contains("..") ||
@@ -37,7 +37,7 @@ priv fn valid_grant(g: Grant) -> bool {
     }
     if g.retirement is .Some(r) {
         if r.previous.is_empty() != (g.firstRelease ?? false) { return false }
-        if g.event != "push" || (g.operation != "publish" && g.operation != "empty") ||
+        if g.manualBranch.is_some() || (g.operation != "publish" && g.operation != "empty") ||
             !valid_retirement(g.repo, r) || !configured_retirement(r, g.operation) { return false }
     }
     if !g.signer.is_empty() {
@@ -119,9 +119,18 @@ priv fn same_packages(g: Grant, track: Track) -> bool {
     true
 }
 
+// A manual run has two forms. An on-demand track releases its own commit from
+// main. Any other track can only publish a commit that a second branch approves.
+priv fn manual_matches(g: Grant, track: Track) -> bool {
+    if track.onDemand ?? false { return g.manualBranch.is_none() }
+    g.event != "workflow_dispatch" || (g.operation != "formula" && g.operation != "cask" && g.operation != "npm" &&
+        g.retirement.is_none() && !(g.firstRelease ?? false))
+}
+
 priv fn matching_grant(policy: OwnerPolicy, track: Track, repo: str, id: str, operation: str) -> Option<Grant> {
     for g in policy.grants {
         if g.operation != operation || g.repo != repo || "${g.repositoryId}" != id || g.track != track.name { continue }
+        if !manual_matches(g, track) { return .None }
         if operation == "npm" && !same_packages(g, track) { return .None }
         if operation == "empty" && !package_names(track.package, track.packages).is_empty() { return .None }
         if (g.retirement.is_some() || (g.firstRelease ?? false)) && !track.latest { return .None }

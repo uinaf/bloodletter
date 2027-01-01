@@ -121,7 +121,7 @@ priv fn tap_run(cmd: std.sys.Command, mode: str, extra: Vec<str>, want: str, out
     let trial = cmd.clone()
     trial.args[1] = mode.clone()
     let env = trial.env.clone() ?? []
-    for item in extra { env.push(item.clone()) }
+    for item in extra { env = changed_env(env, item) }
     trial.env = .Some(move env)
     std.sys.write_text("${cmd.cwd}/output", "")?
     std.sys.write_text("${cmd.cwd}/traffic", "")?
@@ -154,7 +154,10 @@ priv fn tap_run(cmd: std.sys.Command, mode: str, extra: Vec<str>, want: str, out
 }
 
 priv fn tap_trials() needs { Host } fails { std.sys.IoError, std.Malformed } {
-    for zip in [false, true] {
+    for trial in [(false, "push"), (true, "push"), (false, "workflow_dispatch"), (true, "workflow_dispatch")] {
+        let zip = trial.0
+        let event = trial.1.clone()
+        let manual = event == "workflow_dispatch"
         let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
         defer std.r#test.TempDir.close(move temp)?
         let dir = temp.path()
@@ -163,9 +166,10 @@ priv fn tap_trials() needs { Host } fails { std.sys.IoError, std.Malformed } {
         let folder = if zip { "Casks" } else { "Formula" }
         let path = "$folder/mill.rb"
         let config = mill_config(zip)
-        let policy = "{\"version\":1,\"grants\":[${mill_grant(zip)}]}"
+        if manual { config = config.replace("\"latest\":true", "\"latest\":true,\"onDemand\":true") }
+        let policy = "{\"version\":1,\"grants\":[${mill_grant(zip)}]}".replace("\"push\"", "\"$event\"")
         let sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        let binding = "{\"repo\":\"forge/mill\",\"sha\":\"$sha\",\"track\":\"stable\",\"tag\":\"v1.2.4\",\"configuration\":\"${digest(std.bytes.of_str(config))}\",\"notes\":\"${digest(std.bytes.of_str("Notes"))}\"}"
+        let binding = "{\"repo\":\"forge/mill\",\"sha\":\"$sha\",\"track\":\"stable\",\"tag\":\"v1.2.4\",\"configuration\":\"${digest(std.bytes.of_str(config))}\",\"notes\":\"${digest(std.bytes.of_str("Notes"))}\"${if manual { ",\"previous\":\"v1.2.3\"" } else { "" }}}"
         std.sys.write_text("$dir/remote.json", config)?
         std.sys.write_text("$dir/authority.json", policy)?
         std.sys.write_text("$dir/binding.json", binding)?
@@ -179,7 +183,7 @@ priv fn tap_trials() needs { Host } fails { std.sys.IoError, std.Malformed } {
         cmd.args = [op.clone(), "", digest(std.bytes.of_str(policy)), digest(std.bytes.of_str(binding))]
         let env = git_env(dir)
         for item in ["TAP_LAB=$sha", "GITHUB_SHA=$sha", "GITHUB_REPOSITORY=forge/mill", "GITHUB_REPOSITORY_ID=123",
-            "GITHUB_ACTIONS=true", "GITHUB_REF=refs/heads/main", "GITHUB_EVENT_NAME=push", "GITHUB_OUTPUT=$dir/output",
+            "GITHUB_ACTIONS=true", "GITHUB_REF=refs/heads/main", "GITHUB_EVENT_NAME=$event", "GITHUB_OUTPUT=$dir/output",
             "GITHUB_WORKFLOW_REF=forge/mill/.github/workflows/build.yml@refs/heads/main", "VERSION=1.2.4"] { env.push(item.clone()) }
         cmd.env = .Some(move env)
         for mode in ["route", "prepare", "stage", "readback"] {
@@ -193,6 +197,11 @@ priv fn tap_trials() needs { Host } fails { std.sys.IoError, std.Malformed } {
             wrong = cmd.clone()
             wrong.args[0] = if zip { "formula" } else { "cask" }
             tap_run(wrong, mode, [], "conflict")?
+        }
+        let other = if manual { "push" } else { "workflow_dispatch" }
+        for mode in ["route", "prepare", "stage", "readback"] {
+            tap_run(cmd, mode, ["GITHUB_EVENT_NAME=$other"], "conflict")?
+            tap_run(cmd, mode, ["GITHUB_REF=refs/heads/other"], "conflict")?
         }
         tap_run(cmd, "route", [], "complete", "destination=example/packages\ntap=example/packages\nwriter=app\n")?
         tap_release(dir, sha, zip)?
@@ -256,7 +265,7 @@ priv fn tap_trials() needs { Host } fails { std.sys.IoError, std.Malformed } {
         tap_run(cmd, "readback", readback, "complete")?
         assert std.sys.Fs.read_text("$dir/traffic")?.ends_with("repos/example/packages/commits/$oid\nrepos/example/packages/git/ref/heads/main\nrepos/example/packages/compare/$oid...$head?per_page=1\n")
         tap_replay(cmd, base, proposal)?
-        std.sys.Stdio.eprintln("$op: configured tap lifecycle passed")
+        std.sys.Stdio.eprintln("$op on $event: configured tap lifecycle passed")
     }
     review_readback("uinaf/wax-canary", 1514157219, "uinaf/homebrew-wax-canary", 1514157212, "wax-canary", "WaxCanary")?
     review_readback("orchard/press", 831, "orchard/homebrew-press", 832, "press", "Press")?

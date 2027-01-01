@@ -243,7 +243,7 @@ priv fn formula_readback(route: FormulaRoute, audited: str) -> Outcome needs { s
 
 priv fn granted_formula(r: Rules) -> Option<FormulaRoute> {
     let g = r.grant
-    if g.event != "push" || !r.track.latest || r.track.pins.is_some() ||
+    if !manual_matches(g, r.track) || !r.track.latest || r.track.pins.is_some() ||
         g.destination != r.track.destination || !valid_grant(g) { return .None }
     let folder = if g.operation == "cask" { "Casks" } else { "Formula" }
     if g.path != "$folder/${g.repo.split("/")[1]}.rb" { return .None }
@@ -316,7 +316,8 @@ priv fn formula_delivery(mode: str, pin: str, rules: Option<Rules> = .None) -> O
     if mode == "stage" && (original.len() != 40 || !in_alphabet(original, "0123456789abcdef")) { return .Usage }
     let latest = formula_latest(p)?
     if latest != .Complete { return latest }
-    if caller.event == "workflow_dispatch" {
+    // An isolated tap review runs in the tap. It has no release commit of its own.
+    if route.review_source_id.is_some() {
         p.sha = std.json.decode<ObjectRef>(get("repos/$repo/commits/tags/${p.tag}")?)?.sha
         if !valid_source(p) { return .Conflict }
     }

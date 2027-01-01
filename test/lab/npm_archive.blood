@@ -2,10 +2,15 @@ namespace lab
 
 // One track publishes a signed archive on GitHub, then delivers its npm package.
 priv fn npm_archive_trials() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    for event in ["push", "workflow_dispatch"] { npm_archive_event(event)? }
+}
+
+priv fn npm_archive_event(event: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     for scenario in ["guards", "skipped", "ambiguous", "lost response"] {
         let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
         defer std.r#test.TempDir.close(move temp)?
         let s = setup(temp.path(), ".github")?
+        s.event = event.clone()
         let run = publish_archive(mut s)?
         if scenario == "guards" { npm_guards(mut s, run)? }
         else if scenario == "lost response" { npm_lost_response(mut s, run)? }
@@ -14,14 +19,14 @@ priv fn npm_archive_trials() needs { Host } fails { std.sys.IoError, std.Malform
         verify_changes(s, 4)
         assert s.tag_requests == 1 && s.rejected == 0
     }
-    std.sys.Stdio.eprintln("npm: signed archive delivery, 15 guards and prior attempts passed")
+    std.sys.Stdio.eprintln("npm on $event: signed archive delivery, 15 guards and prior attempts passed")
 }
 
-priv fn archive_grant(operation: str) -> str {
+priv fn archive_grant(operation: str, event: str) -> str {
     let npm = operation == "npm"
     r#"{"repo":"coast/atlas","repositoryId":789,"track":"stable","event":"push","workflow":"build.yml","signer":"SIGNER","operation":"OP","package":"PACKAGE","destination":"","target":"","targetId":0,"path":""}"#
         .replace("SIGNER", if npm { "coast/tools/.github/workflows/npm.yml" } else { "coast/atlas/.github/workflows/build.yml" })
-        .replace("OP", operation).replace("PACKAGE", if npm { "@grove/widget" } else { "" })
+        .replace("OP", operation).replace("\"push\"", "\"$event\"").replace("PACKAGE", if npm { "@grove/widget" } else { "" })
 }
 
 priv fn archive_policy(grants: Vec<str>) -> str {
@@ -51,10 +56,16 @@ priv fn publish_archive(mut s: Lab) -> Run needs { Host } fails { std.sys.IoErro
         s.plan.assets.push(Input { name: name.clone(), digest: sum })
     }
     let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"{tag}","notes":"commits","manifest":"{archive}.sha256","assets":["widget-{version}.tar.gz"],"package":"@grove/widget","destination":""}]}"#
-    let policy = archive_policy([archive_grant("publish"), archive_grant("npm")])
+    let previous = ""
+    if s.event != "push" {
+        config = config.replace("\"latest\":true", "\"latest\":true,\"onDemand\":true")
+        previous = ",\"previous\":\"v1.2.3\""
+        s.on_demand = .Some(OnDemand { latest: published_release("v1.2.3"), tags: ["v1.2.3"], comparison: "" })
+    }
+    let policy = archive_policy([archive_grant("publish", s.event), archive_grant("npm", s.event)])
     let config_hash = digest(std.bytes.of_str(config))
     let notes_hash = digest(std.bytes.of_str(s.notes))
-    let binding = "{\"repo\":\"coast/atlas\",\"sha\":\"${s.plan.sha}\",\"track\":\"stable\",\"tag\":\"v1.3.0\",\"configuration\":\"$config_hash\",\"notes\":\"$notes_hash\"}"
+    let binding = "{\"repo\":\"coast/atlas\",\"sha\":\"${s.plan.sha}\",\"track\":\"stable\",\"tag\":\"v1.3.0\",\"configuration\":\"$config_hash\",\"notes\":\"$notes_hash\"$previous}"
     std.sys.write_text("$dir/remote.json", config)?
     std.sys.write_text("$dir/authority.json", policy)?
     std.sys.write_text("$dir/binding.json", binding)?
@@ -66,6 +77,7 @@ priv fn publish_archive(mut s: Lab) -> Run needs { Host } fails { std.sys.IoErro
     run.plan = digest(std.sys.Fs.read("$dir/verified.json")?)
     run.mode = "publish-track"
     act(mut s, run, "complete")?
+    s.on_demand = .None
     verify_changes(s, 4)
     assert s.release.immutable && s.release.assets.len() == 2
 
@@ -113,13 +125,13 @@ priv fn npm_guards(mut s: Lab, run: Run) needs { Host } fails { std.sys.IoError,
         let trial = run.clone()
         let grants = policy.clone()
         let statement = proof.clone()
-        if guard == "npm grant" { grants = archive_policy([archive_grant("publish")]) }
-        if guard == "publish grant" { grants = archive_policy([archive_grant("npm")]) }
+        if guard == "npm grant" { grants = archive_policy([archive_grant("publish", s.event)]) }
+        if guard == "publish grant" { grants = archive_policy([archive_grant("npm", s.event)]) }
         if guard == "publish workflow" {
-            grants = archive_policy([archive_grant("publish").replace("\"workflow\":\"build.yml\"", "\"workflow\":\"other.yml\""), archive_grant("npm")])
+            grants = archive_policy([archive_grant("publish", s.event).replace("\"workflow\":\"build.yml\"", "\"workflow\":\"other.yml\""), archive_grant("npm", s.event)])
         }
         if guard == "package" { grants = policy.replace("@grove/widget", "@grove/other") }
-        if guard == "event" { trial.invalid = "GITHUB_EVENT_NAME=workflow_dispatch" }
+        if guard == "event" { trial.invalid = "GITHUB_EVENT_NAME=${if s.event == "push" { "workflow_dispatch" } else { "push" }}" }
         if guard == "moved tag" { s.tag = zero.clone() }
         if guard == "mutable" { s.release.immutable = false }
         if guard == "draft" { s.release.draft = true }

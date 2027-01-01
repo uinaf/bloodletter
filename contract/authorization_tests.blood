@@ -64,6 +64,50 @@ test "only the pinned manual publication grant selects the second branch" {
     }
 }
 
+test "a manual run releases, delivers and recovers only an on-demand track" {
+    let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"onDemand":true,"title":"{tag}","notes":"commits","manifest":"SUMS","assets":["tool.zip"],"package":"@example/app","destination":"public"}]}"#
+    let .Some(on_demand) = selected(config, "stable") else { assert false; return }
+    let .Some(every) = selected(config.replace(",\"onDemand\":true", ""), "stable") else { assert false; return }
+    let publish = Grant { repo: "example/app", repositoryId: 42, track: "stable", workflow: "release.yml", event: "workflow_dispatch",
+        signer: "example/app/.github/workflows/release.yml", operation: "publish", package: "", destination: "", target: "", targetId: 0, path: "" }
+    let npm = publish.clone()
+    npm.operation = "npm"
+    npm.package = "@example/app"
+    let cask = publish.clone()
+    cask.operation = "cask"
+    cask.destination = "public"
+    cask.target = "example/homebrew-tap"
+    cask.targetId = 57
+    cask.path = "Casks/app.rb"
+    let ctx = Context { actions: "true", event: "workflow_dispatch", repo: "example/app", sha: "", branch: "refs/heads/main",
+        workflow: "example/app/.github/workflows/release.yml@refs/heads/main" }
+    for g in [publish.clone(), npm, cask] {
+        assert valid_grant(g)
+        let policy = OwnerPolicy { version: 1, grants: [g.clone()] }
+        assert permission(policy, on_demand, ctx, "42", g.operation).is_some()
+        // A manual publish grant without onDemand keeps the approval branch check.
+        assert permission(policy, every, ctx, "42", g.operation).is_some() == (g.operation == "publish")
+        let pushed = ctx.clone()
+        pushed.event = "push"
+        assert permission(policy, on_demand, pushed, "42", g.operation).is_none()
+        for branch in ["refs/heads/other", "refs/tags/v1.0.0", "refs/tags/main", "main"] {
+            let other = ctx.clone()
+            other.branch = branch.clone()
+            assert permission(policy, on_demand, other, "42", g.operation).is_none()
+        }
+    }
+    let approval = publish.clone()
+    approval.manualBranch = .Some("release-ready")
+    assert valid_grant(approval) && !manual_matches(approval, on_demand) && manual_matches(approval, every)
+    let hash = text_digest("old")
+    let recovery = publish.clone()
+    recovery.retirement = .Some(Retirement { repo: "example/app", previous: "v1.0.0", tag: "v1.1.0", sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        id: 0, run: "7", plan: hash.clone(), binding: hash.clone(), policy: hash, assets: [] })
+    assert valid_grant(recovery) && manual_matches(recovery, on_demand) && !manual_matches(recovery, every)
+    recovery.manualBranch = .Some("release-ready")
+    assert !valid_grant(recovery)
+}
+
 test "project changes cannot select another owner, destination or operation" {
     provide { std.sys.MemFs, FixtureDigests } {
         let raw = r#"{"version":1,"grants":[{"repo":"example/project","repositoryId":42,"track":"stable","event":"push","workflow":"build.yml","signer":"example/project/.github/workflows/build.yml","operation":"formula","package":"","destination":"public","target":"example/tap","targetId":57,"path":"Formula/app.rb"}]}"#

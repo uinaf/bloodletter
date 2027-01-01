@@ -1,11 +1,12 @@
 namespace lab
 
 // Each job gets its predecessor's outputs separately from its input files.
-priv fn successor(state: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+priv fn successor(state: str, event: str = "push") needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
     defer std.r#test.TempDir.close(move temp)?
     let dir = temp.path()
     let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"conventionalcommits","patch":[],"preOne":false,"latest":true,"title":"{tag}","notes":"commits","manifest":"SUMS","assets":["east.tar.gz","west.tar.gz","north.tar.gz"],"package":"","destination":""}]}"#
+    if event != "push" { config = config.replace("\"latest\":true", "\"latest\":true,\"onDemand\":true") }
     let h = history("$dir/project")?
     std.sys.write_text("${h.dir}/wax.json", config)?
     std.sys.write_text("${h.dir}/remote.json", config)?
@@ -23,16 +24,16 @@ priv fn successor(state: str) needs { Host } fails { std.sys.IoError, std.Malfor
     let id = if state == "tag" { 0u64 } else { 91u64 }
     let assets = if state == "partial" { "[{\"id\":42,\"name\":\"west.tar.gz\",\"state\":\"uploaded\",\"digest\":\"$hash\"}]" } else { "[]" }
     let record = "{\"repo\":\"coast/atlas\",\"previous\":\"v1.2.3\",\"tag\":\"v1.3.0\",\"sha\":\"$old\",\"run\":\"19\",\"plan\":\"$hash\",\"binding\":\"$binding\",\"policy\":\"$policy\",\"id\":$id,\"assets\":$assets}"
-    let grant = r#"{"version":1,"grants":[{"repo":"coast/atlas","repositoryId":789,"track":"stable","event":"push","workflow":"build.yml","signer":"coast/atlas/.github/workflows/build.yml","operation":"publish","package":"","destination":"","target":"","targetId":0,"path":"","retirement":RECORD}]}"#.replace("RECORD", record)
+    let grant = r#"{"version":1,"grants":[{"repo":"coast/atlas","repositoryId":789,"track":"stable","event":"push","workflow":"build.yml","signer":"coast/atlas/.github/workflows/build.yml","operation":"publish","package":"","destination":"","target":"","targetId":0,"path":"","retirement":RECORD}]}"#.replace("RECORD", record).replace("\"push\"", "\"$event\"")
     let pin = digest(std.bytes.of_str(grant))
     std.sys.write_text("${h.dir}/authority.json", grant)?
     let binary = std.sys.Fs.resolve("../../wax")?
-    let cmd = planner_command(h, ci, binary, false, "coast/atlas")?
+    let cmd = planner_command(h, ci, binary, false, "coast/atlas", event)?
     cmd.args = ["plan-track", "stable", ".", pin.clone()]
     exact("reserved CI", "{\"state\":\"skip\"}\n", std.sys.Process.run_status(cmd)?.stdout)?
-    cmd = planner_command(h, head, binary, false, "coast/atlas")?
+    cmd = planner_command(h, head, binary, false, "coast/atlas", event)?
     cmd.args = ["plan-track", "stable", "."]
-    exact("unapproved", "{\"state\":\"reconcile\"}\n", std.sys.Process.run_status(cmd)?.stdout)?
+    exact("unapproved", if event == "push" { "{\"state\":\"reconcile\"}\n" } else { "{\"state\":\"conflict\"}\n" }, std.sys.Process.run_status(cmd)?.stdout)?
     cmd.args.push(policy.clone())
     exact("wrong pin", "{\"state\":\"conflict\"}\n", std.sys.Process.run_status(cmd)?.stdout)?
     cmd.args = ["plan-track", "stable", ".", pin.clone()]
@@ -42,6 +43,7 @@ priv fn successor(state: str) needs { Host } fails { std.sys.IoError, std.Malfor
     exact("planned", "{\"state\":\"planned\",\"version\":\"1.3.1\"}\n", std.sys.Process.run_status(cmd)?.stdout)?
     let s = setup(dir, ".github")?
     s.workflow = "build.yml"
+    s.event = event.clone()
     s.plan.repo = "coast/atlas"
     s.plan.sha = head.clone()
     s.main_sha = head.clone()
@@ -132,5 +134,5 @@ priv fn successor(state: str) needs { Host } fails { std.sys.IoError, std.Malfor
         assert s.traffic[s.traffic.len() - 1] == "GET /repos/coast/atlas/releases/latest"
     }
     assert s.tag_requests == 1 && s.requests.len() == 6
-    std.sys.Stdio.eprintln("Configured $state: planned v1.3.1, 3 archives, one publication, read-only restart and inspection passed")
+    std.sys.Stdio.eprintln("Configured $state on $event: planned v1.3.1, 3 archives, one publication, read-only restart and inspection passed")
 }

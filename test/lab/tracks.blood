@@ -11,6 +11,73 @@ priv fn track_trials() needs { Host } fails { std.sys.IoError, std.Malformed } {
     track_trial("forge/mill", mill_config(false))?
     track_trial("forge/mill", mill_config(true).replace("\"latest\":true", "\"latest\":true,\"onDemand\":true"))?
     track_trial("grove/fern", library)?
+    manual_plan()?
+}
+
+// One manual run plans the exact commit that it started from.
+priv fn manual_plan() needs { Host } fails { std.sys.IoError, std.Malformed } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"conventionalcommits","patch":[],"preOne":true,"latest":true,"onDemand":true,"title":"{tag}","notes":"commits","manifest":"SUMS","assets":["tool.zip"],"package":"","destination":""}]}"#
+    let h = history(temp.path(), config)?
+    let grant = r#"{"version":1,"grants":[{"repo":"example/tool","repositoryId":123,"track":"stable","event":"workflow_dispatch","workflow":"build.yml","signer":"example/tool/.github/workflows/build.yml","operation":"publish","package":"","destination":"","target":"","targetId":0,"path":""}]}"#
+    let docs = commit(h, "docs: explain use", h.base)?
+    let head = commit(h, "feat: new command", docs)?
+    let later = commit(h, "feat!: later change", head)?
+    let _ = git(h.dir, ["update-ref", "refs/remotes/origin/main", later.clone()])?
+    let skip = "{\"state\":\"skip\"}\n"
+    let refused = "{\"state\":\"conflict\"}\n"
+    manual_trial(h, ManualRun { policy: grant.clone(), sha: docs.clone() }, skip, "")?
+    manual_trial(h, ManualRun { policy: grant.clone(), sha: h.base.clone() }, skip, "")?
+    manual_trial(h, ManualRun { policy: grant.clone(), sha: head.clone() }, "{\"state\":\"planned\",\"version\":\"1.3.0\"}\n", "")?
+    let binding = std.sys.Fs.read_text("${h.dir}/binding.json")?
+    assert binding.contains("\"sha\":\"$head\"") && binding.ends_with(",\"previous\":\"v1.2.3\"}")
+    assert !std.sys.Fs.read_text("${h.dir}/notes.md")?.contains("later change")
+    let pushed = grant.replace("workflow_dispatch", "push")
+    manual_trial(h, ManualRun { policy: pushed.clone(), sha: head.clone(), event: "push" }, "{\"state\":\"planned\",\"version\":\"1.3.0\"}\n", "")?
+    manual_trial(h, ManualRun { policy: pushed.clone(), sha: head.clone() }, refused, "event workflow_dispatch")?
+    manual_trial(h, ManualRun { policy: grant.clone(), sha: head.clone(), event: "push" }, refused, "event push")?
+    manual_trial(h, ManualRun { policy: "", sha: head.clone() }, refused, "needs the owner policy")?
+    for other in ["GITHUB_REF=refs/heads/other", "GITHUB_REF=refs/tags/v1.3.0", "GITHUB_EVENT_NAME=schedule"] {
+        manual_trial(h, ManualRun { policy: grant.clone(), sha: head.clone(), change: other.clone() }, "{\"state\":\"usage\"}\n", "")?
+    }
+    let approval = grant.replace("\"path\"", "\"manualBranch\":\"release-ready\",\"path\"")
+    manual_trial(h, ManualRun { policy: approval.clone(), sha: head.clone() }, refused, "")?
+    // A tag that another run made after this commit was chosen.
+    let _ = git(h.dir, ["tag", "v1.4.0", later.clone()])?
+    manual_trial(h, ManualRun { policy: grant.clone(), sha: head.clone() }, "{\"state\":\"reconcile\"}\n", "Reconcile v1.4.0")?
+    let _ = git(h.dir, ["tag", "-d", "v1.4.0"])?
+    let every = config.replace(",\"onDemand\":true", "")
+    std.sys.write_text("${h.dir}/wax.json", every)?
+    std.sys.write_text("${h.dir}/remote.json", every)?
+    let _ = git(h.dir, ["add", "wax.json"])?
+    h.tree = git(h.dir, ["write-tree"])?
+    let plain = commit(h, "feat: release on every push", later)?
+    manual_trial(h, ManualRun { policy: grant.clone(), sha: plain.clone() }, refused, "track with onDemand")?
+    std.sys.Stdio.eprintln("Manual plan: 2 planned, 2 with nothing to release and 9 refusals passed")
+}
+
+priv struct ManualRun {
+    priv policy: str
+    priv sha: str
+    priv event: str = "workflow_dispatch"
+    priv change: str = ""
+}
+
+priv fn manual_trial(h: History, run: ManualRun, want: str, says: str) needs { Host } fails { std.sys.IoError, std.Malformed } {
+    let cmd = planner_command(h, run.sha, std.sys.Fs.resolve("../../wax")?, false, "example/tool", run.event)?
+    cmd.args = ["plan-track", "stable", "."]
+    if !run.policy.is_empty() {
+        std.sys.write_text("${h.dir}/authority.json", run.policy)?
+        cmd.args.push(digest(std.bytes.of_str(run.policy)))
+    }
+    if !run.change.is_empty() { cmd.env = .Some(changed_env(cmd.env.clone() ?? [], run.change)) }
+    let result = std.sys.Process.run_status(cmd)?
+    exact("manual plan ${run.event} ${run.change}", want, result.stdout)?
+    let accepted = want.contains("skip") || want.contains("planned")
+    assert result.status == .Code { code: if accepted { 0 } else { 1 } }
+    assert result.stderr.contains(says)
+    assert want.contains("planned") || std.sys.Fs.read_text("${h.dir}/output")? == "existing=1\n"
 }
 
 priv fn track_trial(repo: str, config: str) needs { Host } fails { std.sys.IoError, std.Malformed } {
@@ -71,4 +138,13 @@ priv fn track_trial(repo: str, config: str) needs { Host } fails { std.sys.IoErr
             manual.args = ["check-binding", digest(std.bytes.of_str(saved))]
             assert std.sys.Process.run_status(manual)?.status == .Code { code: 0 }
         }
+}
+
+// The first entry for a name wins, so replace it.
+priv fn changed_env(env: Vec<str>, item: str) -> Vec<str> {
+    let name = item.split("=")[0].clone()
+    let changed: Vec<str> = []
+    for old in env { if !old.starts_with("$name=") { changed.push(old.clone()) } }
+    changed.push(item.clone())
+    changed
 }

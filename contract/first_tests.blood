@@ -16,7 +16,10 @@ test "the committed first version and owner permission are independent and pinne
         let pin = text_digest(raw)
         let .Some(policy) = owner_policy(raw, pin)? else { assert false; return }
         let manual = raw.replace("push", "workflow_dispatch")
-        assert owner_policy(manual, text_digest(manual))?.is_none()
+        let .Some(dispatched) = owner_policy(manual, text_digest(manual))? else { assert false; return }
+        assert matching_grant(dispatched, track, "org/tool", "42", "empty").is_none()
+        let .Some(on_demand) = selected(config.replace("\"latest\":true", "\"latest\":true,\"onDemand\":true"), "stable") else { assert false; return }
+        assert matching_grant(dispatched, on_demand, "org/tool", "42", "empty").is_some()
         let binding = Binding { repo: "org/tool", sha: "abc", track: "stable", tag: "v0.1.0",
             configuration: text_digest(config), notes: text_digest("From abc"), firstPolicy: .Some(pin.clone()) }
         assert binding_valid(binding, config, "From abc")?
@@ -41,7 +44,8 @@ test "project, owner and binding must agree on the first npm release" {
             let pin = text_digest(raw)
             let .Some(policy) = owner_policy(raw, pin)? else { assert false; return }
             let manual = raw.replace("push", "workflow_dispatch")
-            assert owner_policy(manual, text_digest(manual))?.is_none()
+            let .Some(dispatched) = owner_policy(manual, text_digest(manual))? else { assert false; return }
+            assert manual_matches(policy.grants[0], track) && !manual_matches(dispatched.grants[0], track)
             let binding = Binding { repo: "org/tool", sha: "abc", track: "stable", tag: "v0.1.0",
                 configuration: text_digest(config), notes: text_digest("note") }
             if first { binding.firstPolicy = .Some(pin.clone()) }

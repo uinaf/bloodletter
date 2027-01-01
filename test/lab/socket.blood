@@ -273,7 +273,7 @@ priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { Host }
             s.rejected += 1
             return reply(fd, 422, "{}")?
         }
-        let expected = if s.event == "workflow_dispatch" {
+        let expected = if s.event == "workflow_dispatch" && s.plan.tag.starts_with("native/") {
             "{\"name\":\"Native bootstrap 1.2.3\",\"body\":\"${s.notes}\",\"draft\":false,\"make_latest\":\"false\"}"
         } else if s.workflow == "build.yml" {
             "{\"name\":\"${s.plan.tag}\",\"body\":${std.json.encode(s.notes)},\"draft\":false}"

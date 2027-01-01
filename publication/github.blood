@@ -111,7 +111,8 @@ priv fn start(p: Plan, base: str, owner: str, source: Source, mut budget: Public
     if source is .GitHub {
         budget.trail.stage = .Source
         reserve(mut budget, 2, 30)?
-        let manual = publication_event(p) == "workflow_dispatch"
+        // An on-demand plan names its previous release and follows main instead.
+        let manual = publication_event(p) == "workflow_dispatch" && p.previous.is_none()
         if manual && std.json.decode<TagRef>(get("$base/git/ref/heads/${manual_branch(p)}")?)?.object.sha != p.sha { return .Conflict }
         let head = std.json.decode<TagRef>(get("$base/git/ref/heads/main")?)?
         if head.object.sha.len() != 40 || !in_alphabet(head.object.sha, "0123456789abcdef") { return .Conflict }
@@ -251,7 +252,7 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source, mut budget: Publicat
     if mode == .Fresh {
         if p.rules is .Some(rules) {
             reservation = rules.grant.retirement.clone()
-            needs_predecessor = source is .GitHub && rules.track.latest && rules.grant.event == "push" && !p.first && !p.recovering
+            needs_predecessor = source is .GitHub && rules.track.latest && (rules.grant.event == "push" || p.previous.is_some()) && !p.first && !p.recovering
         }
     }
     budget.trail.stage = .Inventory
