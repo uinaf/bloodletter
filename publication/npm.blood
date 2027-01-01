@@ -5,29 +5,45 @@ priv fn npm_unassigned(job: Job) -> bool {
         (job.runner_id.is_null() || (job.runner_id.as_u64() ?? 1) == 0)
 }
 
+// GitHub writes the calling jobs before the name: `publish / npm (PACKAGE)`.
+priv fn npm_job(name: str, job: str) -> bool { name == job || name.ends_with(" / $job") }
+
 // The upload job of a package is `npm` or the matrix job `npm (PACKAGE)`.
 // Jobs of other packages prove nothing about this one.
-priv fn npm_skipped(page: Jobs, run: str, n: u64, sha: str, writer: str = "npm", after_archive: bool = false, package: str = "", group: bool = false) -> bool {
+priv fn npm_own(name: str, writer: str, package: str) -> bool {
+    npm_job(name, writer) || (!package.is_empty() && npm_job(name, "npm ($package)"))
+}
+
+// When GitHub skips a calling job, it lists only that job. Find its name in
+// the current attempt, where exactly one job of this writer is unfinished.
+priv fn npm_caller(page: Jobs, run: str, n: u64, sha: str, writer: str, package: str) -> Option<str> {
+    if page.total_count != page.jobs.len() { return .None }
+    let caller = ""
+    for job in page.jobs {
+        if job.status == "completed" || !npm_own(job.name, writer, package) { continue }
+        if !caller.is_empty() || "${job.run_id}" != run || job.run_attempt != n || job.head_sha != sha { return .None }
+        let parts = job.name.rsplit_once(" / ") catch { std.NotFound { .. } => return .None }
+        caller = parts.before.clone()
+    }
+    if caller.is_empty() { .None } else { .Some(caller) }
+}
+
+priv fn npm_skipped(page: Jobs, run: str, n: u64, sha: str, writer: str = "npm", package: str = "", group: bool = false, caller: str = "") -> bool {
     if page.total_count != page.jobs.len() { return false }
     let step_name = if writer == "tag" { "Reserve npm tag" } else if writer == "github" { "Finalize npm release" } else { "Publish tested npm archive" }
     let found = false
-    let collapsed = false
-    let nested = false
     for job in page.jobs {
         let conclusion = job.conclusion ?? ""
-        if job.name.starts_with("release / ") { nested = true }
-        let own = !package.is_empty() && (job.name == "npm ($package)" || job.name == "release / npm ($package)")
-        if (writer != "npm" || after_archive) && job.name == "release" {
-            if conclusion != "skipped" || !job.steps.is_empty() { return false }
-            collapsed = true
-        } else if !own && job.name != "release / $writer" && job.name != writer { continue }
+        let own = !package.is_empty() && npm_job(job.name, "npm ($package)")
+        let calls = !caller.is_empty() && (job.name == caller || caller.starts_with("${job.name} / "))
+        if !calls && !npm_own(job.name, writer, package) { continue }
         if found || "${job.run_id}" != run || job.run_attempt != n || job.head_sha != sha || job.status != "completed" { return false }
         if (conclusion == "skipped" && job.steps.is_empty()) || (own && npm_unassigned(job)) {
             found = true
             continue
         }
         // Upload jobs of a group share the plain name only when its whole matrix was skipped.
-        if conclusion != "failure" || (group && writer == "npm" && !own) { return false }
+        if calls || conclusion != "failure" || (group && writer == "npm" && !own) { return false }
         for step in job.steps {
             if step.name != step_name { continue }
             if found || (step.conclusion ?? "") != "skipped" { return false }
@@ -35,7 +51,7 @@ priv fn npm_skipped(page: Jobs, run: str, n: u64, sha: str, writer: str = "npm",
         }
         if !found { return false }
     }
-    found && !(collapsed && nested)
+    found
 }
 
 priv fn npm_history(p: Npm, run: str, attempt: str, reservation: str) -> bool needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
@@ -47,22 +63,40 @@ priv fn npm_history(p: Npm, run: str, attempt: str, reservation: str) -> bool ne
     npm_skips(p, run, attempt, "npm")?
 }
 
+priv fn npm_jobs(p: Npm, run: str, attempt: str) -> Option<Jobs> needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let url = "https://api.github.com/repos/${p.repo}/actions/runs/$run/attempts/$attempt/jobs?per_page=100"
+    let cmd = std.sys.command("curl")
+    cmd.args = ["--disable", "--silent", "--show-error", "--proto", "=https", "--max-time", "5",
+        "--globoff", "--write-out", "\n%{http_code}", url]
+    cmd.timeout_ns = 6000000000
+    let output = std.sys.Process.run(cmd)?.stdout
+    let response = output.rsplit_once("\n") catch { std.NotFound { .. } => return .None }
+    if response.after != "200" {
+        std.sys.Stdio.eprintln("Job history for attempt $attempt: HTTP ${response.after}")
+        return .None
+    }
+    .Some(std.json.decode<Jobs>(response.before)?)
+}
+
 priv fn npm_skips(p: Npm, run: str, attempt: str, writer: str) -> bool needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     if !valid_run(run) || !valid_run(attempt) || attempt.len() != 1 { return false }
-    for n in 1u64..9 {
-        if "$n" == attempt { break }
-        let url = "https://api.github.com/repos/${p.repo}/actions/runs/$run/attempts/$n/jobs?per_page=100"
-        let cmd = std.sys.command("curl")
-        cmd.args = ["--disable", "--silent", "--show-error", "--proto", "=https", "--max-time", "5",
-            "--globoff", "--write-out", "\n%{http_code}", url]
-        cmd.timeout_ns = 6000000000
-        let output = std.sys.Process.run(cmd)?.stdout
-        let response = output.rsplit_once("\n") catch { std.NotFound { .. } => return false }
-        if response.after != "200" {
-            std.sys.Stdio.eprintln("Job history for attempt $n: HTTP ${response.after}")
-            return false
+    let caller = ""
+    let last = std.num.parse_u64(attempt) catch {
+        std.Malformed { .. } => return false,
+        std.Overflow { .. } => return false,
+    }
+    for n in 1u64..last {
+        let .Some(page) = npm_jobs(p, run, "$n")? else { return false }
+        let listed = for job in page.jobs { if npm_own(job.name, writer, p.package) { break true } } else { false }
+        if !listed && caller.is_empty() {
+            let .Some(current) = npm_jobs(p, run, attempt)? else { return false }
+            let .Some(name) = npm_caller(current, run, last, p.sha, writer, p.package) else {
+                std.sys.Stdio.eprintln("Attempt $n has no job for this step, and the current attempt does not show which job calls it.")
+                return false
+            }
+            caller = name
         }
-        if !npm_skipped(std.json.decode<Jobs>(response.before)?, run, n, p.sha, writer, p.after_archive, p.package, p.packages.is_some()) { return false }
+        if !npm_skipped(page, run, n, p.sha, writer, p.package, p.packages.is_some(), caller) { return false }
     }
     true
 }
@@ -95,12 +129,10 @@ priv fn decide_npm(p: Npm, items: Vec<NpmPackage>, at: u64) -> Outcome needs { s
     if state != .Eligible { return state }
     // Historical verification can confirm published bytes but cannot authorize an upload.
     if p.grant.is_none() { return .Conflict }
-    // Earlier packages get at most 30 seconds together: 2+4+8+16, or one wait of 30.
-    let limit = std.num.min(if used < 4 { 4u64 } else { used + 1 }, waits.len())
     for i in 0..at {
         let earlier = npm_item(p, items[i])
         let ready = npm_status(earlier, items[i].name)?
-        while (ready == .Eligible || ready == .Wait) && used < limit {
+        while (ready == .Eligible || ready == .Wait) && used < waits.len() {
             npm_delay(waits[used])?
             used += 1
             ready = npm_status(earlier, items[i].name)?
