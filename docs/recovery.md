@@ -95,8 +95,9 @@ Choose **Re-run failed jobs** in the original run. Keep all archives and
 | npm has another archive | `conflict`. Stop. Do not replace the package. |
 
 If npm shows the uncertain package later, re-run the failed jobs again. The
-release then continues with the next package. Wax can check [earlier attempts](reference.md#release-a-group)
-for upload permission only through attempt nine.
+release then continues with the next package. Attempt nine is the last one that can create the tag,
+[upload a package](reference.md#release-a-group) or create the GitHub release.
+Later attempts only read.
 
 If npm never shows it or the run cannot finish, the group has no GitHub
 release. Do not upload, move the tag or create the release yourself.
@@ -131,8 +132,8 @@ uploads, because npm then shows the newer version.
 
 ### The first npm release stopped
 
-You cannot retire a first npm version. Keep `initialVersion` and `firstRelease` until the
-release is complete. The version `0.0.0-stage` on npm does not prove that
+Use the [same retry rules](#a-group-stopped-halfway), but you cannot skip a first
+npm version. Keep `initialVersion` and `firstRelease` until the release is complete. The version `0.0.0-stage` on npm does not prove that
 no upload started. Only the job history can prove that.
 
 | Observation | Next action |

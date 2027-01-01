@@ -70,14 +70,16 @@ empty and the result adds `packages` with all names.
 
 On a normal push, a newer `main` at the last check means `superseded`:
 Wax exits successfully without publishing. The newer push can release both
-changes. If your workflow runs only
+changes. A push after that check can still leave the tag on the verified commit.
+If your workflow runs only
 [by hand](#start-a-release-by-hand) or filters pushes (for example, by a
 `release:` subject), set `"onDemand": true`. Wax then releases the planned
 commit. Later commits wait for the next release.
 
-For an ordinary on-demand release after the first, Wax checks in this order
-just before tagging. [Recovery](#move-past-an-interrupted-configured-release)
-checks the reserved version separately.
+Just before tagging, Wax checks in this order. Check 1 applies to ordinary
+releases after the first. First releases and
+[recovery](#move-past-an-interrupted-configured-release) check all tags and
+releases instead. Check 2 always applies.
 
 1. The latest release is still the one that the plan follows, and no newer
    `v` tag exists. Otherwise the version or the notes can be wrong.
@@ -520,7 +522,7 @@ Before reserving a tag, Wax checks each package:
 | --- | --- |
 | The proposed version is absent and `latest` is the previous release | The package is free. This does not apply to the first release of a repository. |
 | Only `0.0.0-stage`; every dist-tag points to it (`latest` may be absent) | The package is free. |
-| First release: the placeholder plus another version, even deprecated or unpublished | `conflict` |
+| Any other record, such as the placeholder plus another version, even deprecated or unpublished, when `latest` is not the previous release | `conflict` |
 | 404 | Refused. Stderr says that the owner must create the package first. |
 
 Wax finds unpublished versions in the `time` field of the npm record. A
