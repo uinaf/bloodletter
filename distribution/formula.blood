@@ -220,15 +220,7 @@ priv fn formula_delivered(route: FormulaRoute, expected: TapCommit) -> bool need
     if head == oid { return true }
     if head.len() != 40 || !in_alphabet(head, "0123456789abcdef") { return false }
 
-    // Compare immutable IDs so a second branch movement cannot change the evidence.
-    let comparison = std.json.Cursor.new(tap_read("$repo/compare/$oid...$head?per_page=1", "ancestry")?)
-    if !unambiguous(comparison, ["status", "base_commit", "merge_base_commit"])? ||
-        comparison.field("status")?.as_str()? != "ahead" { return false }
-    for key in ["base_commit", "merge_base_commit"] {
-        let commit = comparison.field(key)?
-        if !unambiguous(commit, ["sha"])? || commit.field("sha")?.as_str()? != oid { return false }
-    }
-    true
+    contains_commit(tap_read("$repo/compare/$oid...$head?per_page=1", "ancestry")?, oid)?
 }
 
 priv fn formula_readback(route: FormulaRoute, audited: str) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {

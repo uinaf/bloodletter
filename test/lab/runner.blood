@@ -159,6 +159,7 @@ priv fn stopped_at(s: Lab, got: str, wrote: bool) -> str {
     let assets = s.release.assets.len()
     if !wrote {
         if got == "wait" { return "stage=detail verified=tag write=none" }
+        if s.on_demand.is_some() { return "stage=${if s.traffic.is_empty() { "inputs" } else { "source" }} verified=none write=none" }
         if s.changes.is_empty() { return "stage=inventory verified=none write=none" }
         return "stage=draft $draft$assets write=none"
     }

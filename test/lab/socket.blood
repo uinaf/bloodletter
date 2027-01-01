@@ -56,6 +56,9 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
     }
     if s.read_error { return read_failure(fd, 503)? }
     if path == "$base/releases/latest" && s.fault == "latest 404" { return read_failure(fd, 404)? }
+    if s.on_demand is .Some(state) {
+        if on_demand_get(s, fd, path, state)? { return }
+    }
     if !s.group.is_empty() && path.starts_with("$base/registry/") { return group_get(mut s, fd, path)? }
     if !s.npm_hash.is_empty() { return npm_get(s, fd, path)? }
     if !s.reserved_sha.is_empty() {

@@ -116,13 +116,18 @@ priv layer FirstInventory(move fault: str): std.sys.Process needs { std.sys.Proc
             if reserved { "[{\"name\":\"v0.1.0\",\"commit\":{\"sha\":\"$sha\"}}]" }
             else if fault == "tag" { "[{\"name\":\"old\"}]" } else { "[]" }
         } else if path.ends_with("/git/refs") {
-            assert !reserved && (fault == "race" || fault == "ok")
+            assert !reserved && (fault == "race" || fault == "ok" || fault == "main moved")
             tagged.store(1, .Relaxed)
             "201"
+        } else if path.ends_with("/git/ref/heads/main") && fault.starts_with("main ") {
+            "{\"object\":{\"sha\":\"${sha.replace("a", "b")}\"}}"
+        } else if path.contains("/compare/$sha...${sha.replace("a", "b")}?") {
+            let status = if fault == "main moved" { "ahead" } else { "diverged" }
+            "{\"status\":\"$status\",\"base_commit\":{\"sha\":\"$sha\"},\"merge_base_commit\":{\"sha\":\"$sha\"}}"
         } else if path.ends_with("/git/ref/tags/v0.1.0") || path.ends_with("/git/ref/heads/main") {
             "{\"object\":{\"sha\":\"$sha\"}}"
         } else {
-            assert path.ends_with("/releases") && reserved && fault == "ok"
+            assert path.ends_with("/releases") && reserved && (fault == "ok" || fault == "main moved")
             "201"
         }
         std.sys.Output { status: .Code { code: 0 }, stdout: text, stderr: "" }
@@ -166,6 +171,18 @@ test "first writer rejects unsigned source, private drafts, any tag, failed read
                 let result = start(p, "repos/org/tool", "42", .GitHub, mut budget)?
                 if fault == "ok" { assert result == .Inspect } else { assert result == .Conflict }
             }
+        }
+    }
+}
+
+test "an on-demand first release follows its commit after main moves" {
+    for fault in ["main moved", "main replaced"] {
+        let p = Plan { repo: "org/tool", tag: "v0.1.0", sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", assets: [], first: true }
+        provide { std.sys.Process.Test, FirstInventory(fault.clone()), std.sys.Clock.Live, std.sys.SystemStdio } {
+            let budget = publication_budget()
+            assert start(p, "repos/org/tool", "42", .GitHub, mut budget)? == .Superseded
+            p.previous = .Some("")
+            assert start(p, "repos/org/tool", "42", .GitHub, mut budget)? == (if fault == "main moved" { .Inspect } else { .Conflict })
         }
     }
 }

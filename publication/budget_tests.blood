@@ -36,3 +36,7 @@ test "downloads reserve the curl process timeout even without redirects" {
     assert request_limits(.GitHub, options, .Read).timeout == 70
     assert request_limits(.GitHub, ["--fail"], .Read).timeout == 22
 }
+
+test "an on-demand release reserves one retried ancestry read" {
+    assert remaining_reads(99, 0, 3, false, true) == remaining_reads(99, 0, 3) + 3
+}

@@ -37,6 +37,7 @@ priv fn track_operation(args: Vec<str>) -> Outcome needs { Digests, Publisher, s
     p.rules = .Some(Rules { track: bound.track.clone(), grant, policy: args[1].clone(), binding: args[2].clone() })
     p.recovering = bound.binding.recovery.is_some()
     p.first = bound.binding.firstPolicy.is_some()
+    p.previous = bound.binding.previous.clone()
     if bound.binding.recovery is .Some(r) { p.first = r.previous.is_empty() }
     if args[0] == "prepare-track" {
         let .Some(output) = std.sys.Env.var("GITHUB_OUTPUT") else { return .Usage }

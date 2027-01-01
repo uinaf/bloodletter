@@ -85,6 +85,7 @@ priv fn plan_release(dir: str, track_name: str, pin: str = "") -> Outcome needs 
                             binding.recovery = .Some(Recovery { policy: pin.clone(), tag: r.tag.clone(), previous: tag.clone() })
                         }
                     }
+                    if t.onDemand ?? false { binding.previous = .Some(tag.clone()) }
                     if !valid_binding_fields(binding, config, notes) { return .Conflict }
                     let raw = encode_binding(binding)
                     std.sys.write_text("binding.json", raw)?

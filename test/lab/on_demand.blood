@@ -1,0 +1,128 @@
+namespace lab
+
+// What GitHub answers about a track that releases from a release commit.
+priv struct OnDemand {
+    priv latest: str
+    priv tags: Vec<str>
+    priv comparison: str
+}
+
+priv fn on_demand_get(s: Lab, fd: std.os.Fd, path: str, state: OnDemand) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    let base = "/repos/${s.plan.repo}"
+    let body = if path == "$base/releases/latest" { state.latest.clone() }
+        else if path == "$base/git/matching-refs/tags/v" {
+            if state.tags == ["503"] { read_failure(fd, 503)?; return true }
+            let refs: Vec<str> = []
+            for tag in state.tags { refs.push("{\"ref\":\"refs/tags/$tag\"}") }
+            "[${std.text.join(refs, ",")}]"
+        } else if path == "$base/compare/${s.plan.sha}...${s.main_sha}?per_page=1&page=2" { state.comparison.clone() }
+        else { return false }
+    if body == "404" { read_failure(fd, 404)? }
+    else if body == "503" { read_failure(fd, 503)? }
+    else { reply(fd, 200, body)? }
+    true
+}
+
+priv fn published_release(tag: str) -> str {
+    "{\"tag_name\":\"$tag\",\"immutable\":true,\"draft\":false,\"prerelease\":false}"
+}
+
+priv fn comparison(status: str, base: str, common: str) -> str {
+    "{\"status\":\"$status\",\"base_commit\":{\"sha\":\"$base\"},\"merge_base_commit\":{\"sha\":\"$common\"},\"commits\":[]}"
+}
+
+priv fn on_demand() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let allowed = ["main unchanged", "main moved", "moves before the tag", "retry after main moved"]
+    for scenario in allowed { on_demand_trial(scenario, "complete", "")? }
+    // The same moved main on a track that releases on every push.
+    on_demand_trial("every push", "superseded", "")?
+    for scenario in ["force push", "main reset", "other merge base", "other base", "same status"] {
+        on_demand_trial(scenario, "conflict", "Main no longer contains")?
+    }
+    for scenario in ["newer release", "already released", "unfinished newer tag", "unfinished same tag", "mutable latest", "missing previous tag"] {
+        on_demand_trial(scenario, "conflict", "is no longer the latest release")?
+    }
+    // Some curl versions exit 0 on a 404 with --retry. The empty answer must still refuse.
+    for scenario in ["no common history", "ancestry outage", "latest outage", "tag outage", "partial comparison"] {
+        on_demand_trial(scenario, "unresolved", "This attempt sent no writes. Wax could not confirm the source.")?
+    }
+    for scenario in ["binding without previous", "previous on every push", "other commit", "other workflow", "changed policy", "changed archive"] {
+        on_demand_trial(scenario, "conflict", "")?
+    }
+    on_demand_trial("unsigned archive", "unresolved", "signer mismatch")?
+    std.sys.Stdio.eprintln("On-demand track: 4 releases, 1 superseded push and 23 refusals passed")
+}
+
+priv fn on_demand_trial(scenario: str, want: str, says: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let s = setup(temp.path(), "recall")?
+    let sha = s.plan.sha.clone()
+    let other = "cccccccccccccccccccccccccccccccccccccccc"
+    let previous = "v0.0.0"
+    s.existing = 1
+    if scenario != "main unchanged" && scenario != "moves before the tag" { s.main_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+    if scenario == "moves before the tag" { s.fault = "advance main" }
+    let state = OnDemand { latest: published_release(previous), tags: [previous.clone()], comparison: comparison("ahead", sha, sha) }
+    if scenario == "force push" { state.comparison = comparison("diverged", sha, other) }
+    if scenario == "main reset" { state.comparison = comparison("behind", sha, other) }
+    if scenario == "other merge base" { state.comparison = comparison("ahead", sha, other) }
+    if scenario == "other base" { state.comparison = comparison("ahead", other, sha) }
+    if scenario == "same status" { state.comparison = comparison("identical", sha, sha) }
+    if scenario == "no common history" { state.comparison = "404" }
+    if scenario == "ancestry outage" { state.comparison = "503" }
+    if scenario == "partial comparison" { state.comparison = "{\"status\":\"ahead\"" }
+    if scenario == "newer release" { state.latest = published_release("v9.0.0") }
+    if scenario == "already released" { state.latest = published_release(s.plan.tag) }
+    if scenario == "mutable latest" { state.latest = published_release(previous).replace("\"immutable\":true", "\"immutable\":false") }
+    if scenario == "latest outage" { state.latest = "503" }
+    if scenario == "unfinished newer tag" { state.tags.push("v9.0.0") }
+    if scenario == "unfinished same tag" { state.tags.push(s.plan.tag.clone()) }
+    if scenario == "missing previous tag" { state.tags.clear() }
+    if scenario == "tag outage" { state.tags = ["503"] }
+    let track = scenario != "every push" && scenario != "previous on every push"
+    let bound = scenario != "every push" && scenario != "binding without previous"
+    if track { s.on_demand = .Some(state) }
+    let run = on_demand_writer(s, if track { ",\"onDemand\":true" } else { "" }, if bound { ",\"previous\":\"$previous\"" } else { "" })?
+    run.says = says.clone()
+    if scenario == "other commit" { run.invalid = "GITHUB_SHA=$other" }
+    if scenario == "other workflow" { run.invalid = "GITHUB_WORKFLOW_REF=${s.plan.repo}/.github/workflows/other.yml@refs/heads/main" }
+    if scenario == "changed policy" { run.policy = digest(std.bytes.of_str("other")) }
+    if scenario == "changed archive" { std.sys.write_text("${s.dir}/input/${s.plan.assets[0].name}", "other")? }
+    if scenario == "unsigned archive" { std.sys.write_text("${s.dir}/denied", "")? }
+    if scenario == "retry after main moved" {
+        seed(mut s, 1, "nested")
+        run.attempt = "2"
+    }
+    act(mut s, run, want)?
+    let base = "/repos/${s.plan.repo}"
+    let compared = 0u64
+    for request in s.traffic { if request.contains("/compare/") { compared += 1 } }
+    if want != "complete" {
+        check(s, s.tag_requests == 0 && s.requests.is_empty() && s.tag.is_empty(), "$scenario wrote to GitHub")
+        check(s, track || compared == 0, "$scenario compared commits")
+        return
+    }
+    check(s, s.tag_requests == 1 && s.tag == sha && s.release.target_commitish == sha && s.release.immutable, "$scenario released another commit")
+    verify_changes(s, s.plan.assets.len() + 2)
+    let moved = scenario == "main moved" || scenario == "retry after main moved"
+    check(s, compared == (if moved { 1 } else { 0 }), "$scenario: $compared comparisons")
+    if moved {
+        let at = for i in 0..s.traffic.len() { if s.traffic[i] == "POST $base/git/refs" { break i } } else { 0 }
+        check(s, at >= 4 && s.traffic.slice(at - 4, at) == ["GET $base/releases/latest", "GET $base/git/matching-refs/tags/v",
+            "GET $base/git/ref/heads/main", "GET $base/compare/$sha...${s.main_sha}?per_page=1&page=2"], "$scenario checked in another order")
+    }
+}
+
+// Rewrite the pinned track and binding. Each remains consistent with its digest.
+priv fn on_demand_writer(s: Lab, setting: str, previous: str) -> Run needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let run = writer(s)?
+    let config = std.sys.Fs.read_text("${s.dir}/remote.json")?
+    let changed = config.replace("\"latest\":true", "\"latest\":true$setting")
+    let binding = std.sys.Fs.read_text("${s.dir}/binding.json")?
+        .replace(digest(std.bytes.of_str(config)), digest(std.bytes.of_str(changed))).replace("}", "$previous}")
+    std.sys.write_text("${s.dir}/remote.json", changed)?
+    std.sys.write_text("${s.dir}/binding.json", binding)?
+    run.binding = digest(std.bytes.of_str(binding))
+    run
+}

@@ -13,3 +13,44 @@ test "the Wax v1.1.0 binding round trips without changing its pinned bytes" {
         assert pinned_binding(pin, "")?.is_none()
     }
 }
+
+test "an on-demand binding names the release before it and an ordinary one cannot" {
+    let b = Binding { repo: "org/tool", sha: "abc", tag: "v1.3.0", track: "stable", configuration: "", notes: "" }
+    assert valid_previous(b, false) && !valid_previous(b, true)
+    for previous in ["v1.2.9", "v0.9.0"] {
+        b.previous = .Some(previous.clone())
+        assert valid_previous(b, true) && !valid_previous(b, false)
+    }
+    for previous in ["", "v1.3.0", "v1.3.1", "v2.0.0", "1.2.9", "v1.2", "v01.2.9", "tools/v1.2.9"] {
+        b.previous = .Some(previous.clone())
+        assert !valid_previous(b, true)
+    }
+    b.firstPolicy = .Some(text_digest("policy"))
+    for previous in ["", "v1.2.9"] {
+        b.previous = .Some(previous.clone())
+        assert valid_previous(b, true) == previous.is_empty()
+    }
+    b.firstPolicy = .None
+    b.recovery = .Some(Recovery { policy: text_digest("policy"), tag: "v1.2.9", previous: "v1.2.8" })
+    for previous in ["v1.2.8", "v1.2.7", ""] {
+        b.previous = .Some(previous.clone())
+        assert valid_previous(b, true) == (previous == "v1.2.8")
+    }
+}
+
+test "a pinned binding keeps its previous release and refuses a null one" {
+    provide { std.sys.MemFs, FixtureDigests } {
+        let b = Binding { repo: "org/tool", sha: "1234567890abcdef1234567890abcdef12345678", tag: "v1.3.0", track: "stable",
+            configuration: text_digest("config"), notes: text_digest("notes"), previous: .Some("v1.2.9") }
+        let raw = encode_binding(b)
+        assert raw.ends_with(",\"previous\":\"v1.2.9\"}")
+        std.sys.write_text("binding.json", raw)?
+        let .Some(saved) = pinned_binding(text_digest(raw), "")? else { assert false; return }
+        assert saved.previous == .Some("v1.2.9") && encode_binding(saved) == raw
+        for bad in [raw.replace("\"v1.2.9\"", "null"), raw.replace("}", ",\"recovery\":null}"), raw.replace("}", ",\"other\":\"\"}")] {
+            std.sys.write_text("binding.json", bad)?
+            let result = pinned_binding(text_digest(bad), "") catch { std.json.Bad { .. } => .None, _ => ? }
+            assert result.is_none()
+        }
+    }
+}

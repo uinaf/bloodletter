@@ -30,7 +30,7 @@ priv fn read_cost(retry: bool, redirect: bool) -> u64 {
     tries * hops
 }
 
-priv fn remaining_reads(existing: u64, assets: u64, retries_left: u64, first: bool = false) -> u64 {
+priv fn remaining_reads(existing: u64, assets: u64, retries_left: u64, first: bool = false, on_demand: bool = false) -> u64 {
     // After insertion a full last page requires another listing request.
     let pages = (existing + 1) / 100 + 1
     let read = read_cost(true, false)
@@ -42,8 +42,10 @@ priv fn remaining_reads(existing: u64, assets: u64, retries_left: u64, first: bo
     // First releases verify the signature and two inventories before the tag,
     // both inventories after it, tags per continuation and both before PATCH.
     let extra = if first { read } else { 0u64 }
+    // An on-demand release can compare its commit with a newer main.
+    let ancestry = if on_demand { read } else { 0u64 }
     let publish = scan + verify + read + 3 * extra
-    2 + read + 5 * extra + assets * (scan + extra) + publish + scan + verify + retries_left * publish
+    2 + ancestry + read + 5 * extra + assets * (scan + extra) + publish + scan + verify + retries_left * publish
 }
 
 priv fn read_release(mut budget: PublicationBudget, source: Source, path: str, options: Vec<str>) -> str needs { Publisher } fails { std.sys.IoError, std.sys.Nonzero } {

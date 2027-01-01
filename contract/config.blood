@@ -26,6 +26,7 @@ priv struct Track {
     priv noteTypes: Option<Vec<str>>
     priv preOne: bool
     priv latest: bool
+    priv onDemand: Option<bool> = .None
     priv initialVersion: Option<str> = .None
     priv title: str
     priv notes: str
@@ -105,6 +106,8 @@ priv fn valid_track(t: Track) -> bool {
     let published = package_names(t.package, t.packages)
     if !valid_packages(t.package, t.packages) { return false }
     if t.packages.is_some() && (!t.latest || !t.assets.is_empty()) { return false }
+    // reserve-npm writes the tag of an npm-only track and has no such rule.
+    if (t.onDemand ?? false) && (!t.latest || (!published.is_empty() && t.assets.is_empty())) { return false }
     if t.initialVersion is .Some(version) {
         if !t.latest || (!published.is_empty() && !t.assets.is_empty()) || stable_version(version).len() != 3 { return false }
         for part in version.split(".") { if part.len() > 15 { return false } }
@@ -204,6 +207,10 @@ priv fn release_config(text: str) -> Option<ReleaseConfig> fails { std.json.Bad 
         if item.get_field("packageDirectory")? is .Some(value) {
             let _ = value.as_str()?
             keys.push("packageDirectory")
+        }
+        if item.get_field("onDemand")? is .Some(value) {
+            let _ = value.as_bool()?
+            keys.push("onDemand")
         }
         if item.get_field("literalPatch")? is .Some(value) {
             let _ = value.as_bool()?

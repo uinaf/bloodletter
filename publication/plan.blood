@@ -31,6 +31,8 @@ priv struct Plan {
     priv rules: Option<Rules> = .None
     priv recovering: bool = false
     priv first: bool = false
+    // Set only for an on-demand track.
+    priv previous: Option<str> = .None
 }
 
 priv fn decode_plan(raw: str) -> Plan fails { std.json.Bad } {
