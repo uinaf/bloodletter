@@ -226,7 +226,8 @@ origin and signed readback checks in the job that performs the operation.
 
 A group releases several npm packages with one version, one tag and one
 GitHub release. The commands are below in [npm](#npm). The shared
-`publish-npm` workflow does not support groups yet.
+[`publish-npm` workflow](https://github.com/uinaf/.github#release-a-group-of-npm-packages)
+runs them.
 
 In the track, leave `package` empty and list the names in `packages`:
 
@@ -529,6 +530,10 @@ starts no new wait after eight minutes, including slow requests. It continues
 as soon as npm shows the version. Give each job that runs `decide-npm`,
 `inspect-npm` or `finalize-npm` at least 15 minutes. Wax then stops by itself
 before GitHub stops the job.
+
+If a package of a group never appears, the job of each later package waits that
+long too, one after another. With 14 packages, the run can take almost two
+hours to fail.
 
 #### Plan an npm track
 
