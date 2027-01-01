@@ -63,6 +63,8 @@ priv struct Lab {
     priv first: bool = false
     priv npm_hash: str = ""
     priv group: Vec<GroupPackage> = []
+    // Empty for the first release of a repository.
+    priv previous: str = "v1.2.3"
 }
 
 priv fn digest(data: [u8]) -> str {

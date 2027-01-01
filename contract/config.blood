@@ -106,7 +106,7 @@ priv fn valid_track(t: Track) -> bool {
     if !valid_packages(t.package, t.packages) { return false }
     if t.packages.is_some() && (!t.latest || !t.assets.is_empty()) { return false }
     if t.initialVersion is .Some(version) {
-        if !t.latest || !published.is_empty() || stable_version(version).len() != 3 { return false }
+        if !t.latest || (!published.is_empty() && !t.assets.is_empty()) || stable_version(version).len() != 3 { return false }
         for part in version.split(".") { if part.len() > 15 { return false } }
     }
     if !leaf(t.name) || !t.prefix.ends_with("v") { return false }

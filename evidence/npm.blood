@@ -15,6 +15,8 @@ priv struct Npm {
     priv grant: Option<Grant> = .None
     priv title: Option<str> = .None
     priv after_archive: bool = false
+    // The repository has no release yet, so there is no previous version.
+    priv first: bool = false
 }
 
 priv fn npm_valid(p: Npm) -> bool {
@@ -22,7 +24,9 @@ priv fn npm_valid(p: Npm) -> bool {
     let parts = p.repo.split("/")
     if parts.len() != 2 || !leaf(parts[0]) || parts[0].contains(".") || !leaf(parts[1]) { return false }
     if p.sha.len() != 40 || !in_alphabet(p.sha, hex) || p.signer.len() != 40 || !in_alphabet(p.signer, hex) ||
-        p.hash.len() != 128 || !in_alphabet(p.hash, hex) || !p.previous.starts_with("v") { return false }
+        p.hash.len() != 128 || !in_alphabet(p.hash, hex) { return false }
+    if p.first { return p.previous.is_empty() && stable_version(p.version).len() == 3 }
+    if !p.previous.starts_with("v") { return false }
     let base = stable_version(p.previous[1..])
     let next = stable_version(p.version)
     if base.len() != 3 || next.len() != 3 { return false }
@@ -59,17 +63,35 @@ priv fn npm_manifest(text: str, name: str, version: str) -> bool fails { std.jso
     fields(config)? == 1
 }
 
+// An owner creates a package with npm's staged placeholder. Until the first real
+// upload the record has only that version. `time` also keeps unpublished versions.
+priv fn npm_placeholder(state: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let placeholder = "0.0.0-stage"
+    if !unambiguous(state, ["dist-tags", "versions", "time"])? { return false }
+    let .Some(tags) = state.get_field("dist-tags")? else { return false }
+    while tags.next_field()? is .Some(tag) { if tag.value.as_str()? != placeholder { return false } }
+    let .Some(versions) = state.get_field("versions")? else { return false }
+    if fields(versions)? != 1 || versions.get_field(placeholder)?.is_none() { return false }
+    let .Some(times) = state.get_field("time")? else { return false }
+    while times.next_field()? is .Some(time) {
+        if !time.key_eq("created") && !time.key_eq("modified") && !time.key_eq(placeholder) { return false }
+    }
+    true
+}
+
 priv fn npm_publication(text: str, p: Npm, tarball: str) -> Outcome fails { std.json.Bad, std.Malformed } {
     let state = std.json.Cursor.new(text)
     if state.raw()?.len() != text.len() { return .Conflict }
     if !unambiguous(state, ["dist-tags", "versions"])? { return .Conflict }
-    let tags = state.field("dist-tags")?
+    if npm_placeholder(state)? { return .Wait }
+    let .Some(tags) = state.get_field("dist-tags")? else { return .Conflict }
     if !unambiguous(tags, ["latest"])? { return .Conflict }
-    let latest = tags.field("latest")?.as_str()?
-    let versions = state.field("versions")?
+    let .Some(tag) = tags.get_field("latest")? else { return .Conflict }
+    let latest = tag.as_str()?
+    let .Some(versions) = state.get_field("versions")? else { return .Conflict }
     if !unambiguous(versions, [p.version.clone()])? { return .Conflict }
     let .Some(pkg) = versions.get_field(p.version)? else {
-        if latest == p.previous[1..] { return .Wait }
+        if !p.first && latest == p.previous[1..] { return .Wait }
         return .Conflict
     }
     if !unambiguous(pkg, ["dist"])? { return .Conflict }

@@ -109,6 +109,7 @@ priv fn decide_npm(p: Npm, items: Vec<NpmPackage>, at: u64) -> Outcome needs { s
         std.sys.Stdio.eprintln("Nothing was uploaded for $name in this attempt. It waits for ${items[i].name}, which npm does not show with the tested archive.")
         return if ready == .Eligible || ready == .Wait { .Reconcile } else { ready }
     }
+    if p.first && !npm_first_inventory(p)? { return .Conflict }
     let run = std.sys.Env.var("GITHUB_RUN_ID") ?? ""
     let attempt = std.sys.Env.var("GITHUB_RUN_ATTEMPT") ?? ""
     let reserved = std.sys.Env.var("RESERVED_ATTEMPT") ?? ""

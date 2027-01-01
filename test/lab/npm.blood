@@ -34,12 +34,31 @@ priv fn npm_get(s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
     }
     if path == "$base/releases/latest" || (archive && path == "$base/releases/${s.release.id}") {
         if s.changes.is_empty() {
+            if s.previous.is_empty() { return read_failure(fd, 404)? }
             return reply(fd, 200, r#"{"tag_name":"v1.2.3","immutable":true,"draft":false,"prerelease":false}"#)?
         }
         // Archive trials use the tag as their title; npm-only trials use the package name.
         let title = if archive { s.plan.tag.clone() } else { "Widget 1.3.0" }
         if s.fault == "wrong title" { title = if archive { "Widget 1.3.0" } else { s.plan.tag.clone() } }
         return reply(fd, 200, std.json.encode(s.release).replace("\"body\":", "\"name\":\"$title\",\"body\":"))?
+    }
+    if path == "$base/releases?per_page=2" {
+        if s.fault == "existing release" {
+            return reply(fd, 200, r#"[{"id":7,"tag_name":"v0.9.0","immutable":false,"draft":true,"prerelease":false}]"#)?
+        }
+        // GitHub can list a new release late.
+        let fresh = 0u64
+        for request in s.traffic {
+            if request == "POST $base/releases" { fresh = 0 } else if request == "GET $path" { fresh += 1 }
+        }
+        if s.changes.is_empty() || (s.fault == "late listing" && fresh == 1) { return reply(fd, 200, "[]")? }
+        return reply(fd, 200, "[${std.json.encode(s.release).replace("\"body\":", "\"name\":\"Widget 1.3.0\",\"body\":")}]")?
+    }
+    if path == "$base/tags?per_page=3" {
+        let tags: Vec<str> = []
+        if !s.tag.is_empty() { tags.push("{\"name\":\"v1.3.0\",\"commit\":{\"sha\":\"${s.tag}\"}}") }
+        if s.fault == "existing tag" { tags.push("{\"name\":\"v0.9.0\",\"commit\":{\"sha\":\"${s.main_sha}\"}}") }
+        return reply(fd, 200, "[${std.text.join(tags, ",")}]")?
     }
     if path == "$base/commits/$sha" {
         return reply(fd, 200, "{\"sha\":\"$sha\",\"commit\":{\"verification\":{\"verified\":true}}}")?

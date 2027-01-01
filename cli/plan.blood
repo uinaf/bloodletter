@@ -17,12 +17,21 @@ priv fn plan_release(dir: str, track_name: str, pin: str = "") -> Outcome needs 
     if !t.latest || t.prefix != "v" || git(dir, ["show", "${c.sha}:wax.json"])? != config { return .Conflict }
     let retirement: Option<Retirement> = .None
     let initial = ""
+    let first_npm = t.initialVersion.is_some() && !package_names(t.package, t.packages).is_empty()
+    if first_npm && pin.is_empty() {
+        std.sys.Stdio.eprintln("The first npm release needs the owner policy. Remove initialVersion after the first release.")
+        return .Conflict
+    }
     if !pin.is_empty() {
         let .Some(policy) = owner_policy(std.sys.Fs.read_text("authority.json")?, pin)? else { return .Conflict }
-        let operation = if t.assets.is_empty() { "empty" } else { "publish" }
+        let operation = if first_npm { "npm" } else if t.assets.is_empty() { "empty" } else { "publish" }
         let id = std.sys.Env.var("GITHUB_REPOSITORY_ID") ?? ""
         let .Some(grant) = permission(policy, t, workflow_context(), id, operation) else { return .Conflict }
         if !identity(grant.repo, grant.repositoryId)? { return .Conflict }
+        if first_npm && !(grant.firstRelease ?? false) {
+            std.sys.Stdio.eprintln("The npm grant needs firstRelease to match initialVersion.")
+            return .Conflict
+        }
         retirement = grant.retirement.clone()
         if grant.firstRelease ?? false { initial = t.initialVersion ?? "" }
     }
@@ -51,6 +60,10 @@ priv fn plan_release(dir: str, track_name: str, pin: str = "") -> Outcome needs 
                 .Invalid => .Conflict,
                 .Conflict => .Conflict,
                 .Planned { major, minor, patch } => {
+                    if first_npm && !tag.is_empty() {
+                        std.sys.Stdio.eprintln("The repository already has release $tag. Remove initialVersion and firstRelease.")
+                        return .Conflict
+                    }
                     let .Some(output) = std.sys.Env.var("GITHUB_OUTPUT") else { return .Usage }
                     if !tag.is_empty() {
                         let _ = command("gh", ["release", "verify", tag.clone(), "-R", c.repo.clone()], 30)?

@@ -79,6 +79,7 @@ priv fn run(args: Vec<str>) -> Outcome needs { Digests, std.sys.Env, std.sys.Std
             if p.after_archive && writer { return .Conflict }
             p.title = .Some(track_title(rules.track, "v${p.version}", p.sha))
             p.packages = rules.track.packages.clone()
+            p.first = rules.track.initialVersion.is_some()
             p.grant = .Some(rules.grant)
         } else if writer || args[0] == "prepare-npm" {
             return .Usage

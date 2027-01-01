@@ -12,8 +12,15 @@ priv struct GroupPackage {
     priv visible: bool = false
     priv foreign: bool = false
     priv unproven: bool = false
+    // The registry record before the upload, or nothing for a 404.
+    priv record: str = r#"{"dist-tags":{"latest":"1.2.3"},"versions":{}}"#
     // Provenance reads that still answer without an attestation.
     priv hold: u64 = 0
+}
+
+// npm creates this record when the owner prepares a new package.
+priv fn placeholder() -> str {
+    r#"{"dist-tags":{"latest":"0.0.0-stage"},"versions":{"0.0.0-stage":{}},"time":{"created":"t","modified":"t","0.0.0-stage":"t"}}"#
 }
 
 // The dependency chain. wax.json lists the same names in reverse.
@@ -83,27 +90,46 @@ priv fn npm_lab(mut s: Lab, packages: str, assets: str = "") -> Run needs { Host
     s.release.target_commitish = s.plan.sha.clone()
     s.release.prerelease = false
     s.workflow = "build.yml"
+    let first = s.previous.is_empty()
     let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"Widget {version}","notes":"commits","manifest":"MANIFEST","assets":[ASSETS],PACKAGES,"destination":""}]}"#
         .replace("MANIFEST", if assets.is_empty() { "" } else { "SUMS" }).replace("ASSETS", assets).replace("PACKAGES", packages)
+    if first { config = config.replace("\"latest\":true", "\"latest\":true,\"initialVersion\":\"1.3.0\"") }
     let policy = r#"{"version":1,"grants":[{"repo":"coast/atlas","repositoryId":789,"track":"stable","event":"push","workflow":"build.yml","signer":"coast/tools/.github/workflows/npm.yml","operation":"npm",PACKAGES,"destination":"","target":"","targetId":0,"path":""}]}"#.replace("PACKAGES", packages)
-    let config_hash = digest(std.bytes.of_str(config))
-    let notes_hash = digest(std.bytes.of_str(s.notes))
-    let binding = "{\"repo\":\"coast/atlas\",\"sha\":\"${s.plan.sha}\",\"track\":\"stable\",\"tag\":\"v1.3.0\",\"configuration\":\"$config_hash\",\"notes\":\"$notes_hash\"}"
+    if first { policy = policy.replace("\"path\":\"\"", "\"path\":\"\",\"firstRelease\":true") }
     std.sys.Fs.make_dir_all("$dir/payload")?
-    std.sys.write_text("$dir/remote.json", config)?
-    std.sys.write_text("$dir/authority.json", policy)?
-    std.sys.write_text("$dir/payload/binding.json", binding)?
     std.sys.write_text("$dir/payload/notes.md", s.notes)?
     std.sys.write_text("$dir/output", "")?
     std.sys.write_text("$dir/inventory.json", "[[]]")?
-    Run { mode: "prepare-npm", owner: "123", attempt: "1", policy: digest(std.bytes.of_str(policy)), binding: digest(std.bytes.of_str(binding)) }
+    npm_declare(s, config, policy, first)?
 }
 
-priv fn group_lab(mut s: Lab) -> Run needs { Host } fails { std.sys.IoError } {
+// Write the three pinned declarations of one release.
+priv fn npm_declare(s: Lab, config: str, policy: str, first: bool) -> Run needs { Host } fails { std.sys.IoError } {
+    let dir = s.dir.clone()
+    let pin = digest(std.bytes.of_str(policy))
+    let config_hash = digest(std.bytes.of_str(config))
+    let notes_hash = digest(std.bytes.of_str(s.notes))
+    let binding = "{\"repo\":\"coast/atlas\",\"sha\":\"${s.plan.sha}\",\"track\":\"stable\",\"tag\":\"v1.3.0\",\"configuration\":\"$config_hash\",\"notes\":\"$notes_hash\"}"
+    if first { binding = binding.replace("}", ",\"firstPolicy\":\"$pin\"}") }
+    std.sys.write_text("$dir/remote.json", config)?
+    std.sys.write_text("$dir/authority.json", policy)?
+    std.sys.write_text("$dir/payload/binding.json", binding)?
+    Run { mode: "prepare-npm", owner: "123", attempt: "1", policy: pin, binding: digest(std.bytes.of_str(binding)) }
+}
+
+// `next`: every package has the previous release. `joined`: the second package
+// is new. `first`: the repository has no release and every package is new.
+priv fn group_lab(mut s: Lab, start: str = "next") -> Run needs { Host } fails { std.sys.IoError } {
+    if start == "first" { s.previous = "" }
     let names = chain()
     names.reverse()
     let run = npm_lab(mut s, "\"package\":\"\",\"packages\":${std.json.encode(names)}")?
     pack_group(mut s, group_manifests())?
+    for i in 0..s.group.len() {
+        if start == "first" || (start == "joined" && i == 1) { s.group[i].record = placeholder() }
+    }
+    // npm may leave out `latest` for a placeholder.
+    if start == "first" { s.group[2].record = placeholder().replace("\"latest\":\"0.0.0-stage\"", "") }
     run
 }
 
@@ -115,7 +141,10 @@ priv fn group_get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fa
         let tarball = "${item.name}/-/${parts[parts.len() - 1]}-1.3.0.tgz"
         let escaped = item.name.replace("/", "%2f")
         if path == "$registry/$escaped" {
-            if !item.visible { return reply(fd, 200, r#"{"dist-tags":{"latest":"1.2.3"},"versions":{}}"#)? }
+            if !item.visible {
+                if item.record.is_empty() { return read_failure(fd, 404)? }
+                return reply(fd, 200, item.record)?
+            }
             let hash = if item.foreign { s.npm_hash.clone() } else { item.hash.clone() }
             let bytes = std.enc.hex_decode_vec(hash) catch { std.Malformed { .. } => fail std.sys.io(.Invalid, "archive hash") }
             let record = r#"{"dist-tags":{"latest":"1.3.0"},"versions":{"1.3.0":{"dist":{"integrity":"sha512-HASH","tarball":"https://registry.npmjs.org/TARBALL"}}}}"#
@@ -197,7 +226,8 @@ priv fn matrix(mut s: Lab, run: Run, attempt: u64, prefix: str, mut passed: Set<
         decide.package = item.name.clone()
         if want == "reconcile" && !blocked.is_empty() { decide.says = "Nothing was uploaded for ${item.name} in this attempt. It waits for $blocked" }
         let output = group_step(mut s, decide, want)?
-        assert output == (if want == "reconcile" { "" } else { "file=payload/${item.file}\nstate=$want\n" })
+        let file = if s.group.len() == 1 { "" } else { "file=payload/${item.file}\n" }
+        assert output == (if want == "reconcile" { "" } else { "${file}state=$want\n" })
         assert std.sys.Fs.read_text("${s.dir}/waits")? == (if want != "reconcile" { "" }
             else if blocked.is_empty() { "2 4 8 16 30 30 30 30 30 " } else { "2 4 8 16 " })
         if want == "reconcile" {
@@ -236,7 +266,9 @@ priv fn unfinished(mut s: Lab, run: Run, attempt: u64, want: str) needs { Host }
 }
 
 priv fn reserve_group(mut s: Lab, run: Run) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
-    assert group_step(mut s, run, "complete")? == "packages=${std.json.encode(chain())}\n"
+    let names: Vec<str> = []
+    for item in s.group { names.push(item.name.clone()) }
+    assert group_step(mut s, run, "complete")? == "packages=${std.json.encode(names)}\n"
     assert s.traffic.is_empty()
     let reserve = run.clone()
     reserve.mode = "reserve-npm"
@@ -259,11 +291,11 @@ priv fn published_once(s: Lab) needs { Host } {
     assert s.requests == ["POST /repos/coast/atlas/releases"] && s.changes == ["publish"]
 }
 
-priv fn group_stop(stop: str, at: u64) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+priv fn group_stop(start: str, stop: str, at: u64) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
     defer std.r#test.TempDir.close(move temp)?
     let s = setup(temp.path(), ".github")?
-    let run = group_lab(mut s)?
+    let run = group_lab(mut s, start)?
     reserve_group(mut s, run)?
     let prefix = if at == 1 { "" } else { "release / " }
     let passed = Set.new<str>()
@@ -279,15 +311,15 @@ priv fn group_stop(stop: str, at: u64) needs { Host } fails { std.sys.IoError, s
     if stop == "late" { s.group[at].visible = true }
     matrix(mut s, run, attempt, prefix, mut passed)?
     finish_group(mut s, run, attempt)?
-    std.sys.Stdio.eprintln("npm group: $stop at ${at + 1} of 3: finished on attempt $attempt, uploads 1 1 1, one tag, one release")
+    std.sys.Stdio.eprintln("npm group, $start release: $stop at ${at + 1} of 3: finished on attempt $attempt, uploads 1 1 1, one tag, one release")
 }
 
 // The reply to a write is lost, or a whole attempt skipped the matrix.
-priv fn group_writes(fault: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+priv fn group_writes(start: str, fault: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
     defer std.r#test.TempDir.close(move temp)?
     let s = setup(temp.path(), ".github")?
-    let run = group_lab(mut s)?
+    let run = group_lab(mut s, start)?
     if fault == "tag response" {
         run.mode = "reserve-npm"
         s.fault = fault.clone()
@@ -305,7 +337,8 @@ priv fn group_writes(fault: str) needs { Host } fails { std.sys.IoError, std.Mal
         return finish_group(mut s, run, 2)?
     }
     matrix(mut s, run, 1, "", mut passed)?
-    s.fault = "loss"
+    s.fault = fault.clone()
+    if fault == "late listing" { return finish_group(mut s, run, 1)? }
     let finish = run.clone()
     finish.mode = "finalize-npm"
     act(mut s, finish, "unresolved")?
@@ -316,11 +349,11 @@ priv fn group_writes(fault: str) needs { Host } fails { std.sys.IoError, std.Mal
 }
 
 // The tag job or the release job stops before its write, or during it.
-priv fn group_writer_stop(job: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+priv fn group_writer_stop(start: str, job: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
     defer std.r#test.TempDir.close(move temp)?
     let s = setup(temp.path(), ".github")?
-    let run = group_lab(mut s)?
+    let run = group_lab(mut s, start)?
     let passed = Set.new<str>()
     if job == "github" {
         reserve_group(mut s, run)?
@@ -329,8 +362,12 @@ priv fn group_writer_stop(job: str) needs { Host } fails { std.sys.IoError, std.
     let name = if job == "tag" { "Reserve npm tag" } else { "Finalize npm release" }
     for result in ["failure", "skipped"] {
         let steps = ran(result).replace("Publish tested npm archive", name)
-        let stopped = upload_job(s, "release / $job", 1, "failure", steps)
-        s.history.insert(npm_jobs_path(1), "{\"total_count\":1,\"jobs\":[$stopped]}")
+        let jobs: Vec<str> = [upload_job(s, "release / $job", 1, "failure", steps)]
+        // GitHub skips the jobs after a failed tag job.
+        if job == "tag" {
+            for later in ["npm", "github"] { jobs.push(upload_job(s, "release / $later", 1, "skipped", "\"steps\":[]")) }
+        }
+        s.history.insert(npm_jobs_path(1), "{\"total_count\":${jobs.len()},\"jobs\":[${std.text.join(jobs, ",")}]}")
         let retry = run.clone()
         retry.attempt = "2"
         retry.mode = if job == "tag" { "reserve-npm" } else { "finalize-npm" }
@@ -340,6 +377,9 @@ priv fn group_writer_stop(job: str) needs { Host } fails { std.sys.IoError, std.
         } else if job == "tag" {
             assert group_step(mut s, retry, "reserved")? == "attempt=2\nstate=reserved\n"
             assert s.tag_requests == 1 && s.requests.is_empty()
+            retry.reserved = "2"
+            matrix(mut s, retry, 2, "release / ", mut passed)?
+            finish_group(mut s, retry, 2)?
         } else {
             act(mut s, retry, "complete")?
             published_once(s)
@@ -440,6 +480,122 @@ priv fn taken_group(at: u64) needs { Host } fails { std.sys.IoError, std.Malform
     assert s.tag_requests == 0 && s.requests.is_empty()
 }
 
+// A refused first release leaves no tag, no upload and no release.
+priv fn refused_first(case: str, want: str, reason: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let s = setup(temp.path(), ".github")?
+    let joined = case.starts_with("joined ")
+    let run = group_lab(mut s, if joined { "joined" } else { "first" })?
+    let at = if joined { 1u64 } else { 2u64 }
+    if case.ends_with("missing package") { s.group[at].record = "" }
+    if case.ends_with("other version") { s.group[at].record = placeholder().replace("\"0.0.0-stage\":{}", "\"0.1.0\":{\"deprecated\":\"old\"},\"0.0.0-stage\":{}") }
+    if case.ends_with("unpublished version") { s.group[at].record = placeholder().replace("\"created\"", "\"0.1.0\":\"t\",\"created\"") }
+    if case.ends_with("other latest") { s.group[at].record = placeholder().replace("\"latest\":\"0.0.0-stage\"", "\"latest\":\"0.1.0\"") }
+    if case == "released package" { s.group[at].record = r#"{"dist-tags":{"latest":"1.2.3"},"versions":{"1.2.3":{}}}"# }
+    s.fault = if case.starts_with("existing ") { case.clone() } else { "" }
+    let declared = case == "initialVersion" || case == "firstRelease" || case == "version" || case == "leftover"
+    if declared {
+        let config = std.sys.Fs.read_text("${s.dir}/remote.json")?
+        let policy = std.sys.Fs.read_text("${s.dir}/authority.json")?
+        let edited = config.clone()
+        if case == "initialVersion" { edited = config.replace("\"initialVersion\":\"1.3.0\",", "") }
+        if case == "version" { edited = config.replace("1.3.0", "1.2.0") }
+        let granted = if case == "firstRelease" { policy.replace(",\"firstRelease\":true", "") } else { policy.clone() }
+        assert edited != config || granted != policy || case == "leftover"
+        if case == "leftover" { s.previous = "v1.2.3" }
+        run = npm_declare(s, edited, granted, case != "leftover")?
+    }
+    let modes: Vec<str> = if declared { ["prepare-npm", "reserve-npm", "decide-npm", "inspect-npm", "finalize-npm"] } else { ["reserve-npm"] }
+    for mode in modes {
+        let trial = run.clone()
+        trial.mode = mode.clone()
+        trial.says = reason.clone()
+        if mode == "decide-npm" { trial.package = s.group[0].name.clone() }
+        assert group_step(mut s, trial, want)?.is_empty()
+    }
+    assert s.tag_requests == 0 && s.requests.is_empty() && (!declared || s.traffic.is_empty())
+}
+
+// Someone adds a tag or a release while the first release runs.
+priv fn disturbed_first(fault: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let s = setup(temp.path(), ".github")?
+    let run = group_lab(mut s, "first")?
+    reserve_group(mut s, run)?
+    let decide = run.clone()
+    decide.mode = "decide-npm"
+    decide.package = s.group[0].name.clone()
+    decide.says = "needs a repository without releases or other tags"
+    s.fault = fault.clone()
+    assert group_step(mut s, decide, "conflict")?.is_empty()
+    s.fault = ""
+    let passed = Set.new<str>()
+    matrix(mut s, run, 1, "", mut passed)?
+    s.fault = fault.clone()
+    unfinished(mut s, run, 1, "conflict")?
+}
+
+// Plan from a repository without releases, then publish one new package.
+priv fn first_single() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let s = setup("${temp.path()}/job", ".github")?
+    s.previous = ""
+    let run = npm_lab(mut s, "\"package\":\"moss\"")?
+    let config = std.sys.Fs.read_text("${s.dir}/remote.json")?
+    let grant = std.sys.Fs.read_text("${s.dir}/authority.json")?
+    let launch = first_history("${temp.path()}/project", config)?
+    let h = launch.history
+    let binary = std.sys.Fs.resolve("../../wax")?
+    let cmd = planner_command(h, launch.head, binary, false, "coast/atlas")?
+    for bad in [grant.replace(",\"firstRelease\":true", ""), ""] {
+        std.sys.write_text("${h.dir}/authority.json", bad)?
+        cmd.args = ["plan-track", "stable", "."]
+        if !bad.is_empty() { cmd.args.push(digest(std.bytes.of_str(bad))) }
+        let refused = std.sys.Process.run_status(cmd)?
+        exact("first npm plan without permission", "{\"state\":\"conflict\"}\n", refused.stdout)?
+        assert refused.stderr.contains(if bad.is_empty() { "needs the owner policy" } else { "needs firstRelease" })
+    }
+    std.sys.write_text("${h.dir}/authority.json", grant)?
+    cmd.args = ["check", "--grant", "authority.json", "coast/atlas", "789", "npm"]
+    assert std.sys.Process.run_status(cmd)?.stdout.starts_with("{\"state\":\"checked\",\"track\":\"stable\",\"tag\":\"v1.3.0\"")
+    cmd.args = ["plan-track", "stable", ".", run.policy.clone()]
+    exact("first npm plan", "{\"state\":\"planned\",\"version\":\"1.3.0\"}\n", std.sys.Process.run_status(cmd)?.stdout)?
+    let binding = std.sys.Fs.read_text("${h.dir}/binding.json")?
+    s.notes = std.sys.Fs.read_text("${h.dir}/notes.md")?
+    run.binding = digest(std.bytes.of_str(binding))
+    exact("first npm outputs", "existing=1\nprevious=\nversion=1.3.0\nnotes_digest=${digest(std.bytes.of_str(s.notes))}\nbinding_digest=${run.binding}\n",
+        std.sys.Fs.read_text("${h.dir}/output")?)?
+    cmd.args = ["authorize", "npm", run.policy.clone(), run.binding.clone()]
+    exact("first npm grant", "{\"state\":\"eligible\"}\n", std.sys.Process.run_status(cmd)?.stdout)?
+    std.sys.write_text("${s.dir}/payload/binding.json", binding)?
+    std.sys.write_text("${s.dir}/payload/notes.md", s.notes)?
+    s.plan.sha = launch.head.clone()
+    s.main_sha = launch.head.clone()
+    s.release.target_commitish = launch.head.clone()
+    s.npm_hash = pack(s.dir, "package.tgz", group_manifest("moss", ""))?
+    std.sys.write_text("${s.dir}/statement.json", npm_statement(s))?
+    s.group = [GroupPackage { name: "moss", file: "package.tgz", hash: s.npm_hash.clone(), record: placeholder() }]
+    reserve_group(mut s, run)?
+    let passed = Set.new<str>()
+    matrix(mut s, run, 1, "release / ", mut passed)?
+    finish_group(mut s, run, 1)?
+    // Both opt-ins are still there when the next release is planned.
+    let later = history("${temp.path()}/later", config)?
+    let next = commit(later, "fix: later change", later.base)?
+    let _ = git(later.dir, ["update-ref", "refs/remotes/origin/main", next.clone()])?
+    std.sys.write_text("${later.dir}/authority.json", grant)?
+    let again = planner_command(later, next, binary, false, "coast/atlas")?
+    again.args = cmd.args.slice(0, 0)
+    for arg in ["plan-track", "stable", ".", run.policy.clone()] { again.args.push(arg.clone()) }
+    let refused = std.sys.Process.run_status(again)?
+    exact("leftover opt-ins", "{\"state\":\"conflict\"}\n", refused.stdout)?
+    assert refused.stderr.contains("already has release v1.2.3") && !std.sys.Fs.exists("${later.dir}/binding.json")?
+    std.sys.Stdio.eprintln("npm: a single package went from plan to first release, one upload, one tag, one release")
+}
+
 priv fn prepare_single(assets: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
     defer std.r#test.TempDir.close(move temp)?
@@ -470,11 +626,27 @@ priv fn npm_group_trials() needs { Host } fails { std.sys.IoError, std.Malformed
     for assets in ["", "\"tool.zip\""] { prepare_single(assets)? }
     std.sys.Stdio.eprintln("npm group: 12 bad payloads and 3 taken versions refused, no tag, no upload")
     for stop in ["setup", "queue", "lost", "cancelled", "late", "died"] {
-        for at in 0u64..3 { group_stop(stop, at)? }
+        for at in 0u64..3 { group_stop("next", stop, at)? }
     }
-    for fault in ["tag response", "loss", "skipped matrix"] { group_writes(fault)? }
-    for job in ["tag", "github"] { group_writer_stop(job)? }
+    for fault in ["tag response", "loss", "skipped matrix"] { group_writes("next", fault)? }
+    for job in ["tag", "github"] { group_writer_stop("next", job)? }
     std.sys.Stdio.eprintln("npm group: stopped tag and release jobs retried once, uncertain ones refused")
     group_evidence()?
     std.sys.Stdio.eprintln("npm group: lost write replies, missing evidence and the shared wait budget passed")
+    for stop in ["setup", "lost", "late", "died"] {
+        for at in [0u64, 2] { group_stop("first", stop, at)? }
+    }
+    for fault in ["tag response", "loss", "late listing"] { group_writes("first", fault)? }
+    for job in ["tag", "github"] { group_writer_stop("first", job)? }
+    std.sys.Stdio.eprintln("npm group, first release: lost write replies and stopped tag and release jobs passed")
+    for stop in ["setup", "lost"] { group_stop("joined", stop, 1)? }
+    first_single()?
+    for fault in ["existing tag", "existing release"] { disturbed_first(fault)? }
+    let taken = "@1.3.0 is not confirmed free on npm"
+    for row in [("missing package", "unresolved", "the owner must create moss on npm first"), ("joined missing package", "unresolved", "the owner must create @grove/fern-kit on npm first"),
+        ("other version", "conflict", taken.clone()), ("joined other version", "conflict", taken.clone()), ("unpublished version", "conflict", taken.clone()),
+        ("other latest", "conflict", taken.clone()), ("joined other latest", "conflict", taken.clone()), ("released package", "conflict", taken.clone()),
+        ("existing tag", "conflict", "needs a repository without releases or other tags"), ("existing release", "conflict", "needs a repository without releases or other tags"),
+        ("initialVersion", "conflict", ""), ("firstRelease", "conflict", ""), ("version", "conflict", ""), ("leftover", "conflict", "")] { refused_first(row.0, row.1, row.2)? }
+    std.sys.Stdio.eprintln("npm group: 14 first releases refused, no tag, no upload")
 }
