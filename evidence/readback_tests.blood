@@ -114,3 +114,22 @@ test "secondary tracks require a non-latest flag for the exact release ID and ta
         }
     }
 }
+
+test "historical verification refuses an empty grant for a group" {
+    let p = example()
+    p.assets = []
+    let config = group_config().replace("stable", "main")
+    let policy = empty_policy().replace("garden/fern", "org/tool").replace("12", "789").replace("stable", "main")
+    provide { std.sys.MemFs, FixtureDigests, std.sys.Env.Test, std.sys.Process.Test, std.sys.SystemStdio, std.sys.Clock.Live,
+        TrackFixture(config.clone(), "ok") } {
+        let binding = encode_binding(Binding { repo: p.repo.clone(), sha: p.sha.clone(), tag: p.tag.clone(), track: "main",
+            configuration: text_digest(config), notes: text_digest("release") })
+        let plan = encode_plan(p)
+        std.sys.write_text("authority.json", policy)?
+        std.sys.write_text("binding.json", binding)?
+        std.sys.write_text("notes.md", "release")?
+        std.sys.write_text("verified.json", plan)?
+        assert parse_policy(policy)?.is_some()
+        assert run(["verify-track", text_digest(policy), text_digest(binding), text_digest(plan)])? == .Conflict
+    }
+}

@@ -7,6 +7,8 @@ priv struct ProjectCheck {
     priv tag: str
     priv files: Vec<str>
     priv package: str
+    @std.Json(omit_empty)
+    priv packages: Vec<str>
     priv destination: str
     priv operation: str = ""
     priv workflow: str = ""
@@ -31,7 +33,8 @@ priv fn project_check(args: Vec<str>, mut report: str) -> Outcome needs { std.sy
         return .Conflict
     }
     files.sort()
-    let result = ProjectCheck { track: name, tag: "${t.prefix}$version", files, package: t.package.clone(), destination: t.destination.clone() }
+    let result = ProjectCheck { track: name, tag: "${t.prefix}$version", files, package: t.package.clone(),
+        packages: t.packages.clone() ?? [], destination: t.destination.clone() }
     if end != args.len() {
         let .Some(policy) = parse_policy(std.sys.Fs.read_text(args[end + 1])?)? else {
             std.sys.Stdio.eprintln("Invalid owner policy.")

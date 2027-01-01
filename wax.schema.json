@@ -24,6 +24,14 @@
           "if": { "required": ["packageDirectory"] },
           "then": { "properties": { "package": { "minLength": 1 } } }
         }, {
+          "if": { "required": ["packages"] },
+          "then": {
+            "properties": {
+              "package": { "const": "" }, "latest": { "const": true }, "assets": { "maxItems": 0 },
+              "packageDirectory": false, "initialVersion": false
+            }
+          }
+        }, {
           "if": { "required": ["noteTypes"] },
           "then": { "properties": { "notes": { "const": "commits" } } }
         }, {
@@ -97,7 +105,12 @@
               }
             }
           },
-          "package": { "type": "string", "pattern": "^$|^(@[a-z0-9_][a-z0-9_.-]*/)?[a-z0-9_][a-z0-9_.-]*$" },
+          "package": { "anyOf": [{ "const": "" }, { "$ref": "#/$defs/packageName" }] },
+          "packages": {
+            "description": "npm packages released together under one version. Leave package empty. Publishing a group is not supported yet.",
+            "type": "array", "minItems": 2, "maxItems": 50, "uniqueItems": true,
+            "items": { "$ref": "#/$defs/packageName" }
+          },
           "packageDirectory": {
             "description": "Relative directory of the npm package. Omit for the repository root.",
             "type": "string", "maxLength": 512,
@@ -116,6 +129,7 @@
     "archive": { "type": "string", "pattern": "^([A-Za-z0-9_]|\\{version\\})([A-Za-z0-9_.-]|\\{version\\})*\\.(tar\\.gz|zip)$" },
     "pin": { "type": "string", "pattern": "^([A-Za-z0-9_]|\\{version\\})([A-Za-z0-9_.-]|\\{version\\})*\\.pin$" },
     "name": { "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$" },
+    "packageName": { "type": "string", "pattern": "^(@[a-z0-9_][a-z0-9_.-]*/)?[a-z0-9_][a-z0-9_.-]*$" },
     "optionalName": { "anyOf": [{ "const": "" }, { "$ref": "#/$defs/name" }] }
   }
 }
