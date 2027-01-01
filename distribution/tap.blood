@@ -39,6 +39,15 @@ priv fn tap_asset(p: Plan, tool: str, platform: str) -> Option<Asset> {
     found
 }
 
+// The tap owns the app's name and its folder in the ZIP. Only a fixed path stays true across versions.
+// Ruby decodes escapes and interpolates, so neither may hide the real path.
+priv fn app_path(line: str) -> bool {
+    let parts = line.split("\"")
+    parts.len() == 3 && parts[0] == "app " && parts[2].is_empty() && parts[1].ends_with(".app") &&
+        !parts[1].starts_with(".") && !parts[1].starts_with("/") && !parts[1].contains("..") &&
+        !parts[1].contains("/.") && !parts[1].contains("\\") && !parts[1].contains("#")
+}
+
 priv fn app_cask(p: Plan, text: str) -> Tap {
     let tool = p.repo.split("/")[1].clone()
     let archive = if p.rules is .Some(r) {
@@ -56,7 +65,7 @@ priv fn app_cask(p: Plan, text: str) -> Tap {
     for i in 5..lines.len() {
         let line = lines[i].trim()
         if line.starts_with("app ") {
-            if app || line != "app \"$tool.app\"" { return .Conflict }
+            if app || !app_path(line) { return .Conflict }
             app = true
         }
         if line.starts_with("version") || line.starts_with("sha256") ||
