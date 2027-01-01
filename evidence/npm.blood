@@ -7,6 +7,11 @@ priv struct Npm {
     priv previous: str
     priv version: str
     priv hash: str
+    priv file: str = "payload/package.tgz"
+    // Set for one package of the release. Only its own upload job counts.
+    priv package: str = ""
+    // The names of a group in wax.json order. Its hash is the digest of SHA512SUMS.
+    priv packages: Option<Vec<str>> = .None
     priv grant: Option<Grant> = .None
     priv title: Option<str> = .None
     priv after_archive: bool = false
@@ -107,7 +112,7 @@ priv fn npm_proof(text: str, p: Npm) -> Outcome needs { std.sys.Process, std.sys
         let cmd = std.sys.command("gh")
         cmd.timeout_ns = 60000000000
         let signer = npm_signer_workflow(p)
-        cmd.args = ["attestation", "verify", "payload/package.tgz", "--repo", p.repo.clone(),
+        cmd.args = ["attestation", "verify", p.file.clone(), "--repo", p.repo.clone(),
             "--bundle", "provenance.json", "--digest-alg", "sha512", "--source-ref", "refs/heads/main",
             "--source-digest", p.sha.clone(), "--signer-workflow", signer,
             "--signer-digest", p.signer.clone(), "--format", "json"]
@@ -211,32 +216,65 @@ priv fn npm_inputs() -> Npm needs { std.sys.Env } {
 }
 
 @derive(Copy, std.Eq)
-priv enum NpmPhase { Decide, Inspect, Finalize }
+priv enum NpmPhase { Prepare, Decide, Inspect, Finalize }
 
-priv fn npm_inspection(p: Npm, phase: NpmPhase) -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn npm_output(text: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(path) = std.sys.Env.var("GITHUB_OUTPUT") else { return }
+    let fd = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.write_all(fd, text)?
+}
+
+priv fn npm_inspection(p: Npm, phase: NpmPhase, package: str = "") -> Outcome needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     if (std.sys.Env.var("GITHUB_REF") ?? "") != "refs/heads/main" || !npm_valid(p) { return .Usage }
-    let name = npm_name(p)
-    if !npm_archive("payload/package.tgz", p.hash)? { return .Conflict }
-    let manifest = command("tar", ["-xOzf", "payload/package.tgz", "package/package.json"])?
-    if !npm_manifest(manifest, name, p.version)? { return .Conflict }
+    if phase == .Prepare && std.sys.Env.var("GITHUB_OUTPUT").is_none() { return .Usage }
+    if phase == .Decide && p.packages.is_some() && package.is_empty() { return .Usage }
+    let .Some(items) = npm_packages(p, phase == .Prepare)? else { return .Conflict }
+    if phase == .Prepare {
+        let names: Vec<str> = []
+        for item in items { names.push(item.name.clone()) }
+        npm_output("packages=${std.json.encode(names)}\n")?
+        return .Complete
+    }
+    let first = 0u64
+    let end = items.len()
+    if !package.is_empty() {
+        let .Some(at) = items.find_index({ item => item.name == package }) else {
+            std.sys.Stdio.eprintln("The release does not include this package.")
+            return .Conflict
+        }
+        first = at
+        end = at + 1
+    }
     let tag = "repos/${p.repo}/commits/tags/v${p.version}"
     if std.json.decode<ObjectRef>(get(tag)?)?.sha != p.sha { return .Conflict }
     if phase == .Decide {
         if (std.sys.Env.var("GITHUB_EVENT_NAME") ?? "") != "push" { return .Usage }
-        return decide_npm(p, name)?
+        let state = decide_npm(p, items, first)?
+        if state == .Eligible || state == .Complete {
+            if p.packages.is_some() { npm_output("file=${items[first].file}\n")? }
+            npm_output("state=${state_name(state)}\n")?
+        }
+        return state
     }
-    let result = npm_evidence(p, name, false)?
     let waits = npm_waits()
     if phase == .Inspect {
         waits.push("30")
         waits.push("30")
     }
-    for i in 0..waits.len() {
-        if result != .Wait { break }
-        npm_delay(waits[i])?
-        result = npm_evidence(p, name, i + 1 == waits.len())?
+    // All packages share one wait budget.
+    let used = 0u64
+    for i in first..end {
+        let one = npm_item(p, items[i])
+        let result = npm_evidence(one, items[i].name, used == waits.len())?
+        while result == .Wait && used < waits.len() {
+            npm_delay(waits[used])?
+            used += 1
+            result = npm_evidence(one, items[i].name, used == waits.len())?
+        }
+        if result == .Wait { return .Reconcile }
+        if result != .Complete { return result }
     }
-    if result == .Wait { return .Reconcile }
-    if result == .Complete && std.json.decode<ObjectRef>(get(tag)?)?.sha != p.sha { return .Conflict }
-    result
+    if std.json.decode<ObjectRef>(get(tag)?)?.sha != p.sha { return .Conflict }
+    .Complete
 }

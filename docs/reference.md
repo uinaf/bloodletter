@@ -147,9 +147,12 @@ origin and signed readback checks in the job that performs the operation.
 
 ### Name a group of npm packages
 
-Wax cannot publish a group yet. You can declare one and check it with
-`wax check`. `reserve-npm`, `decide-npm`, `inspect-npm` and `finalize-npm`
-refuse it.
+A group releases several npm packages with one version, one tag and one
+GitHub release. The commands are below in [npm](#npm). Two limits apply today:
+
+- The shared `publish-npm` workflow does not support groups yet.
+- The first release of a group is not supported yet. Each package must
+  already be on npm, with the previous release as its `latest` version.
 
 In the track, leave `package` empty and list the names in `packages`:
 
@@ -168,6 +171,31 @@ The order does not matter. Wax refuses a missing, extra or renamed package.
 
 `authorize npm` checks only the grant, so it can return `eligible` for a
 group. Its `package` output is then empty. This does not permit an upload.
+
+#### Archives of a group
+
+Put all archives in `payload/`, next to `SHA512SUMS`. That file has one line
+per archive, in the format of `sha512sum`: the hash, two spaces and a file
+name that ends in `.tgz`. Set `DIGEST` to the SHA-512 of `SHA512SUMS`.
+
+Every npm command first checks the whole group. Wax refuses it if one of
+these is not true:
+
+- Each listed archive is present and matches its hash. `payload/` has no
+  other archive.
+- The archives contain exactly the packages of the track.
+- Each package has the release version, `publishConfig.access` set to
+  `public` and no other registry.
+- `repository.url` is `https://github.com/OWNER/REPO`, with or without
+  `git+` and `.git`. Upper and lower case must match.
+- A package that needs another package of the group uses exactly the release
+  version, for example `1.3.0` and not `^1.3.0`. This applies to
+  `dependencies`, `optionalDependencies` and `peerDependencies`. An `npm:`
+  alias for a package of the group is refused.
+- The packages do not depend on each other in a cycle.
+
+A package comes after the packages that it needs. Otherwise Wax keeps the
+order of `wax.json`.
 
 ### Publish a configured GitHub track
 
@@ -342,6 +370,20 @@ archive and finish the release. Never repeat an uncertain upload.
 </details>
 
 <details>
+<summary><code>prepare-npm</code> · Check the archives before the tag exists</summary>
+
+Run `wax prepare-npm "$POLICY" "$BINDING"` with the same files and environment
+as `inspect-npm`. It needs no tag. It writes nothing to GitHub and does not
+contact npm. For a single package it checks the archive, the manifest and
+`repository.url`.
+
+On `complete`, Wax appends `packages` to `GITHUB_OUTPUT`. This is a JSON array
+of the package names in upload order. A single package gives an array with
+one name.
+
+</details>
+
+<details>
 <summary><code>reserve-npm</code> · <code>decide-npm</code> · <code>finalize-npm</code></summary>
 
 For a stable track with both `assets` and `package`, build and retain the
@@ -396,6 +438,40 @@ explicitly skipped the npm job or its upload step. Wax reads public Actions
 history without credentials. Private or unavailable history makes retries
 read-only. Wax waits up to 180 seconds between registry checks in total.
 On any nonzero exit, stop without uploading.
+
+#### Release a group
+
+1. Run `prepare-npm`, then `reserve-npm`. It creates the tag only if this
+   version of every package is free on npm.
+2. Upload with one matrix job per package, in the order from `prepare-npm`.
+   Name the job `npm` and let GitHub add the package: `npm (@example/core)`.
+   Use `max-parallel: 1` and `fail-fast: false`.
+3. In each job, run `wax decide-npm "$POLICY" "$BINDING" "$PACKAGE"`. Only
+   `eligible` permits the step `Publish tested npm archive`. Upload the
+   archive in the `file` output.
+4. Run `wax inspect-npm "$POLICY" "$BINDING"` for all packages, or add one
+   package name. All packages share one wait budget.
+5. Run `finalize-npm`. It creates the GitHub release only after every package
+   passed the registry and provenance checks.
+
+`decide-npm` checks one package in this order:
+
+| npm or job history shows | Result |
+| --- | --- |
+| The same archive | `complete`. Do not upload. |
+| Another archive or an unexpected `latest` version | `conflict` |
+| An earlier package is still missing after about 30 seconds | `reconcile`. Nothing was uploaded for this package in this attempt. |
+| The upload of this package never started in an earlier attempt | `eligible` |
+| Anything else | `reconcile`. Do not repeat the upload. |
+
+On a retry, only the job of the same package counts. Its upload never
+started if the job was skipped, if the upload step was skipped after a
+failure, or if the job was cancelled before it had a runner. A cancelled
+job counts only if GitHub reports no steps and a `runner_id` of `null` or `0`.
+This rule needs the package name in the job name. A single package can also
+use the name `npm (PACKAGE)`.
+
+#### Finish the release
 
 After independent inspection, run `wax finalize-npm "$POLICY" "$BINDING"` with `payload/notes.md`
 and the planner’s `NOTES_DIGEST`. Wax checks the archive and npm provenance
