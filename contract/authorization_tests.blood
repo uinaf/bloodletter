@@ -21,7 +21,7 @@ test "archive publication and registry delivery use independent grants on one tr
     assert matching_grant(policy, t, "forge/mill", "12", "npm").is_none()
 }
 
-test "only the pinned manual publication grant selects the second branch" {
+test "a manual run without onDemand needs the approval branch in the pinned grant" {
     provide { std.sys.MemFs, FixtureDigests } {
         let raw = r#"{"version":1,"grants":[{"repo":"example/project","repositoryId":42,"track":"stable","event":"workflow_dispatch","workflow":"build.yml","signer":"example/project/.github/workflows/build.yml","operation":"publish","package":"","destination":"","target":"","targetId":0,"path":""}]}"#
         let custom = raw.replace("\"path\"", "\"manualBranch\":\"release-ready\",\"path\"")
@@ -30,18 +30,15 @@ test "only the pinned manual publication grant selects the second branch" {
         assert selected(config.replace("\"name\"", "\"manualBranch\":\"caller\",\"name\""), "stable").is_none()
         let .Some(t) = selected(config, "stable") else { assert false; return }
         let p = decode_plan(r#"{"repo":"example/project","tag":"v1.0.0","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","assets":[],"rules":{"grant":{"manualBranch":"caller"}}}"#)?
-        assert p.rules.is_none() && manual_branch(p) == "verified"
+        assert p.rules.is_none()
         for text in [raw.clone(), custom.clone()] {
             let .Some(policy) = owner_policy(text, text_digest(text))? else { assert false; return }
             let ctx = Context { actions: "true", repo: p.repo.clone(), sha: p.sha.clone(), branch: "refs/heads/main",
                 workflow: "example/project/.github/workflows/build.yml@refs/heads/main", event: "workflow_dispatch" }
-            let .Some(grant) = permission(policy, t, ctx, "42", "publish") else { assert false; return }
+            assert permission(policy, t, ctx, "42", "publish").is_some() == (text == custom)
             assert permission(policy, t, ctx, "43", "publish").is_none()
             ctx.branch = "refs/heads/release-ready"
             assert permission(policy, t, ctx, "42", "publish").is_none()
-            p.rules = .Some(Rules { track: t.clone(), grant, policy: text_digest(text), binding: text_digest("binding") })
-            let expected = if text == raw { "verified" } else { "release-ready" }
-            assert manual_branch(p) == expected
         }
         let empty = custom.replace("publish", "empty").replace("example/project/.github/workflows/build.yml", "")
         assert owner_policy(empty, text_digest(empty))?.is_some()
@@ -85,8 +82,7 @@ test "a manual run releases, delivers and recovers only an on-demand track" {
         assert valid_grant(g)
         let policy = OwnerPolicy { version: 1, grants: [g.clone()] }
         assert permission(policy, on_demand, ctx, "42", g.operation).is_some()
-        // A manual publish grant without onDemand keeps the approval branch check.
-        assert permission(policy, every, ctx, "42", g.operation).is_some() == (g.operation == "publish")
+        assert permission(policy, every, ctx, "42", g.operation).is_none()
         let pushed = ctx.clone()
         pushed.event = "push"
         assert permission(policy, on_demand, pushed, "42", g.operation).is_none()
@@ -98,14 +94,64 @@ test "a manual run releases, delivers and recovers only an on-demand track" {
     }
     let approval = publish.clone()
     approval.manualBranch = .Some("release-ready")
-    assert valid_grant(approval) && !manual_matches(approval, on_demand) && manual_matches(approval, every)
+    assert valid_grant(approval) && !trigger_matches(approval, on_demand) && trigger_matches(approval, every)
     let hash = text_digest("old")
     let recovery = publish.clone()
     recovery.retirement = .Some(Retirement { repo: "example/app", previous: "v1.0.0", tag: "v1.1.0", sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         id: 0, run: "7", plan: hash.clone(), binding: hash.clone(), policy: hash, assets: [] })
-    assert valid_grant(recovery) && manual_matches(recovery, on_demand) && !manual_matches(recovery, every)
+    assert valid_grant(recovery) && trigger_matches(recovery, on_demand) && !trigger_matches(recovery, every)
     recovery.manualBranch = .Some("release-ready")
     assert !valid_grant(recovery)
+}
+
+test "planning finds a delivery that would be refused after the release" {
+    let config = r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"onDemand":true,"title":"{tag}","notes":"commits","manifest":"SUMS","assets":["app-{version}.zip"],"package":"@example/app","destination":"public"}]}"#
+    let .Some(track) = selected(config, "stable") else { assert false; return }
+    let publish = Grant { repo: "example/app", repositoryId: 42, track: "stable", workflow: "release.yml", event: "push",
+        signer: "example/app/.github/workflows/release.yml", operation: "publish", package: "", destination: "", target: "", targetId: 0, path: "" }
+    let npm = publish.clone()
+    npm.operation = "npm"
+    npm.package = "@example/app"
+    let cask = publish.clone()
+    cask.operation = "cask"
+    cask.destination = "public"
+    cask.target = "example/homebrew-tap"
+    cask.targetId = 57
+    cask.path = "Casks/app.rb"
+    for event in ["push", "workflow_dispatch"] {
+        let ctx = Context { actions: "true", event: event.clone(), repo: "example/app", sha: "", branch: "refs/heads/main",
+            workflow: "example/app/.github/workflows/release.yml@refs/heads/main" }
+        let policy = OwnerPolicy { version: 1, grants: [publish.clone(), npm.clone(), cask.clone()] }
+        for i in 0..3 { policy.grants[i].event = event.clone() }
+        assert delivery_problem(policy, track, ctx, "42").is_none()
+        for i in 0..3 {
+            let mixed = policy.clone()
+            mixed.grants[i].event = if event == "push" { "workflow_dispatch" } else { "push" }
+            let .Some(problem) = delivery_problem(mixed, track, ctx, "42") else { assert false; return }
+            assert problem.contains("All grants of this workflow need the same event")
+            // Another workflow file can have its own trigger.
+            mixed.grants[i].workflow = "tap.yml"
+            assert delivery_problem(mixed, track, ctx, "42").is_none()
+            mixed.grants[i].workflow = policy.grants[i].workflow.clone()
+            // Grants of another track or repository do not count.
+            mixed.grants[i].track = "other"
+            assert delivery_problem(mixed, track, ctx, "42").is_some() == (i > 0)
+        }
+        for fault in ["npm", "cask", "package", "destination", "target file"] {
+            let bad = policy.clone()
+            if fault == "npm" { bad.grants = [policy.grants[0].clone(), policy.grants[2].clone()] }
+            if fault == "cask" { bad.grants = [policy.grants[0].clone(), policy.grants[1].clone()] }
+            if fault == "package" { bad.grants[1].package = "@example/other" }
+            if fault == "destination" { bad.grants[2].destination = "other" }
+            if fault == "target file" { bad.grants[2].path = "Casks/other.rb" }
+            let .Some(problem) = delivery_problem(bad, track, ctx, "42") else { assert false; return }
+            assert problem.contains(if fault == "npm" || fault == "package" { "no npm grant" } else { "no formula or cask grant" })
+        }
+        let plain = track.clone()
+        plain.package = ""
+        plain.destination = ""
+        assert delivery_problem(OwnerPolicy { version: 1, grants: [policy.grants[0].clone()] }, plain, ctx, "42").is_none()
+    }
 }
 
 test "project changes cannot select another owner, destination or operation" {

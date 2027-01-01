@@ -4,6 +4,8 @@ namespace lab
 priv struct OnDemand {
     priv latest: str
     priv tags: Vec<str>
+    // Replaces the response that Wax would get for these tags.
+    priv refs: str = ""
     priv comparison: str
 }
 
@@ -12,6 +14,7 @@ priv fn on_demand_get(s: Lab, fd: std.os.Fd, path: str, state: OnDemand) -> bool
     let body = if path == "$base/releases/latest" { state.latest.clone() }
         else if path == "$base/git/matching-refs/tags/v" {
             if state.tags == ["503"] { read_failure(fd, 503)?; return true }
+            if !state.refs.is_empty() { reply(fd, 200, state.refs)?; return true }
             let refs: Vec<str> = []
             for tag in state.tags { refs.push("{\"ref\":\"refs/tags/$tag\"}") }
             "[${std.text.join(refs, ",")}]"
@@ -35,9 +38,9 @@ priv fn on_demand() needs { Host } fails { std.sys.IoError, std.Malformed, std.O
     for event in ["push", "workflow_dispatch"] { on_demand_trials(event)? }
     // The same moved main on a track that releases on every push.
     on_demand_trial("every push", "push", Answer { state: "superseded" })?
-    // A manual run without onDemand still needs the approval branch and an unmoved main.
-    for scenario in ["every push", "no approval"] { on_demand_trial(scenario, "workflow_dispatch", Answer { state: "conflict" })? }
-    std.sys.Stdio.eprintln("On-demand track: 8 releases, 1 superseded push and 58 refusals passed")
+    // A manual run without onDemand needs an approval branch in the grant, and then an unmoved main.
+    for scenario in ["every push", "no approval", "approved"] { on_demand_trial(scenario, "workflow_dispatch", Answer { state: "conflict" })? }
+    std.sys.Stdio.eprintln("On-demand track: 8 releases, 1 superseded push and 71 refusals passed")
 }
 
 priv fn on_demand_trials(event: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
@@ -46,15 +49,16 @@ priv fn on_demand_trials(event: str) needs { Host } fails { std.sys.IoError, std
     for scenario in ["force push", "main reset", "other merge base", "other base", "same status"] {
         on_demand_trial(scenario, event, Answer { state: "conflict", says: "Main no longer contains" })?
     }
-    for scenario in ["newer release", "already released", "unfinished newer tag", "unfinished same tag", "mutable latest", "missing previous tag"] {
+    for scenario in ["newer release", "already released", "unfinished newer tag", "unfinished same tag", "mutable latest", "missing previous tag",
+        "repeated latest key", "more after latest", "repeated ref key", "repeated tag", "more after the tags"] {
         on_demand_trial(scenario, event, Answer { state: "conflict", says: "is no longer the latest release" })?
     }
     // Some curl versions exit 0 on a 404 with --retry. The empty answer must still refuse.
-    for scenario in ["no common history", "ancestry outage", "latest outage", "tag outage", "partial comparison"] {
+    for scenario in ["no common history", "ancestry outage", "latest outage", "tag outage", "partial comparison", "no previous release"] {
         on_demand_trial(scenario, event, Answer { state: "unresolved", says: "This attempt sent no writes. Wax could not confirm the source." })?
     }
     for scenario in ["binding without previous", "previous on every push", "other commit", "other workflow", "changed policy", "changed archive",
-        "other branch", "a tag", "other event", "no previous release", "approval branch grant"] {
+        "other branch", "a tag", "other event", "approval branch grant"] {
         on_demand_trial(scenario, event, Answer { state: "conflict" })?
     }
     on_demand_trial("unsigned archive", event, Answer { state: "unresolved", says: "signer mismatch" })?
@@ -76,6 +80,7 @@ priv fn on_demand_trial(scenario: str, event: str, answer: Answer) needs { Host 
     if scenario != "main unchanged" && scenario != "moves before the tag" && scenario != "no approval" { s.main_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
     if scenario == "moves before the tag" { s.fault = "advance main" }
     if scenario == "no approval" { s.fault = "verified divergence" }
+    if scenario == "approved" { s.fault = "main left verified" }
     let state = OnDemand { latest: published_release(previous), tags: [previous.clone()], comparison: comparison("ahead", sha, sha) }
     if scenario == "force push" { state.comparison = comparison("diverged", sha, other) }
     if scenario == "main reset" { state.comparison = comparison("behind", sha, other) }
@@ -83,6 +88,13 @@ priv fn on_demand_trial(scenario: str, event: str, answer: Answer) needs { Host 
     if scenario == "other base" { state.comparison = comparison("ahead", other, sha) }
     if scenario == "same status" { state.comparison = comparison("identical", sha, sha) }
     if scenario == "no common history" { state.comparison = "404" }
+    if scenario == "no previous release" { state.latest = "404" }
+    if scenario == "repeated latest key" { state.latest = state.latest.replace("{", "{\"tag_name\":\"v9.0.0\",") }
+    if scenario == "more after latest" { state.latest.push("{}") }
+    let row = "{\"ref\":\"refs/tags/$previous\"}"
+    if scenario == "repeated ref key" { state.refs = "[{\"ref\":\"refs/tags/v9.0.0\",\"ref\":\"refs/tags/$previous\"}]" }
+    if scenario == "repeated tag" { state.refs = "[$row,$row]" }
+    if scenario == "more after the tags" { state.refs = "[$row][{\"ref\":\"refs/tags/v9.0.0\"}]" }
     if scenario == "ancestry outage" { state.comparison = "503" }
     if scenario == "partial comparison" { state.comparison = "{\"status\":\"ahead\"" }
     if scenario == "newer release" { state.latest = published_release("v9.0.0") }
@@ -93,8 +105,9 @@ priv fn on_demand_trial(scenario: str, event: str, answer: Answer) needs { Host 
     if scenario == "unfinished same tag" { state.tags.push(s.plan.tag.clone()) }
     if scenario == "missing previous tag" { state.tags.clear() }
     if scenario == "tag outage" { state.tags = ["503"] }
-    let track = scenario != "every push" && scenario != "no approval" && scenario != "previous on every push"
-    let bound = scenario != "every push" && scenario != "no approval" && scenario != "binding without previous"
+    let approved = scenario == "no approval" || scenario == "approved"
+    let track = scenario != "every push" && !approved && scenario != "previous on every push"
+    let bound = scenario != "every push" && !approved && scenario != "binding without previous"
     if track { s.on_demand = .Some(state) }
     let run = on_demand_writer(mut s, event, if track { ",\"onDemand\":true" } else { "" }, if bound { ",\"previous\":\"$previous\"" } else { "" })?
     run.says = answer.says.clone()
@@ -103,8 +116,8 @@ priv fn on_demand_trial(scenario: str, event: str, answer: Answer) needs { Host 
     if scenario == "other branch" { run.invalid = "GITHUB_REF=refs/heads/other" }
     if scenario == "a tag" { run.invalid = "GITHUB_REF=refs/tags/v1.2.3" }
     if scenario == "other event" { run.invalid = "GITHUB_EVENT_NAME=${if event == "push" { "workflow_dispatch" } else { "push" }}" }
-    if scenario == "approval branch grant" {
-        let policy = std.sys.Fs.read_text("${s.dir}/authority.json")?.replace("\"path\"", "\"manualBranch\":\"release-ready\",\"path\"")
+    if scenario == "approval branch grant" || approved {
+        let policy = std.sys.Fs.read_text("${s.dir}/authority.json")?.replace("\"path\"", "\"manualBranch\":\"verified\",\"path\"")
         std.sys.write_text("${s.dir}/authority.json", policy)?
         run.policy = digest(std.bytes.of_str(policy))
     }
@@ -123,10 +136,13 @@ priv fn on_demand_trial(scenario: str, event: str, answer: Answer) needs { Host 
     if want != "complete" {
         check(s, s.tag_requests == 0 && s.requests.is_empty() && s.tag.is_empty(), "$scenario wrote to GitHub")
         check(s, track || compared == 0, "$scenario compared commits")
+        if scenario == "every push" && event != "push" { check(s, s.traffic.is_empty(), "$scenario read GitHub") }
+        if scenario == "approved" { check(s, s.traffic[s.traffic.len() - 1] == "GET $base/git/ref/heads/main", "$scenario did not read main") }
         return
     }
     check(s, s.tag_requests == 1 && s.tag == sha && s.release.target_commitish == sha && s.release.immutable, "$scenario released another commit")
     verify_changes(s, s.plan.assets.len() + 2)
+    if scenario == "main unchanged" { overlapping_run(mut s, run)? }
     let moved = scenario == "main moved" || scenario == "retry after main moved"
     check(s, compared == (if moved { 1 } else { 0 }), "$scenario: $compared comparisons")
     if moved {
@@ -134,6 +150,24 @@ priv fn on_demand_trial(scenario: str, event: str, answer: Answer) needs { Host 
         check(s, at >= 4 && s.traffic.slice(at - 4, at) == ["GET $base/releases/latest", "GET $base/git/matching-refs/tags/v",
             "GET $base/git/ref/heads/main", "GET $base/compare/$sha...${s.main_sha}?per_page=1&page=2"], "$scenario checked in another order")
     }
+}
+
+// Two runs planned the same commit before either of them released it.
+priv fn overlapping_run(mut s: Lab, first: Run) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let start = s.traffic.len()
+    let run = first.clone()
+    run.owner = "124"
+    act(mut s, run, "complete")?
+    // A plan from the next day has another date in its notes.
+    let notes = "${s.notes}Later\n"
+    let binding = std.sys.Fs.read_text("${s.dir}/binding.json")?
+        .replace(digest(std.bytes.of_str(s.notes)), digest(std.bytes.of_str(notes)))
+    std.sys.write_text("${s.dir}/notes.md", notes)?
+    std.sys.write_text("${s.dir}/binding.json", binding)?
+    run.binding = digest(std.bytes.of_str(binding))
+    act(mut s, run, "conflict")?
+    for request in s.traffic.slice(start, s.traffic.len()) { check(s, request.starts_with("GET "), "an overlapping run sent a write") }
+    check(s, s.tag_requests == 1, "an overlapping run created a tag")
 }
 
 // Rewrite the pinned track and binding. Each remains consistent with its digest.

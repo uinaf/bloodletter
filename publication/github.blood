@@ -83,13 +83,6 @@ priv fn send(source: Source, path: str, change: Mutation, phase: WritePhase, mut
 
 priv bundle Publisher = { std.sys.Process, std.sys.Stdio, std.sys.Clock }
 
-priv fn manual_branch(p: Plan) -> str {
-    if p.rules is .Some(r) {
-        if r.grant.manualBranch is .Some(branch) { return branch.clone() }
-    }
-    "verified"
-}
-
 priv fn tag_matches(p: Plan, source: Source, mut budget: PublicationBudget) -> bool needs { Publisher } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     budget.trail.stage = .Tag
     let tag = std.json.decode<TagRef>(read_release(mut budget, source, "repos/${p.repo}/git/ref/tags/${p.tag}", ["--fail"])?)?
@@ -111,13 +104,15 @@ priv fn start(p: Plan, base: str, owner: str, source: Source, mut budget: Public
     if source is .GitHub {
         budget.trail.stage = .Source
         reserve(mut budget, 2, 30)?
-        // An on-demand plan names its previous release and follows main instead.
-        let manual = publication_event(p) == "workflow_dispatch" && p.previous.is_none()
-        if manual && std.json.decode<TagRef>(get("$base/git/ref/heads/${manual_branch(p)}")?)?.object.sha != p.sha { return .Conflict }
+        let approval: Option<str> = .None
+        if p.rules is .Some(r) { approval = r.grant.manualBranch.clone() }
+        if approval is .Some(branch) {
+            if std.json.decode<TagRef>(get("$base/git/ref/heads/$branch")?)?.object.sha != p.sha { return .Conflict }
+        }
         let head = std.json.decode<TagRef>(get("$base/git/ref/heads/main")?)?
         if head.object.sha.len() != 40 || !in_alphabet(head.object.sha, "0123456789abcdef") { return .Conflict }
         if head.object.sha != p.sha {
-            if manual { return .Conflict }
+            if approval.is_some() { return .Conflict }
             if p.previous.is_none() { return .Superseded }
             // Later pages leave out the changed files, which can exceed a megabyte.
             let path = "$base/compare/${p.sha}...${head.object.sha}?per_page=1&page=2"
@@ -252,7 +247,7 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source, mut budget: Publicat
     if mode == .Fresh {
         if p.rules is .Some(rules) {
             reservation = rules.grant.retirement.clone()
-            needs_predecessor = source is .GitHub && rules.track.latest && (rules.grant.event == "push" || p.previous.is_some()) && !p.first && !p.recovering
+            needs_predecessor = source is .GitHub && rules.track.latest && rules.grant.event == "push" && p.previous.is_none() && !p.first && !p.recovering
         }
     }
     budget.trail.stage = .Inventory

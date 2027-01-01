@@ -241,27 +241,25 @@ priv fn formula_readback(route: FormulaRoute, audited: str) -> Outcome needs { s
     .Complete
 }
 
-priv fn granted_formula(r: Rules) -> Option<FormulaRoute> {
-    let g = r.grant
-    if !manual_matches(g, r.track) || !r.track.latest || r.track.pins.is_some() ||
-        g.destination != r.track.destination || !valid_grant(g) { return .None }
+priv fn granted_formula(g: Grant, track: Track) -> Option<FormulaRoute> {
+    if !track.latest || track.pins.is_some() || g.destination != track.destination || !valid_grant(g) { return .None }
     let folder = if g.operation == "cask" { "Casks" } else { "Formula" }
     if g.path != "$folder/${g.repo.split("/")[1]}.rb" { return .None }
     let route = FormulaRoute { source: g.repo.clone(), destination: g.target.clone(), caller_id: "${g.repositoryId}", destination_id: g.targetId, folder }
     if g.operation == "cask" {
-        if r.track.assets.len() != 1 || !r.track.assets[0].ends_with(".zip") { return .None }
+        if track.assets.len() != 1 || !track.assets[0].ends_with(".zip") { return .None }
         return .Some(route)
     }
     if g.operation != "formula" { return .None }
-    if r.track.formula.is_some() {
-        if !valid_track(r.track) { return .None }
+    if track.formula.is_some() {
+        if !valid_track(track) { return .None }
         return .Some(route)
     }
-    if r.track.assets.len() != 3 { return .None }
+    if track.assets.len() != 3 { return .None }
     let base = "${g.repo.split("/")[1]}-{version}-"
     for platform in ["macos-arm64", "linux-arm64", "linux-x64"] {
         let matched = false
-        for name in r.track.assets {
+        for name in track.assets {
             if tap_filename(name, base, platform) { matched = true }
         }
         if !matched { return .None }
@@ -276,7 +274,7 @@ priv fn formula_delivery(mode: str, pin: str, rules: Option<Rules> = .None) -> O
         workflow: std.sys.Env.var("GITHUB_WORKFLOW_REF") ?? ""
         id: std.sys.Env.var("GITHUB_REPOSITORY_ID") ?? ""
     }
-    let selected = if rules is .Some(r) { granted_formula(r) }
+    let selected = if rules is .Some(r) { granted_formula(r.grant, r.track) }
     else if caller.event == "workflow_dispatch" {
         let .Some(routes) = review_routes(std.sys.Fs.read_text("release/formula-reviews.json")?, pin)? else { return .Conflict }
         formula_route(routes, caller, mode)

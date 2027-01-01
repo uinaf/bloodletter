@@ -7,7 +7,7 @@ test "a source formula selects a subset of signed archives and preserves its ins
         FormulaArchive { os: "macos", arch: "arm", archive: "apple-{version}.tar.gz" },
         FormulaArchive { os: "linux", arch: "intel", archive: "unix-{version}.tar.gz" }
     ])
-    assert granted_formula(rules).is_some()
+    assert granted_formula(rules.grant, rules.track).is_some()
     let p = example()
     p.repo = "forge/mill"
     p.assets = []
@@ -46,7 +46,7 @@ test "a source formula selects a subset of signed archives and preserves its ins
     assert tap(p, current.replace("on_arm", "on_intel"), source) == .Conflict
     assert tap(p, current.replace("apple-", "other-"), source) == .Conflict
     rules.track.assets[0] = "renamed-{version}.tar.gz"
-    assert granted_formula(rules).is_none()
+    assert granted_formula(rules.grant, rules.track).is_none()
 }
 
 test "configured formula routes bind the declared manifest, target and exact file" {
@@ -56,7 +56,7 @@ test "configured formula routes bind the declared manifest, target and exact fil
         signer: "forge/mill/.github/workflows/build.yml", operation: "formula", package: "", destination: "tools",
         target: "coast/homebrew-tools", targetId: 34, path: "Formula/mill.rb" }
     let rules = Rules { track, grant, binding: text_digest("binding"), policy: text_digest("policy") }
-    let .Some(route) = granted_formula(rules) else { assert false; return }
+    let .Some(route) = granted_formula(rules.grant, rules.track) else { assert false; return }
     provide { std.sys.Process.Test } { check_tap_history(route, "Formula/mill.rb", "main")? }
     assert formula_target(route, r#"{"full_name":"coast/homebrew-tools","id":34}"#)?
     assert !formula_target(route, r#"{"full_name":"coast/homebrew-tools","id":34,"id":35}"#)?
@@ -69,20 +69,20 @@ test "configured formula routes bind the declared manifest, target and exact fil
     let current = recall_formula().replace("uinaf/recall", "forge/mill").replace("recall-", "mill-")
     assert tap(p, current) is .Update { .. }
     rules.track.assets[1] = "mill-{version}-linux-aarch64.tar.gz"
-    assert granted_formula(rules).is_some()
+    assert granted_formula(rules.grant, rules.track).is_some()
     p.rules = .Some(rules.clone())
     p.assets[2].name = "mill-0.10.0-linux-aarch64.tar.gz"
     let .Update { formula } = tap(p, current) else { assert false; return }
     assert formula.contains("mill-0.10.0-linux-aarch64.tar.gz")
     assert tap(p, formula) == .Current
     rules.track.assets[1] = "mill-{version}-linux-x64.tar.gz"
-    assert granted_formula(rules).is_none()
+    assert granted_formula(rules.grant, rules.track).is_none()
     rules.track.assets[1] = "mill-{version}-linux-arm64.tar.gz"
     rules.grant.path = "Formula/peer.rb"
-    assert granted_formula(rules).is_none()
+    assert granted_formula(rules.grant, rules.track).is_none()
     rules.grant.path = "Formula/mill.rb"
     rules.track.destination = "peer"
-    assert granted_formula(rules).is_none()
+    assert granted_formula(rules.grant, rules.track).is_none()
 }
 
 priv fn formula_fixture(repo: str, id: u64, manifest: str, intel: str) -> Rules fails { std.json.Bad } {
@@ -336,7 +336,7 @@ test "independent formula callers deliver only to their own taps" {
             let rules = formula_fixture(caller, i + 1, "SHA256SUMS", "x64")?
             rules.grant.target = inspected.destination.clone()
             rules.grant.targetId = inspected.destination_id
-            let .Some(route) = granted_formula(rules) else { assert false; return }
+            let .Some(route) = granted_formula(rules.grant, rules.track) else { assert false; return }
             assert route.destination == routes[i].destination && route.caller_id == push.id
             assert !formula_route(formula_routes()?, push, "route").is_some()
             let ambiguous = [route.clone(), FormulaRoute { source: caller.clone(), destination: other.destination.clone(), caller_id: route.caller_id.clone(), destination_id: other.destination_id }]
@@ -429,7 +429,7 @@ test "formula stage refuses an altered proposal or changed template before touch
         std.sys.write_text("$dir/$file", recall_formula())?
         let _ = git(dir, ["init", "-q"])?
         let rules = formula_fixture("uinaf/recall", 1504695109, "SHA256SUMS", "x64")?
-        let .Some(route) = granted_formula(rules) else { assert false; return }
+        let .Some(route) = granted_formula(rules.grant, rules.track) else { assert false; return }
         let _ = git(dir, ["remote", "add", "origin", "https://github.com/uinaf/homebrew-tap"])?
         let _ = git(dir, ["add", file.clone()])?
         fixture_commit(dir)?
@@ -513,7 +513,7 @@ test "only authorized review dispatch proves delivery on wax-review even for the
         let .Some(review) = formula_route(formula_routes()?, caller, "readback") else { assert false; return }
         provide { std.sys.Process.Test } { check_tap_history(review, "Formula/wax-canary.rb", "wax-review")? }
         let rules = formula_fixture("uinaf/wax-canary", 12, "SHA256SUMS", "x64")?
-        let .Some(production) = granted_formula(rules) else { assert false; return }
+        let .Some(production) = granted_formula(rules.grant, rules.track) else { assert false; return }
         provide { std.sys.Process.Test } { check_tap_history(production, "Formula/wax-canary.rb", "main")? }
     }
 }
@@ -531,7 +531,7 @@ test "formula platforms match the two published CLI layouts" {
             workflow: "${g.repo}/.github/workflows/release.yml@refs/heads/main", event: "push" }
         let policy = OwnerPolicy { version: 1, grants: [g.clone()] }
         assert permission(policy, rules.track, ctx, "${g.repositoryId}", "formula").is_some()
-        let .Some(route) = granted_formula(rules) else { assert false; return }
+        let .Some(route) = granted_formula(rules.grant, rules.track) else { assert false; return }
         assert route.source == g.repo && route.destination == "uinaf/homebrew-tap" && route.destination_id == 1162945096
     }
     assert recall.track.manifest == "SHA256SUMS"

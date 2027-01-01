@@ -45,7 +45,7 @@ test "project, owner and binding must agree on the first npm release" {
             let .Some(policy) = owner_policy(raw, pin)? else { assert false; return }
             let manual = raw.replace("push", "workflow_dispatch")
             let .Some(dispatched) = owner_policy(manual, text_digest(manual))? else { assert false; return }
-            assert manual_matches(policy.grants[0], track) && !manual_matches(dispatched.grants[0], track)
+            assert trigger_matches(policy.grants[0], track) && !trigger_matches(dispatched.grants[0], track)
             let binding = Binding { repo: "org/tool", sha: "abc", track: "stable", tag: "v0.1.0",
                 configuration: text_digest(config), notes: text_digest("note") }
             if first { binding.firstPolicy = .Some(pin.clone()) }

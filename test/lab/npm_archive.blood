@@ -19,7 +19,7 @@ priv fn npm_archive_event(event: str) needs { Host } fails { std.sys.IoError, st
         verify_changes(s, 4)
         assert s.tag_requests == 1 && s.rejected == 0
     }
-    std.sys.Stdio.eprintln("npm on $event: signed archive delivery, 15 guards and prior attempts passed")
+    std.sys.Stdio.eprintln("npm on $event: signed archive delivery, ${if event == "push" { 15u64 } else { 16u64 }} guards and prior attempts passed")
 }
 
 priv fn archive_grant(operation: str, event: str) -> str {
@@ -121,7 +121,9 @@ priv fn npm_guards(mut s: Lab, run: Run) needs { Host } fails { std.sys.IoError,
     let sum = release.assets[0].digest[7..].clone()
     let zero = "0000000000000000000000000000000000000000"
     for guard in ["npm grant", "publish grant", "publish workflow", "package", "event", "moved tag", "missing release",
-        "mutable", "draft", "notes", "wrong title", "missing asset", "other latest", "signed digest", "signed source"] {
+        "mutable", "draft", "notes", "wrong title", "missing asset", "other latest", "signed digest", "signed source", "previous"] {
+        // Only an on-demand binding names the previous release.
+        if guard == "previous" && s.event == "push" { continue }
         let trial = run.clone()
         let grants = policy.clone()
         let statement = proof.clone()
@@ -132,6 +134,7 @@ priv fn npm_guards(mut s: Lab, run: Run) needs { Host } fails { std.sys.IoError,
         }
         if guard == "package" { grants = policy.replace("@grove/widget", "@grove/other") }
         if guard == "event" { trial.invalid = "GITHUB_EVENT_NAME=${if s.event == "push" { "workflow_dispatch" } else { "push" }}" }
+        if guard == "previous" { s.previous = "v1.2.2" }
         if guard == "moved tag" { s.tag = zero.clone() }
         if guard == "mutable" { s.release.immutable = false }
         if guard == "draft" { s.release.draft = true }
@@ -145,7 +148,7 @@ priv fn npm_guards(mut s: Lab, run: Run) needs { Host } fails { std.sys.IoError,
         trial.policy = digest(std.bytes.of_str(grants))
         std.sys.write_text("$dir/authority.json", grants)?
         std.sys.write_text("$dir/proof.json", statement)?
-        let count: u64 = if grants != policy || guard == "event" { 0 }
+        let count: u64 = if grants != policy || guard == "event" || guard == "previous" { 0 }
             else if guard == "moved tag" || guard == "missing release" { 1 }
             else if guard == "other latest" || guard.starts_with("signed") { 3 } else { 2 }
         std.sys.write_text("$dir/inventory.json", if guard == "missing release" { "[[]]" } else { "[[${std.json.encode(s.release)}]]" })?
@@ -155,6 +158,7 @@ priv fn npm_guards(mut s: Lab, run: Run) needs { Host } fails { std.sys.IoError,
             assert npm_step(mut s, trial, "conflict")? == release_reads(s).slice(0, count)
         }
         s.fault = ""
+        s.previous = "v1.2.3"
         s.tag = s.plan.sha.clone()
         s.release = release.clone()
     }

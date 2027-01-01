@@ -111,7 +111,7 @@ priv fn successor(state: str, event: str = "push") needs { Host } fails { std.sy
         }
         s.reserved_draft = draft.clone()
     }
-    for fault in ["late draft", "late tag"] {
+    for fault in ["late draft", "late tag", "repeated tag"] {
         s.fault = fault.clone()
         act(mut s, run, "conflict")?
     }

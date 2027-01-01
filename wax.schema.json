@@ -87,7 +87,7 @@
           },
           "preOne": { "type": "boolean", "description": "Treat breaking changes as minor while major is zero." },
           "latest": { "type": "boolean" },
-          "onDemand": { "description": "Release only when asked, by a manual run or a release commit. A newer commit on main does not stop the release. It needs latest, and it cannot be used on an npm-only track.", "type": "boolean" },
+          "onDemand": { "description": "Release the planned commit even if main has newer commits. Use it when not every push to main releases. It needs latest, and it cannot be used on an npm-only track.", "type": "boolean" },
           "initialVersion": { "description": "Version of the first release. Remove it after that release. It cannot be used with both assets and a package.", "type": "string", "pattern": "^(0|[1-9][0-9]{0,14})(\\.(0|[1-9][0-9]{0,14})){2}$" },
           "title": { "$ref": "#/$defs/presentation", "pattern": "\\{(tag|version)\\}" },
           "notes": { "$ref": "#/$defs/presentation", "pattern": "^commits$|\\{sha\\}" },

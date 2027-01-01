@@ -63,7 +63,8 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
     if !s.npm_hash.is_empty() { return npm_get(s, fd, path)? }
     if !s.reserved_sha.is_empty() {
         if path == "$base/git/matching-refs/tags/v" {
-            let extra = if s.fault == "late tag" { ",{\"ref\":\"refs/tags/v1.3.2\"}" } else { "" }
+            let extra = if s.fault == "late tag" { ",{\"ref\":\"refs/tags/v1.3.2\"}" }
+                else if s.fault == "repeated tag" { ",{\"ref\":\"refs/tags/v1.3.0\"}" } else { "" }
             return reply(fd, 200, "[{\"ref\":\"refs/tags/v1.2.3\"},{\"ref\":\"refs/tags/v1.3.0\"}$extra]")?
         }
         if path == "$base/releases/latest" {
@@ -97,6 +98,7 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
         if path.ends_with("/heads/verified") && s.fault == "verified divergence" {
             sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         }
+        if path.ends_with("/heads/verified") && s.fault == "main left verified" { sha = s.plan.sha.clone() }
         return reply(fd, 200, "{\"object\":{\"type\":\"commit\",\"sha\":\"$sha\"}}")?
     }
     let current = if s.changes.is_empty() { "" } else { std.json.encode(s.release) }

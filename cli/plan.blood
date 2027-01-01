@@ -36,6 +36,10 @@ priv fn plan_release(dir: str, track_name: str, pin: str = "") -> Outcome needs 
             else { std.sys.Stdio.eprintln("No $operation grant matches this repository, workflow, track and event $event.") }
             return .Conflict
         }
+        if delivery_problem(policy, t, workflow_context(), id) is .Some(problem) {
+            std.sys.Stdio.eprintln("$problem Nothing was released.")
+            return .Conflict
+        }
         if !identity(grant.repo, grant.repositoryId)? { return .Conflict }
         if npm && (grant.firstRelease ?? false) != t.initialVersion.is_some() {
             std.sys.Stdio.eprintln("initialVersion in wax.json and firstRelease in the npm grant must be set together. Remove both after the first release.")

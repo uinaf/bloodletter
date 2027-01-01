@@ -43,18 +43,35 @@ priv fn manual_plan() needs { Host } fails { std.sys.IoError, std.Malformed } {
     }
     let approval = grant.replace("\"path\"", "\"manualBranch\":\"release-ready\",\"path\"")
     manual_trial(h, ManualRun { policy: approval.clone(), sha: head.clone() }, refused, "")?
+    let signing = pushed.replace("{\"version\":1,\"grants\":[", "").replace("]}", "").replace("\"publish\"", "\"sign\"")
+    manual_trial(h, ManualRun { policy: grant.replace("]}", ",$signing]}"), sha: head.clone() }, refused, "All grants of this workflow need the same event")?
     // A tag that another run made after this commit was chosen.
     let _ = git(h.dir, ["tag", "v1.4.0", later.clone()])?
     manual_trial(h, ManualRun { policy: grant.clone(), sha: head.clone() }, "{\"state\":\"reconcile\"}\n", "Reconcile v1.4.0")?
     let _ = git(h.dir, ["tag", "-d", "v1.4.0"])?
-    let every = config.replace(",\"onDemand\":true", "")
-    std.sys.write_text("${h.dir}/wax.json", every)?
-    std.sys.write_text("${h.dir}/remote.json", every)?
+    let plain = commit_config(mut h, config.replace(",\"onDemand\":true", ""), later)?
+    manual_trial(h, ManualRun { policy: grant.clone(), sha: plain }, refused, "track with onDemand")?
+    let tap = commit_config(mut h, config.replace("\"destination\":\"\"", "\"destination\":\"tap\""), later)?
+    let npm = commit_config(mut h, config.replace("\"package\":\"\"", "\"package\":\"tool\""), later)?
+    for event in ["push", "workflow_dispatch"] {
+        let policy = grant.replace("workflow_dispatch", event)
+        manual_trial(h, ManualRun { policy: policy.clone(), sha: npm.clone(), event: event.clone() }, refused, "no npm grant matches it")?
+    }
+    use_config(h, config.replace("\"destination\":\"\"", "\"destination\":\"tap\""))?
+    manual_trial(h, ManualRun { policy: grant.clone(), sha: tap }, refused, "no formula or cask grant matches it")?
+    std.sys.Stdio.eprintln("Manual plan: 2 planned, 2 with nothing to release and 13 refusals passed")
+}
+
+priv fn use_config(h: History, config: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("${h.dir}/wax.json", config)?
+    std.sys.write_text("${h.dir}/remote.json", config)?
+}
+
+priv fn commit_config(mut h: History, config: str, parent: str) -> str needs { Host } fails { std.sys.IoError } {
+    use_config(h, config)?
     let _ = git(h.dir, ["add", "wax.json"])?
     h.tree = git(h.dir, ["write-tree"])?
-    let plain = commit(h, "feat: release on every push", later)?
-    manual_trial(h, ManualRun { policy: grant.clone(), sha: plain.clone() }, refused, "track with onDemand")?
-    std.sys.Stdio.eprintln("Manual plan: 2 planned, 2 with nothing to release and 9 refusals passed")
+    commit(h, "feat: change the release", parent)?
 }
 
 priv struct ManualRun {

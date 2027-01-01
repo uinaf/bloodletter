@@ -171,8 +171,8 @@ priv fn help() -> str {
 Check local declarations offline (no publication authority):
   check [TRACK [VERSION]] [--grant FILE REPO ID OP]   Preview stable or a named track
 
-Plan a main push in GitHub Actions:
-  plan-track TRACK CHECKOUT [POLICY]  Plan from wax.json; owner grant for first release or recovery
+Plan a release in GitHub Actions:
+  plan-track TRACK CHECKOUT [POLICY]  Plan from wax.json; owner grant for a manual run, first release or recovery
   bind-version TRACK VERSION    Bind a manual secondary track to its source
   check-binding DIGEST          Check binding.json against source and notes
   authorize OP POLICY BINDING   Check the owner's grant using pinned digests
@@ -243,7 +243,7 @@ priv fn diagnostic(args: Vec<str>, state: Outcome) -> str {
         if state == .Reconcile || state == .Unresolved {
             return "Restore missing inputs from the original artifacts. If publication started, check the tag and any draft ID before further writes. Use Re-run failed jobs."
         }
-        if state == .Conflict { return "Compare the release with verified.json and notes.md. Never move the tag or replace an upload." }
+        if state == .Conflict { return "If the tag or release exists, compare it with verified.json and notes.md. Never move the tag or replace an upload." }
     }
     if (args[0] == "plan-version" || args[0] == "plan-notes") && state == .Conflict {
         return "Check for GPG output, metadata fields or version overflow."
