@@ -1,6 +1,6 @@
 Package {
     name: "packaging"
     entry: "packaging.main"
-    toolchain: "0.0.29"
+    toolchain: "0.0.30"
     caps: [.Fs, .Process, .Env, .Stdio]
 }
