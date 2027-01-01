@@ -47,6 +47,8 @@ priv fn planner_response(exe: str, args: Vec<str>, base: str) -> u8 needs { std.
         std.sys.Stdio.write_out("[]")?
     } else if base.is_empty() && args[5] == "repos/$repo/commits/$sha" {
         std.sys.Stdio.write_out(signed_commit(sha))?
+    } else if args[5] == "repos/$repo/releases?per_page=2" {
+        std.sys.Stdio.write_out(r#"[{"id":1,"tag_name":"v1.2.3"}]"#)?
     } else if args[5] == "repos/$repo/releases/latest" {
         std.sys.Fs.write_all(fd, "latest\n")?
         std.sys.Stdio.write_out(r#"{"tag_name":"v1.2.3","immutable":true,"draft":false,"prerelease":false}"#)?

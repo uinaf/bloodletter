@@ -7,7 +7,10 @@ test "the committed first version and owner permission are independent and pinne
             assert selected(config.replace("0.1.0", bad), "stable").is_none()
         }
         assert selected(config.replace("true", "false").replace("\"v\"", "\"tools/v\""), "stable").is_none()
-        assert selected(config.replace("\"package\":\"\"", "\"package\":\"tool\""), "stable").is_none()
+        let npm = config.replace("\"package\":\"\"", "\"package\":\"tool\"")
+        assert selected(npm, "stable").is_some()
+        let mixed = npm.replace("\"manifest\":\"\",\"assets\":[]", "\"manifest\":\"SUMS\",\"assets\":[\"tool.zip\"]")
+        assert mixed != npm && selected(mixed, "stable").is_none()
         let .Some(track) = selected(config, "stable") else { assert false; return }
         let raw = r#"{"version":1,"grants":[{"repo":"org/tool","repositoryId":42,"track":"stable","event":"push","workflow":"build.yml","signer":"","operation":"empty","package":"","destination":"","target":"","targetId":0,"path":"","firstRelease":true}]}"#
         let pin = text_digest(raw)
@@ -25,6 +28,38 @@ test "the committed first version and owner permission are independent and pinne
         assert !recovery_matches(bound, grant, pin)
         binding.tag = "v0.2.0"
         assert !binding_valid(binding, config, "From abc")?
+    }
+}
+
+test "project, owner and binding must agree on the first npm release" {
+    provide { std.sys.MemFs, FixtureDigests } {
+        for first in [true, false] {
+            let config = group_config()
+            if first { config = config.replace("\"packages\"", "\"initialVersion\":\"0.1.0\",\"packages\"") }
+            let .Some(track) = selected(config, "stable") else { assert false; return }
+            let raw = npm_grant_fixture("org/tool").replace("\"path\":\"\"", "\"path\":\"\",\"firstRelease\":$first")
+            let pin = text_digest(raw)
+            let .Some(policy) = owner_policy(raw, pin)? else { assert false; return }
+            let manual = raw.replace("push", "workflow_dispatch")
+            assert owner_policy(manual, text_digest(manual))?.is_none()
+            let binding = Binding { repo: "org/tool", sha: "abc", track: "stable", tag: "v0.1.0",
+                configuration: text_digest(config), notes: text_digest("note") }
+            if first { binding.firstPolicy = .Some(pin.clone()) }
+            let bound = BoundTrack { track, binding, notes: "note" }
+            let grant = policy.grants[0].clone()
+            assert first_npm_matches(bound, grant, pin)
+            assert first_npm_matches(bound, grant, text_digest("changed")) != first
+            grant.firstRelease = .Some(!first)
+            assert !first_npm_matches(bound, grant, pin)
+            grant.firstRelease = .Some(first)
+            bound.track.initialVersion = if first { .None } else { .Some("0.1.0") }
+            assert !first_npm_matches(bound, grant, pin)
+            // A later release still carries both opt-ins.
+            bound.track.initialVersion = .Some("0.1.0")
+            grant.firstRelease = .Some(true)
+            bound.binding.firstPolicy = .None
+            assert !first_npm_matches(bound, grant, pin)
+        }
     }
 }
 

@@ -66,6 +66,14 @@ cp examples/npm/npm-authority.json "$tmp/npm-policy.json"
   grep -q 'No matching grant' err
   sed 's/@coast\/map/@coast\/other/' group.json > renamed.json
   expect 1 check --grant renamed.json coast/atlas 789 npm
+  sed 's/"latest": true/"latest": true, "initialVersion": "0.1.0"/' wax.json > first.json
+  cmp -s wax.json first.json && exit 1
+  mv first.json wax.json
+  expect 1 check --grant group.json coast/atlas 789 npm
+  grep -q 'Pair initialVersion with firstRelease' err
+  sed 's/"path": ""/"path": "", "firstRelease": true/' group.json > first.json
+  expect 0 check --grant first.json coast/atlas 789 npm
+  grep -q '"tag":"v0.1.0"' out
   mv single.json wax.json
   status=0
   ./wax check 1</dev/null || status=$?

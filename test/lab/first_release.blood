@@ -65,14 +65,11 @@ priv fn first_get(mut s: Lab, fd: std.os.Fd, req: Request) needs { std.sys.Net }
     get(mut s, fd, path)?
 }
 
-priv fn first_release() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
-    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
-    defer std.r#test.TempDir.close(move temp)?
-    let dir = temp.path()
-    let config = std.sys.Fs.read_text("../../examples/first/wax.json")?
-    let grant = std.sys.Fs.read_text("../../examples/first/authority.json")?
-    let pin = digest(std.bytes.of_str(grant))
-    let h = history("$dir/project")?
+priv struct FirstHistory { priv history: History, priv head: str }
+
+// Two commits on main, no tag and no release.
+priv fn first_history(dir: str, config: str) -> FirstHistory needs { Host } fails { std.sys.IoError } {
+    let h = history("$dir")?
     let _ = git(h.dir, ["tag", "-d", "v1.2.3"])?
     let root = git(h.dir, ["commit-tree", h.tree.clone(), "-m", "feat: root feature"])?
     h.base = ""
@@ -82,6 +79,19 @@ priv fn first_release() needs { Host } fails { std.sys.IoError, std.Malformed, s
     h.tree = git(h.dir, ["write-tree"])?
     let head = commit(h, "fix: launch correction", root)?
     let _ = git(h.dir, ["update-ref", "refs/remotes/origin/main", head.clone()])?
+    FirstHistory { history: h, head }
+}
+
+priv fn first_release() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let dir = temp.path()
+    let config = std.sys.Fs.read_text("../../examples/first/wax.json")?
+    let grant = std.sys.Fs.read_text("../../examples/first/authority.json")?
+    let pin = digest(std.bytes.of_str(grant))
+    let launch = first_history("$dir/project", config)?
+    let h = launch.history
+    let head = launch.head.clone()
     let cmd = planner_command(h, head, std.sys.Fs.resolve("../../wax")?, false, "coast/atlas")?
     let wrong = grant.replace("789", "790")
     std.sys.write_text("${h.dir}/authority.json", wrong)?

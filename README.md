@@ -160,6 +160,10 @@ to see a refusal. This compares local declarations only.
    Remove `initialVersion` and have the owner remove `firstRelease` after
    the first successful release. Update both pins together.
 
+For npm packages, the owner first creates every package on npm. Then set
+`firstRelease` in the `npm` grant. Follow
+[First npm release](docs/reference.md#first-npm-release).
+
 For binary releases, start with [Wax’s own track](wax.json) and
 [build and attestation jobs](.github/workflows/release.yml).
 

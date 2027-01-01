@@ -44,7 +44,7 @@ priv fn project_check(args: Vec<str>, mut report: str) -> Outcome needs { std.sy
             std.sys.Stdio.eprintln("No matching grant. Check the repository, ID, track, operation, package and destination.")
             return .Conflict
         }
-        if (g.operation == "empty" || g.operation == "publish") && (g.firstRelease ?? false) != t.initialVersion.is_some() {
+        if (g.operation == "empty" || g.operation == "publish" || g.operation == "npm") && (g.firstRelease ?? false) != t.initialVersion.is_some() {
             std.sys.Stdio.eprintln("Pair initialVersion with firstRelease for the first release only.")
             return .Conflict
         }

@@ -59,10 +59,26 @@ A second upload step for one package fails the trial. Each trial ends with
 one upload per package, one tag and one release. Bad payloads and versions
 that are already on npm are refused without a tag.
 
+The same trials also run for two other starts:
+
+- `first`: the repository has no release and no tag. Every package has only
+  `0.0.0-stage` on npm. The stops run at the first and last package.
+- `joined`: the repository has releases and the second package is new.
+
+For both, one silent attempt follows `lost`, so attempt three finishes.
+The tag job and the release job also stop before or during their write.
+A single package runs from `plan-track` to the GitHub release. Then the lab
+plans again with the leftover opt-ins and expects `conflict`. Missing
+packages, other npm versions, existing tags or releases and declarations
+that disagree are refused without a tag.
+
 For controls, edit Wax one line at a time and rebuild. Ignore the result of
 `npm_history`, skip the earlier packages in `decide_npm`, let `npm_inspection`
 finish with a missing package, or drop the `runner_id` check. Each must fail
-with `expected reconcile`.
+with `expected reconcile`. For the first release, drop the version count in
+`npm_placeholder` or the checks in `npm_first_inventory` (`expected conflict`),
+or let `decide_npm` ignore the job history when `p.first` is set (`expected
+reconcile`).
 
 Run `blood run -- tap` here for the configured formula and cask lifecycles.
 The compiled Wax routes, prepares and stages each update in a local Git

@@ -113,6 +113,41 @@ test "npm waits only on an unchanged baseline and rejects conflicting registry e
     }
 }
 
+test "only an untouched npm placeholder is a baseline for a first upload" {
+    let next = npm_example()
+    let first = npm_example()
+    first.previous = ""
+    first.first = true
+    let fresh = r#"{"dist-tags":{"latest":"0.0.0-stage"},"versions":{"0.0.0-stage":{"deprecated":"no"}},"time":{"created":"t","modified":"t","0.0.0-stage":"t"}}"#
+    let old = r#"{"dist-tags":{"latest":"1.9.9"},"versions":{}}"#
+    for p in [next.clone(), first.clone()] {
+        for good in [fresh.clone(), fresh.replace("\"latest\":\"0.0.0-stage\"", "")] { assert npm_publication(good, p, "")? == .Wait }
+        for bad in [fresh.replace("\"latest\":\"0", "\"latest\":\"1"), fresh.replace("\"latest\"", "\"next\":\"0.1.0\",\"latest\""),
+            fresh.replace("\"0.0.0-stage\":{", "\"0.1.0\":{\"deprecated\":\"yes\"},\"0.0.0-stage\":{"),
+            // Another version that npm no longer lists, or a whole unpublished package.
+            fresh.replace("\"created\"", "\"0.1.0\":\"t\",\"created\""), fresh.replace("\"created\"", "\"unpublished\":{},\"created\""),
+            fresh.replace("{\"deprecated\":\"no\"}", "{},\"0.0.0-stage\":{}"), fresh.replace("\"time\"", "\"other\""),
+            fresh.replace("\"time\"", "\"time\":{},\"time\""), r#"{"dist-tags":{},"versions":{}}"#, r#"{"time":{"unpublished":{}}}"#] {
+            assert bad != fresh && npm_publication(bad, p, "")? == .Conflict
+        }
+        assert npm_publication(npm_record(), p, "https://registry.npmjs.org/@org/tool/-/tool-2.0.0.tgz")? == .Inspect
+    }
+    assert npm_publication(old, next, "")? == .Wait && npm_publication(old, first, "")? == .Conflict
+}
+
+test "a first npm release has no previous version" {
+    let p = npm_example()
+    p.first = true
+    assert !npm_valid(p)
+    p.previous = ""
+    assert npm_valid(p)
+    p.version = "0.0.0-stage"
+    assert !npm_valid(p)
+    p.version = "2.0.0"
+    p.first = false
+    assert !npm_valid(p)
+}
+
 test "npm binds the verified statement to a single archive, source commit and caller workflow" {
     let p = npm_example()
     let proof = npm_verified()

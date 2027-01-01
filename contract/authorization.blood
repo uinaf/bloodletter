@@ -29,7 +29,7 @@ priv struct OwnerPolicy {
 priv fn valid_grant(g: Grant) -> bool {
     if !repository_name(g.repo) || g.repositoryId == 0 || !leaf(g.track) || !leaf(g.workflow) ||
         !g.workflow.ends_with(".yml") || (g.event != "push" && g.event != "workflow_dispatch") { return false }
-    if g.firstRelease.is_some() && (g.event != "push" || (g.operation != "publish" && g.operation != "empty")) { return false }
+    if g.firstRelease.is_some() && (g.event != "push" || (g.operation != "publish" && g.operation != "empty" && g.operation != "npm")) { return false }
     if g.manualBranch is .Some(branch) {
         if g.event != "workflow_dispatch" || (g.operation != "publish" && g.operation != "empty") ||
             !leaf(branch) || branch == "main" || branch == "HEAD" || branch.contains("..") ||
@@ -142,6 +142,7 @@ priv fn delivery_rules(operation: str, pin: str, expected: str, released: bool =
     let .Some(bound) = bound_track(expected, prefix)? else { return .None }
     let id = std.sys.Env.var("GITHUB_REPOSITORY_ID") ?? ""
     let .Some(grant) = permission(policy, bound.track, workflow_context(), id, operation) else { return .None }
+    if operation == "npm" && !first_npm_matches(bound, grant, pin) { return .None }
     if bound.binding.tag != "v${std.sys.Env.var("VERSION") ?? ""}" { return .None }
     if operation == "npm" && (!bound.track.latest || bound.binding.notes != (std.sys.Env.var("NOTES_DIGEST") ?? "")) { return .None }
     if !identity(grant.repo, grant.repositoryId)? { return .None }
@@ -174,6 +175,7 @@ priv fn authorize_operation(operation: str, pin: str, expected: str) -> Outcome 
     let .Some(bound) = bound_track(expected)? else { return .Conflict }
     let .Some(grant) = permission(policy, bound.track, context, id, operation) else { return .Conflict }
     if (operation == "publish" || operation == "empty") && !recovery_matches(bound, grant, pin) { return .Conflict }
+    if operation == "npm" && !first_npm_matches(bound, grant, pin) { return .Conflict }
     if operation == "formula" || operation == "cask" {
         let rules = Rules { track: bound.track.clone(), grant: grant.clone(), policy: pin.clone(), binding: expected.clone() }
         if granted_formula(rules).is_none() { return .Conflict }
