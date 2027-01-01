@@ -186,6 +186,7 @@ these is not true:
 - The archives contain exactly the packages of the track.
 - Each package has the release version, `publishConfig.access` set to
   `public` and no other registry.
+- No package has `private` set to `true`.
 - `repository.url` is `https://github.com/OWNER/REPO`, with or without
   `git+` and `.git`. Upper and lower case must match.
 - A package that needs another package of the group uses exactly the release
@@ -374,8 +375,7 @@ archive and finish the release. Never repeat an uncertain upload.
 
 Run `wax prepare-npm "$POLICY" "$BINDING"` with the same files and environment
 as `inspect-npm`. It needs no tag. It writes nothing to GitHub and does not
-contact npm. For a single package it checks the archive, the manifest and
-`repository.url`.
+contact npm. For a single package it checks the archive and the manifest.
 
 On `complete`, Wax appends `packages` to `GITHUB_OUTPUT`. This is a JSON array
 of the package names in upload order. A single package gives an array with

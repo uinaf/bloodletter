@@ -45,6 +45,15 @@ test "a group manifest refuses repeated keys" {
     }
 }
 
+test "a group manifest refuses a private package" {
+    let text = group_manifest()
+    for bad in ["true", "\"true\"", "1"] {
+        assert refusal(text.replace("{\"name\"", "{\"private\":$bad,\"name\""))?.contains("is private")
+    }
+    assert refusal(text.replace("{\"name\"", "{\"private\":false,\"private\":true,\"name\""))?.contains("repeats")
+    assert refusal(text.replace("{\"name\"", "{\"private\":false,\"name\""))?.is_empty()
+}
+
 test "repository.url names exactly this GitHub repository" {
     let text = group_manifest()
     let url = "git+https://github.com/Org/Tool.git"

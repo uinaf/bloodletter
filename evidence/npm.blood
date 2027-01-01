@@ -229,7 +229,7 @@ priv fn npm_inspection(p: Npm, phase: NpmPhase, package: str = "") -> Outcome ne
     if (std.sys.Env.var("GITHUB_REF") ?? "") != "refs/heads/main" || !npm_valid(p) { return .Usage }
     if phase == .Prepare && std.sys.Env.var("GITHUB_OUTPUT").is_none() { return .Usage }
     if phase == .Decide && p.packages.is_some() && package.is_empty() { return .Usage }
-    let .Some(items) = npm_packages(p, phase == .Prepare)? else { return .Conflict }
+    let .Some(items) = npm_packages(p)? else { return .Conflict }
     if phase == .Prepare {
         let names: Vec<str> = []
         for item in items { names.push(item.name.clone()) }

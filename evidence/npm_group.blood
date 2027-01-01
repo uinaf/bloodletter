@@ -44,6 +44,12 @@ priv fn npm_group_manifest(text: str, p: Npm, names: Vec<str>) -> NpmManifest fa
     if !npm_manifest(text, name, p.version)? {
         return .Refused { reason: "$name needs version ${p.version}, public access and the npm registry" }
     }
+    // npm refuses to publish a private package, which would stop the group halfway.
+    if !unambiguous(pkg, ["private"])? { return .Refused { reason: "package.json repeats a key" } }
+    if pkg.get_field("private")? is .Some(field) {
+        let private = field.as_bool() catch { std.json.Bad { .. } => true }
+        if private { return .Refused { reason: "$name is private" } }
+    }
     if !npm_repository(text, p.repo)? {
         return .Refused { reason: "$name needs repository.url https://github.com/${p.repo}" }
     }
@@ -146,16 +152,13 @@ priv fn npm_group(p: Npm, names: Vec<str>) -> Option<Vec<NpmPackage>> needs { st
 }
 
 // A release is a list of packages in upload order. A single package is a list of one.
-priv fn npm_packages(p: Npm, repository: bool = false) -> Option<Vec<NpmPackage>> needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn npm_packages(p: Npm) -> Option<Vec<NpmPackage>> needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     if p.packages is .Some(names) { return npm_group(p, names)? }
     let item = npm_single(p)
     if !npm_archive(item.file, item.hash)? { return npm_refused("${item.file} does not match DIGEST") }
     let text = command("tar", ["-xOzf", item.file.clone(), "package/package.json"])?
     if !npm_manifest(text, item.name, p.version)? {
         return npm_refused("${item.file} needs the approved name, version ${p.version}, public access and the npm registry")
-    }
-    if repository && !npm_repository(text, p.repo)? {
-        return npm_refused("${item.name} needs repository.url https://github.com/${p.repo}")
     }
     .Some([item])
 }
