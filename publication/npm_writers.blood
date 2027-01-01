@@ -94,7 +94,8 @@ priv fn reserve_npm(p: Npm, run: str, attempt: str, output: str) -> Outcome need
     if !npm_create("$base/git/refs", json)? { return .Reconcile }
     let checked = confirm_reservation(p)?
     if checked != .Reserved { return checked }
-    if p.first && !npm_first_inventory(p)? { return .Conflict }
+    // Record our tag at once. A lost reservation would block every retry, and
+    // each upload checks the inventory of a first release again.
     std.sys.Fs.write_all(fd, "attempt=$attempt\nstate=reserved\n")?
     .Reserved
 }

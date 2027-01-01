@@ -547,12 +547,14 @@ priv fn disturbed_first() needs { Host } fails { std.sys.IoError, std.Malformed,
     defer std.r#test.TempDir.close(move temp)?
     let s = setup(temp.path(), ".github")?
     let run = group_lab(mut s, "first")?
+    // The tag appears right after ours. The reservation is kept, the uploads stop.
+    s.fault = "later tag"
     reserve_group(mut s, run)?
     let decide = run.clone()
     decide.mode = "decide-npm"
     decide.package = s.group[0].name.clone()
     decide.says = "needs a repository without releases or other tags"
-    let faults: Vec<str> = ["existing tag", "existing release"]
+    let faults: Vec<str> = ["later tag", "existing tag", "existing release"]
     for fault in faults {
         s.fault = fault.clone()
         assert group_step(mut s, decide, "conflict")?.is_empty()

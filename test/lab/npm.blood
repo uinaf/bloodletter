@@ -57,7 +57,7 @@ priv fn npm_get(s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
     if path == "$base/tags?per_page=3" {
         let tags: Vec<str> = []
         if !s.tag.is_empty() { tags.push("{\"name\":\"v1.3.0\",\"commit\":{\"sha\":\"${s.tag}\"}}") }
-        if s.fault == "existing tag" { tags.push("{\"name\":\"v0.9.0\",\"commit\":{\"sha\":\"${s.main_sha}\"}}") }
+        if s.fault == "existing tag" || (s.fault == "later tag" && !s.tag.is_empty()) { tags.push("{\"name\":\"v0.9.0\",\"commit\":{\"sha\":\"${s.main_sha}\"}}") }
         return reply(fd, 200, "[${std.text.join(tags, ",")}]")?
     }
     if path == "$base/commits/$sha" {
