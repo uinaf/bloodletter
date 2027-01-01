@@ -8,8 +8,8 @@ archive=("$GITHUB_ACTION_PATH"/wax-*-linux-x64.tar.gz)
 file=${archive[0]##*/}
 version=${file#wax-}
 version=${version%-linux-x64.tar.gz}
-digest=b4f891f7a21ac15f58d5e3e211ba821b5db9ea10841b59042ff23b9bee83f972
-commit=36ad3f0ac0ab7e8791b2337d907934429994fd9f
+digest=f595c59148cf63b6b94a1e4d59364b562b2f324375d216693c379937adc0c469
+commit=de137f2f2a50afbaf97555a62086f4d6a35be068
 cp "$GITHUB_ACTION_PATH/$file" "$GITHUB_ACTION_PATH/roots.jsonl" "$GITHUB_ACTION_PATH/build.json" .
 echo "$digest  $file" | sha256sum --check
 echo "b751601b8a079b8cbacff365715fa4f4dd769f90aed105cf517debc3903fcd91  roots.jsonl" | sha256sum --check
@@ -25,7 +25,7 @@ timeout 90s gh release verify-asset "v$version" "$file" -R uinaf/wax --format js
     .predicateType=="https://in-toto.io/attestation/release/v0.2" and
     .predicate.repository=="uinaf/wax" and .predicate.tag==$tag and
     .predicate.repositoryId=="1512845677" and .predicate.ownerId=="261665463" and
-    .predicate.databaseId=="506062512" and
+    .predicate.databaseId=="506428999" and
     any(.subject[]; .uri=="pkg:github/uinaf/wax@\($tag)" and .digest.sha1==$commit) and
     any(.subject[]; .name==$file and .digest.sha256==$digest)' >/dev/null
 live_done=$(date +%s%3N)
