@@ -436,9 +436,8 @@ unscoped name `react-json-logic` and `.github/workflows/ci.yml`.
 This checks the Git tag, registry tarball and signed provenance. It doesn't publish to npm.
 
 The following limits apply to the current source. Check the pinned Wax
-version when recovering an older run. If evidence is still pending after
-12 reads of the registry metadata,
-Wax returns `reconcile`. The delays total 240 seconds, plus request time.
+version when recovering an older run. If evidence is still pending at the
+[wait limit](#wait-for-npm), Wax returns `reconcile`.
 Check stderr for the last pending step:
 
 | Step | What Wax still needs |
@@ -520,8 +519,16 @@ registry already lists the tested digest. Run `inspect-npm` after either path.
 Attempts 2–9 can reuse an earlier reservation only when every prior attempt
 explicitly skipped the npm job or its upload step. Wax reads public Actions
 history without credentials. Private or unavailable history makes retries
-read-only. Wax waits up to 180 seconds between registry checks in total.
+read-only. Wax waits for npm up to the [wait limit](#wait-for-npm).
 On any nonzero exit, stop without uploading.
+
+#### Wait for npm
+
+npm can list a version minutes after it accepted the upload. One Wax command
+waits at most eight minutes for npm, including slow requests. It continues as
+soon as npm shows the version. Give each job that runs `decide-npm`,
+`inspect-npm` or `finalize-npm` at least 15 minutes. Wax then stops by itself
+before GitHub stops the job.
 
 #### Plan an npm track
 
@@ -602,7 +609,7 @@ The job history still decides whether an upload is permitted.
 | --- | --- |
 | The same archive | `complete`. Do not upload. |
 | Another archive or an unexpected `latest` version | `conflict` |
-| An earlier package is still missing after 180 seconds of delays | `reconcile`. Nothing was uploaded for this package in this attempt. |
+| An earlier package is still missing at the [wait limit](#wait-for-npm) | `reconcile`. Nothing was uploaded for this package in this attempt. |
 | The upload of this package never started in an earlier attempt | `eligible` |
 | Anything else | `reconcile`. Do not repeat the upload. |
 
@@ -623,7 +630,7 @@ name. Wax then takes the name from the unfinished job in the current attempt.
 After independent inspection, run `wax finalize-npm "$POLICY" "$BINDING"` with `payload/notes.md`
 and the planner’s `NOTES_DIGEST`. Wax checks the archive and npm provenance
 again, then publishes the notes and verifies the immutable release signature.
-This second registry check allows 180 seconds of delays.
+This second registry check has its own [wait limit](#wait-for-npm).
 On retries, each GitHub writer needs proof that its job or named write step
 skipped on every prior attempt. Preserve the original run and artifacts.
 If a tag exists without a reservation output, stop and reconcile it manually.

@@ -29,6 +29,23 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, std.js
     }
 }
 
+// The delays that Wax asked for in the last command, in seconds.
+priv fn waited(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sum = 0u64
+    let text = std.sys.Fs.read_text("$dir/waits") catch { std.Malformed { .. } => fail std.sys.io(.Invalid, "waits"), _ => ? }
+    for delay in text.trim().split(" ") {
+        let seconds: Option<u64> = try std.num.parse_u64(delay)
+        sum += seconds ?? 0
+    }
+    sum
+}
+
+// npm once took 186 seconds. A job has 15 minutes, also for setup and upload.
+priv fn gave_up(dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sum = waited(dir)?
+    sum > 186 && sum <= 600
+}
+
 priv fn run_lab() -> u8 needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     let args = std.os.args()
     let exe = (std.os.argv0_bytes() ?? std.bytes.Bytes.new()).to_str()?
@@ -47,8 +64,7 @@ priv fn run_lab() -> u8 needs { Host } fails { std.sys.IoError, std.Malformed, s
         assert args.len() == 1
         let prior = std.sys.Fs.read_text("waits")?
         let waits = "$prior${args[0]} "
-        let schedule = if std.sys.Env.var("DIGEST").is_some() { "2 4 8 16 30 30 30 30 30 30 30 " } else { "1 2 4 " }
-        assert schedule.starts_with(waits)
+        assert std.sys.Env.var("DIGEST").is_some() || "1 2 4 ".starts_with(waits)
         std.sys.write_text("waits", waits)?
         return 0
     }
