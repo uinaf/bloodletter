@@ -10,6 +10,8 @@ priv struct GroupPackage {
     // Uploads that npm accepted.
     priv taken: u64 = 0
     priv visible: bool = false
+    // Registry reads that still miss an accepted upload.
+    priv late: u64 = 0
     priv foreign: bool = false
     priv unproven: bool = false
     // The registry record before the upload, or nothing for a 404.
@@ -142,6 +144,10 @@ priv fn group_get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fa
         let escaped = item.name.replace("/", "%2f")
         if path == "$registry/$escaped" {
             if !item.visible {
+                if item.late > 0 {
+                    s.group[i].late = item.late - 1
+                    s.group[i].visible = item.late == 1
+                }
                 if item.record.is_empty() { return read_failure(fd, 404)? }
                 return reply(fd, 200, item.record)?
             }
@@ -188,10 +194,12 @@ priv fn ran(step: str) -> str {
     "\"runner_id\":7,\"steps\":[{\"name\":\"Set up job\",\"conclusion\":\"success\"},{\"name\":\"Publish tested npm archive\",\"conclusion\":\"$step\"}]"
 }
 
+priv fn job_page(jobs: Vec<str>) -> str { "{\"total_count\":${jobs.len()},\"jobs\":[${std.text.join(jobs, ",")}]}" }
+
 priv fn record_jobs(mut s: Lab, attempt: u64, prefix: str, move jobs: Vec<str>) {
     jobs.push(upload_job(s, "${prefix}tag", attempt, "success", "\"runner_id\":7,\"steps\":[]"))
     jobs.push(upload_job(s, "${prefix}github", attempt, "skipped", "\"runner_id\":0,\"steps\":[]"))
-    s.history.insert(npm_jobs_path(attempt), "{\"total_count\":${jobs.len()},\"jobs\":[${std.text.join(jobs, ",")}]}")
+    s.history.insert(npm_jobs_path(attempt), job_page(jobs))
 }
 
 priv fn all_visible(s: Lab) -> bool {
@@ -228,8 +236,7 @@ priv fn matrix(mut s: Lab, run: Run, attempt: u64, prefix: str, mut passed: Set<
         let output = group_step(mut s, decide, want)?
         let file = if s.group.len() == 1 { "" } else { "file=payload/${item.file}\n" }
         assert output == (if want == "reconcile" { "" } else { "${file}state=$want\n" })
-        assert std.sys.Fs.read_text("${s.dir}/waits")? == (if want != "reconcile" { "" }
-            else if blocked.is_empty() { "2 4 8 16 30 30 30 30 30 " } else { "2 4 8 16 " })
+        assert std.sys.Fs.read_text("${s.dir}/waits")? == (if want == "reconcile" { "2 4 8 16 30 30 30 30 30 " } else { "" })
         if want == "reconcile" {
             jobs.push(upload_job(s, job, attempt, "failure", ran("skipped")))
             continue
@@ -297,7 +304,7 @@ priv fn group_stop(start: str, stop: str, at: u64) needs { Host } fails { std.sy
     let s = setup(temp.path(), ".github")?
     let run = group_lab(mut s, start)?
     reserve_group(mut s, run)?
-    let prefix = if at == 1 { "" } else { "release / " }
+    let prefix = if at == 0 { "release / " } else if at == 1 { "" } else { "publish / " }
     let passed = Set.new<str>()
     matrix(mut s, run, 1, prefix, mut passed, stop, at)?
     let attempt = 2u64
@@ -314,6 +321,58 @@ priv fn group_stop(start: str, stop: str, at: u64) needs { Host } fails { std.sy
     matrix(mut s, run, attempt, prefix, mut passed)?
     finish_group(mut s, run, attempt)?
     std.sys.Stdio.eprintln("npm group, $start release: $stop at ${at + 1} of 3: finished on attempt $attempt, uploads 1 1 1, one tag, one release")
+}
+
+// npm shows each upload late. The first attempt must still finish the group.
+priv fn group_slow(waits: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let s = setup(temp.path(), ".github")?
+    let run = group_lab(mut s)?
+    reserve_group(mut s, run)?
+    let jobs: Vec<str> = []
+    for i in 0..s.group.len() {
+        let item = s.group[i].clone()
+        let decide = run.clone()
+        decide.mode = "decide-npm"
+        decide.package = item.name.clone()
+        assert group_step(mut s, decide, "eligible")? == "file=payload/${item.file}\nstate=eligible\n"
+        let slept = std.sys.Fs.read_text("${s.dir}/waits")?
+        assert if i == 0 { slept.is_empty() } else { slept == waits }
+        s.group[i].sent += 1
+        s.group[i].late = waits.trim().split(" ").len()
+        npm_takes(mut s, i, false)?
+        jobs.push(upload_job(s, "npm (${item.name})", 1, "success", ran("success")))
+    }
+    record_jobs(mut s, 1, "", move jobs)
+    finish_group(mut s, run, 1)?
+}
+
+// The build fails, so GitHub skips the whole calling job. The next attempt
+// stops before an upload, and the third one finishes.
+priv fn group_called() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let s = setup(temp.path(), ".github")?
+    let run = group_lab(mut s)?
+    let none = "\"runner_id\":0,\"steps\":[]"
+    s.history.insert(npm_jobs_path(1), job_page([upload_job(s, "build", 1, "failure", "\"runner_id\":7,\"steps\":[]"),
+        upload_job(s, "docs", 1, "skipped", none), upload_job(s, "publish", 1, "skipped", none)]))
+    run.attempt = "2"
+    run.mode = "reserve-npm"
+    // Without the current attempt, `publish` could be any skipped job.
+    assert group_step(mut s, run, "reconcile")?.is_empty()
+    assert s.tag_requests == 0
+    s.history.insert(npm_jobs_path(2), job_page([upload_job(s, "publish / tag", 2, "", none).replace("completed", "in_progress")]))
+    assert group_step(mut s, run, "reserved")? == "attempt=2\nstate=reserved\n"
+    run.reserved = "2"
+    let passed = Set.new<str>()
+    matrix(mut s, run, 2, "publish / ", mut passed, "setup", 1)?
+    s.history.insert(npm_jobs_path(3), job_page([upload_job(s, "publish / npm (${s.group[1].name})", 3, "", none).replace("completed", "in_progress"),
+        upload_job(s, "publish / npm (${s.group[2].name})", 3, "", none).replace("completed", "queued")]))
+    matrix(mut s, run, 3, "publish / ", mut passed)?
+    s.history.insert(npm_jobs_path(3), job_page([upload_job(s, "publish / github", 3, "", none).replace("completed", "in_progress")]))
+    finish_group(mut s, run, 3)?
 }
 
 // The reply to a write is lost, or a whole attempt skipped the matrix.
@@ -369,7 +428,7 @@ priv fn group_writer_stop(start: str, job: str) needs { Host } fails { std.sys.I
         if job == "tag" {
             for later in ["npm", "github"] { jobs.push(upload_job(s, "release / $later", 1, "skipped", "\"steps\":[]")) }
         }
-        s.history.insert(npm_jobs_path(1), "{\"total_count\":${jobs.len()},\"jobs\":[${std.text.join(jobs, ",")}]}")
+        s.history.insert(npm_jobs_path(1), job_page(jobs))
         let retry = run.clone()
         retry.attempt = "2"
         retry.mode = if job == "tag" { "reserve-npm" } else { "finalize-npm" }
@@ -696,6 +755,11 @@ priv fn npm_group_trials() needs { Host } fails { std.sys.IoError, std.Malformed
     for stop in ["setup", "queue", "lost", "cancelled", "late", "died"] {
         for at in 0u64..3 { group_stop("next", stop, at)? }
     }
+    group_slow("2 4 8 16 30 ")?
+    group_slow("2 4 8 16 30 30 30 30 30 ")?
+    std.sys.Stdio.eprintln("npm group: uploads that npm shows after 60 and 180 seconds finished on attempt 1")
+    group_called()?
+    std.sys.Stdio.eprintln("npm group: a skipped calling job blocked neither the tag nor the uploads of later attempts")
     for fault in ["tag response", "loss", "skipped matrix"] { group_writes("next", fault)? }
     for job in ["tag", "github"] { group_writer_stop("next", job)? }
     std.sys.Stdio.eprintln("npm group: stopped tag and release jobs retried once, uncertain ones refused")

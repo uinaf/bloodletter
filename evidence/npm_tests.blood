@@ -277,14 +277,14 @@ test "npm GitHub writers require the exact skipped step after setup failure" {
         let text = "{\"total_count\":1,\"jobs\":[{$job,\"steps\":[$step]}]}"
         assert npm_skipped(std.json.decode<Jobs>(text)?, "42", 1, "abc", writer)
         let collapsed = text.replace("release / $writer", "release").replace("failure", "skipped").replace(step, "")
-        assert npm_skipped(std.json.decode<Jobs>(collapsed)?, "42", 1, "abc", writer)
-        assert !npm_skipped(std.json.decode<Jobs>(collapsed)?, "42", 1, "abc")
-        assert npm_skipped(std.json.decode<Jobs>(collapsed)?, "42", 1, "abc", "npm", true)
+        assert npm_skipped(std.json.decode<Jobs>(collapsed)?, "42", 1, "abc", writer, "", false, "release")
+        assert npm_skipped(std.json.decode<Jobs>(collapsed)?, "42", 1, "abc", "npm", "", false, "release")
+        assert !npm_skipped(std.json.decode<Jobs>(collapsed)?, "42", 1, "abc", writer)
         for bad in [collapsed.replace("skipped", "cancelled"), collapsed.replace("abc", "def"),
             collapsed.replace("count\":1", "count\":2"), collapsed.replace("release", "other")] {
-            assert !npm_skipped(std.json.decode<Jobs>(bad)?, "42", 1, "abc", "npm", true)
+            assert !npm_skipped(std.json.decode<Jobs>(bad)?, "42", 1, "abc", "npm", "", false, "release")
         }
-        assert !npm_skipped(std.json.decode<Jobs>(collapsed.replace("skipped", "cancelled"))?, "42", 1, "abc", writer)
+        assert !npm_skipped(std.json.decode<Jobs>(collapsed.replace("skipped", "cancelled"))?, "42", 1, "abc", writer, "", false, "release")
         for bad in [text.replace("skipped", "failure"), text.replace(name, "Publish tested npm archive"),
             text.replace(step, "$step,$step"), text.replace(step, ""), text.replace("count\":1", "count\":2")] {
             assert !npm_skipped(std.json.decode<Jobs>(bad)?, "42", 1, "abc", writer)
