@@ -120,15 +120,13 @@ priv fn npm_status(p: Npm, name: str) -> Outcome needs { std.sys.Process, std.sy
     }
 }
 
-priv fn decide_npm(p: Npm, items: Vec<NpmPackage>, at: u64) -> Outcome needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn decide_npm(p: Npm, items: Vec<NpmPackage>, at: u64) -> Outcome needs { std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     let name = items[at].name.clone()
     let one = npm_item(p, items[at])
     let state = npm_status(one, name)?
-    let waits = npm_waits()
-    let used = 0u64
-    while state == .Wait && used < waits.len() {
-        npm_delay(waits[used])?
-        used += 1
+    let wait = npm_wait()
+    while state == .Wait && !npm_expired(wait) {
+        npm_pause(mut wait)?
         state = npm_status(one, name)?
     }
     if state == .Wait { return .Unresolved }
@@ -136,16 +134,21 @@ priv fn decide_npm(p: Npm, items: Vec<NpmPackage>, at: u64) -> Outcome needs { s
     // Historical verification can confirm published bytes but cannot authorize an upload.
     if p.grant.is_none() { return .Conflict }
     for i in 0..at {
+        if npm_expired(wait) {
+            std.sys.Stdio.eprintln("Nothing was uploaded for $name in this attempt. npm answered too slowly to check ${items[i].name}. Re-run the failed jobs.")
+            return .Reconcile
+        }
         let earlier = npm_item(p, items[i])
         let ready = npm_status(earlier, items[i].name)?
-        while (ready == .Eligible || ready == .Wait) && used < waits.len() {
-            npm_delay(waits[used])?
-            used += 1
+        while (ready == .Eligible || ready == .Wait) && !npm_expired(wait) {
+            npm_pause(mut wait)?
             ready = npm_status(earlier, items[i].name)?
         }
         if ready == .Complete { continue }
         std.sys.Stdio.eprintln("Nothing was uploaded for $name in this attempt. It waits for ${items[i].name}, which npm does not show with the tested archive.")
-        return if ready == .Eligible || ready == .Wait { .Reconcile } else { ready }
+        if ready != .Eligible && ready != .Wait { return ready }
+        std.sys.Stdio.eprintln("Wax stopped waiting after ${npm_wait_limit() / 60} minutes. Re-run the failed jobs when npm shows ${items[i].name}@${p.version}.")
+        return .Reconcile
     }
     if p.first && !npm_first_inventory(p)? { return .Conflict }
     let run = std.sys.Env.var("GITHUB_RUN_ID") ?? ""
@@ -158,8 +161,8 @@ priv fn decide_npm(p: Npm, items: Vec<NpmPackage>, at: u64) -> Outcome needs { s
     }
     if allowed { return .Eligible }
     std.sys.Stdio.eprintln("Checking the original npm publication without repeating it")
-    for i in used..waits.len() {
-        npm_delay(waits[i])?
+    while !npm_expired(wait) {
+        npm_pause(mut wait)?
         let result = npm_status(one, name)?
         if result != .Eligible && result != .Wait { return result }
     }

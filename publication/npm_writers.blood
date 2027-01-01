@@ -206,7 +206,7 @@ priv fn finalize_npm(p: Npm, run: str, attempt: str, notes: str) -> Outcome need
     .Reconcile
 }
 
-priv fn npm_writer(p: Npm, reserve: bool) -> Outcome needs { Digests, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn npm_writer(p: Npm, reserve: bool) -> Outcome needs { std.sys.Clock, Digests, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     let run = std.sys.Env.var("GITHUB_RUN_ID") ?? ""
     let attempt = std.sys.Env.var("GITHUB_RUN_ATTEMPT") ?? ""
     let file = npm_workflow(p)

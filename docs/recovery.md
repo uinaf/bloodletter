@@ -44,7 +44,7 @@ Choose **Re-run failed jobs** in the original run. Keep all archives and
 | --- | --- |
 | npm has the tested archive | `complete`. Wax skips the upload. |
 | Its upload never started | `eligible`, when all earlier packages are on npm. |
-| npm still does not show an earlier package after 180 seconds | `reconcile`. Stderr names that package. Solve that one first. |
+| npm still does not show an earlier package after the [wait limit](reference.md#wait-for-npm) | `reconcile`. Stderr names that package. Re-run the failed jobs when npm shows it. |
 | Its upload may have started, and npm does not show it | `reconcile`. Wax never repeats this upload. |
 | npm has another archive | `conflict`. Stop. Do not replace the package. |
 

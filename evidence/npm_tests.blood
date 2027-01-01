@@ -209,7 +209,6 @@ priv layer NpmFixture(move fault: str, legacy: bool): std.sys.Process needs { st
         let archive = if legacy { "react-json-logic/-/react-json-logic" } else { "@org/tool/-/tool" }
         let args = cmd.args.clone()
         let count = delays.load(.Relaxed)
-        let schedule = ["2", "4", "8", "16", "30", "30", "30", "30", "30", "30", "30"]
         let output = if cmd.program == "gh" && args.contains("repos/Org/Tool/contents/wax.json?ref=${p.sha}") {
             npm_config()
         } else if cmd.program == "gh" && args.contains("repos/Org/Tool") {
@@ -244,7 +243,7 @@ priv layer NpmFixture(move fault: str, legacy: bool): std.sys.Process needs { st
             if fault == "brief" && count == 0 { "\n503" }
             else if fault == "pending" && count < 9 { "\n429" }
             else if fault == "late" && count < 11 { "{\"dist-tags\":{\"latest\":\"1.9.9\"},\"versions\":{}}\n200" }
-            else if fault == "missing" { "\n404" }
+            else if fault == "missing" || fault == "slow" { "\n404" }
             else if fault == "unavailable" { "\n503" }
             else if fault == "denied" { "\n403" }
             else if fault == "brief" || fault == "fresh" || fault == "step" || fault == "job" || fault == "partial" ||
@@ -261,8 +260,8 @@ priv layer NpmFixture(move fault: str, legacy: bool): std.sys.Process needs { st
         } else if cmd.program == "curl" && args.contains("https://registry.npmjs.org/-/npm/v1/attestations/$path@2.0.0") {
             if fault == "proof" { "{\"attestations\":[]}\n200" }
             else { "{\"attestations\":[{\"predicateType\":\"https://slsa.dev/provenance/v1\",\"bundle\":{\"test\":true}}]}\n200" }
-        } else if cmd.program == "sleep" && count < schedule.len() && args[0] == schedule[count] &&
-            (fault == "brief" || fault == "pending" || fault == "late" || fault == "missing" || fault == "unavailable" || fault == "proof" || fault == "timeout" ||
+        } else if cmd.program == "sleep" && (fault != "slow" || count < 10) &&
+            (fault == "brief" || fault == "pending" || fault == "late" || fault == "missing" || fault == "slow" || fault == "unavailable" || fault == "proof" || fault == "timeout" ||
             fault == "lost" || fault == "partial" || fault == "denied-history" || fault == "unowned" || fault == "future") {
             delays.store(count + 1, .Relaxed)
             ""
@@ -378,9 +377,19 @@ test "npm decisions permit only fresh reservations and proven skipped writers" {
     }
 }
 
+priv layer MinuteClock: std.sys.Clock needs { std.sys.Clock } {
+    let calls: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn now() -> u64 {
+        let n = calls.load(.Relaxed)
+        calls.store(n + 1, .Relaxed)
+        n * 60000000000
+    }
+    ..
+}
+
 test "npm inspection retries pending evidence within budget and propagates verifier failure" {
     let p = npm_example()
-    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test } {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Live } {
         std.sys.Env.Test.set("GITHUB_REF", "refs/heads/main")
         std.sys.Env.Test.set("GITHUB_REPOSITORY", p.repo)
         std.sys.Env.Test.set("GITHUB_SHA", p.sha)
@@ -410,12 +419,16 @@ test "npm inspection retries pending evidence within budget and propagates verif
                 }
             }
         }
+        // Requests that take a minute each use up the same limit.
+        provide { NpmFixture("slow", false), MinuteClock, std.sys.SystemStdio } {
+            assert npm_inspection(npm_inputs(), .Inspect)? == .Reconcile
+        }
     }
 }
 
 test "npm inspects the legacy unscoped package and rejects name and tarball substitutions" {
     let p = npm_example()
-    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test } {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Live } {
         std.sys.Env.Test.set("GITHUB_REF", "refs/heads/main")
         std.sys.Env.Test.set("GITHUB_REPOSITORY", "uinaf/react-json-logic")
         std.sys.Env.Test.set("GITHUB_SHA", p.sha)

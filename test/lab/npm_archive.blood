@@ -203,7 +203,7 @@ priv fn npm_attempts(mut s: Lab, run: Run, skipped: bool) needs { Host } fails {
         let reads = s.history_reads
         let requests = npm_step(mut s, retry, want)?
         assert s.history_reads == reads + (if called { 2 } else { 1 }) && requests.contains("GET ${npm_jobs_path(1)}")
-        assert std.sys.Fs.read_text("${s.dir}/waits")? == (if skipped { "" } else { "2 4 8 16 30 30 30 30 30 " })
+        assert if skipped { waited(s.dir)? == 0 } else { gave_up(s.dir)? }
     }
     // A later skipped attempt cannot clear an earlier upload, even with a claimed reservation.
     s.history.insert(npm_jobs_path(1), if skipped { npm_jobs(s, 1, "release / npm", "failure", "skipped") } else { npm_jobs(s, 1, "release / npm", "failure", "failure") })

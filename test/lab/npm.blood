@@ -201,7 +201,7 @@ priv fn npm_trial(fault: str) needs { Host } fails { std.sys.IoError, std.Malfor
             let skipped = result == "skipped"
             act(mut s, run, if skipped { "eligible" } else { "reconcile" })?
             assert std.sys.Fs.read_text("$dir/output")? == (if skipped { "state=eligible\n" } else { "" })
-            assert std.sys.Fs.read_text("$dir/waits")? == (if skipped { "" } else { "2 4 8 16 30 30 30 30 30 " })
+            assert if skipped { waited(dir)? == 0 } else { gave_up(dir)? }
         }
         assert s.history_reads == 2 && s.tag_requests == 1 && s.requests.is_empty()
         return
@@ -220,7 +220,7 @@ priv fn npm_trial(fault: str) needs { Host } fails { std.sys.IoError, std.Malfor
         s.fault = "metadata"
         run.mode = "finalize-npm"
         act(mut s, run, "reconcile")?
-        assert std.sys.Fs.read_text("$dir/waits")? == "2 4 8 16 30 30 30 30 30 "
+        assert gave_up(dir)?
         assert s.requests.is_empty() && s.tag_requests == 1
         s.fault = "normal"
         run.mode = "inspect-npm"
@@ -242,8 +242,9 @@ priv fn npm_trial(fault: str) needs { Host } fails { std.sys.IoError, std.Malfor
         s.fault = fault.clone()
         let before = s.traffic.len()
         act(mut s, run, "reconcile")?
-        assert std.sys.Fs.read_text("$dir/waits")? == "2 4 8 16 30 30 30 30 30 30 30 "
-        assert s.traffic.len() == before + 1 + 12 * reads
+        assert gave_up(dir)?
+        let rounds = std.sys.Fs.read_text("$dir/waits")?.trim().split(" ").len() + 1
+        assert s.traffic.len() == before + 1 + rounds * reads
         assert s.requests.is_empty() && s.tag_requests == 1
         s.fault = "normal"
         run.attempt = "2"
