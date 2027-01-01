@@ -27,7 +27,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./setup/pinned
-      - run: test "$(wax --version)" = "wax 1.2.1"
+      - run: test "$(wax --version)" = "wax 1.2.2"
       - run: bash test/setup.sh
 
   verify:
