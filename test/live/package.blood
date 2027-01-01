@@ -1,6 +1,6 @@
 Package {
     name: "live"
     entry: "live.main"
-    toolchain: "0.0.29"
+    toolchain: "0.0.30"
     caps: [.Fs, .Process, .Stdio, .Env]
 }

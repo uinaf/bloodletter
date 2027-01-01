@@ -104,7 +104,8 @@ Run in an empty directory. Set `arch=arm64` for ARM64.
 <details>
 <summary>Build from source · macOS or Linux</summary>
 
-With [mise](https://mise.jdx.dev/) and Clang 16 or newer:
+With [mise](https://mise.jdx.dev/) and Clang (if yours is too old, Blood names the
+version it needs):
 
 ```sh
 git clone https://github.com/uinaf/wax.git
