@@ -1,76 +1,75 @@
 # Publisher recovery
 
-`mise run verify` compiles the lab once and runs up to three independent
-groups at a time. Each trial has its own temporary directory and socket.
-The publisher runs its normal retry logic against a lab `sleep` executable
-that records each delay. The lab checks the requested schedule without
-waiting for wall time. Run `blood run --release` here for a serial replay.
+Run `mise run build` at the repository root. From `test/lab`,
+run one group at a time, for example:
 
-Build with `mise run build`. From this directory run
-`mise exec -- blood run --release -- insertion`. The compiled `wax publish-track`
-uses synthetic plans, notes, assets and Actions history. Each trial pins the
-owner policy, binding and plan across retries. The fake `gh` reads source
-configuration and repository identity locally. Socket counts cover the same
-release and history requests as the original trials. The regular case
-uses a main push through `verify.yml` without assets; native uses a simulated
-`workflow_dispatch` through `native.yml` with seven assets and a literal
-`"make_latest":"false"`. No dispatch or live attestation takes place.
+```sh
+mise exec -- blood run --release -- insertion
+```
 
-The `insertion` group also replays a superseded release. Only
-`verify-track --historical` may skip the latest check on that track. The
-lab changes pinned files, identities, signed subjects and downloads one at
-a time. Separate fixtures exercise `verify` and `inspect` without a track.
+Replace `insertion` with a [group name](lab.blood), or omit `-- insertion`
+for a serial replay. `mise run verify` builds the lab once and runs up to
+three groups at once. Each trial has its own workspace and socket. A fake
+`sleep` records retry delays so the lab can check the schedule without waiting.
 
-Run `blood run -- npm` here to exercise configured reservation, upload
-decisions, inspection and finalization. The lab packs a local archive,
-then simulates the workflow upload by exposing its bytes on the socket.
-The fake `gh` checks verification arguments and returns synthetic statements.
-Controls change the binding, archive, caller workflow and release title.
-Lost responses after accepted tag and release writes must never cause another
-POST. A failed upload step blocks a retry; a skipped step permits it.
-Separate trials hold back metadata, the tarball or provenance until the
-inspection budget expires. Each checks the diagnostic and request count,
-then restores the evidence and repeats only inspection on attempt two.
+## GitHub publication
 
-For a combined track the lab packs the npm archive before publishing the
-GitHub release. It checks both grants, the signed release and the prior
-attempts before allowing an upload. An ambiguous upload stays blocked even
-if a later attempt skipped the upload step. Once the original package
-appears, only read requests are allowed.
+[`insertion`](insertion.blood) runs `wax publish-track` with synthetic Actions
+history, notes and assets. Retries pin the policy, binding and plan. A local `gh`
+supplies configuration and identity. No live dispatch or attestation runs.
 
-Run `blood run -- npm-group` here for a release of three packages. The third
-needs the second and the second needs the first. `wax.json` lists them in
-reverse. The lab runs one job per package, like the GitHub matrix, and writes
-the job history that the next attempt reads. Each stop is tried at the first,
-middle and last package:
+- Regular: push to `main` through `verify.yml`, no assets.
+- Native: simulated `workflow_dispatch` through `native.yml`, seven assets,
+  `"make_latest":"false"`.
+- Superseded release: only `verify-track --historical` may skip the latest
+  check. Change pins, identities, signed subjects and downloads separately.
+  `verify` and `inspect` also have fixtures without tracks.
 
-| Stop | Retry |
+## npm
+
+[`npm`](npm.blood) reserves a tag, simulates an upload on the socket, inspects
+and finalizes. A fake `gh` checks arguments and returns synthetic statements.
+Change the binding, archive, caller workflow or title separately.
+
+- Lost tag or release replies must never cause a second POST. A failed upload
+  step blocks a retry. A skipped step permits it.
+- Withhold metadata, tarball or provenance until inspection times out. Check
+  the diagnostic and request count. Restore evidence and retry only inspection
+  on attempt two.
+- For a combined track, pack before GitHub publication. Check both grants,
+  signed release and prior attempts before upload. A later skip cannot clear
+  an uncertain upload. Once the package appears, allow only reads.
+
+### npm-group
+
+[`npm-group`](npm_group.blood) lists three packages in reverse dependency
+order. Each matrix job leaves history for the next attempt. For a normal
+release, test each stop at each package:
+
+| Stop | Expected retry |
 | --- | --- |
-| `setup`: the job failed before the upload step | uploads and finishes |
-| `queue`: the jobs were cancelled without a runner | uploads and finishes |
-| `lost`: the upload step failed and npm has nothing | `reconcile` on attempts two and three, later packages stay blocked |
-| `cancelled`: the job had a runner and npm has nothing | the same |
-| `late`: npm took the archive but shows it later | `complete`, then continues |
-| `died`: the job died after the upload | `complete`, then continues |
+| `setup`: failed before upload | Upload and finish. |
+| `queue`: cancelled without a runner | Upload and finish. |
+| `lost`: upload failed, nothing visible | `reconcile` on attempts two and three. Later packages stay blocked. |
+| `cancelled`: assigned a runner, nothing visible | Same as `lost`. |
+| `late`: npm accepted the archive but lists it later | `complete`, then continue. |
+| `died`: job died after upload | `complete`, then continue. |
+| `unlisted`: successful job, version still missing | Wait for visibility before finishing. |
 
-After `lost` and `cancelled`, the lab lets the version appear. Attempt four
-then finishes, which shows that the later packages were still unstarted.
-A second upload step for one package fails the trial. Each trial ends with
-one upload per package, one tag and one release. Bad payloads and versions
-that are already on npm are refused without a tag.
+For `lost` and `cancelled`, show the version on attempt four and finish.
+A second upload step fails the trial. Require one upload per package, one
+tag and one release. Bad payloads and taken versions must leave no tag.
 
-The same trials also run for two other starts:
+- `first`: no tags or releases, only `0.0.0-stage` on npm. Test `setup`,
+  `lost`, `late` and `died` at the first and last packages.
+- `joined`: existing releases, new second package. Test `setup` and `lost` there.
 
-- `first`: the repository has no release and no tag. Every package has only
-  `0.0.0-stage` on npm. The stops run at the first and last package.
-- `joined`: the repository has releases and the second package is new.
-
-For both, one silent attempt follows `lost`, so attempt three finishes.
-The tag job and the release job also stop before or during their write.
-A single package runs from `plan-track` to the GitHub release. Then the lab
-plans again with the leftover opt-ins and expects `conflict`. Missing
-packages, other npm versions, existing tags or releases and declarations
-that disagree are refused without a tag.
+Both finish `lost` on attempt three after one read-only retry. Test tag and
+release jobs stopping before or during a write for normal and first releases.
+Run a single package from `plan-track` through publication. Planning another
+release with leftover opt-ins must return `conflict`. Missing packages, wrong
+npm versions, existing first-release tags or releases and inconsistent
+declarations must leave no new tag.
 
 For controls, edit Wax one line at a time and rebuild. Ignore the result of
 `npm_history`, skip the earlier packages in `decide_npm`, let `npm_inspection`
@@ -80,46 +79,47 @@ with `expected reconcile`. For the first release, drop the version count in
 or let `decide_npm` ignore the job history when `p.first` is set (`expected
 reconcile`).
 
-Run `blood run -- on-demand` here for a track with `onDemand`. `main` moves
-before or after the last check, and the release commit still gets the tag.
-An ordinary track stays `superseded` without a comparison. Every refusal
-must leave no tag: a replaced `main`, a newer release or tag, a failed or
-partial read, a wrong binding, commit, workflow, policy or archive. All
-trials run once on a push and once on a manual run. A manual run without
-`onDemand` still needs the approval branch. The `planner` group plans manual
-runs. The `npm`, `tap` and `recovery` groups also repeat their trials on
-one. For controls, remove one condition at a time from `contains_commit`,
-`still_next` or `valid_previous` and rebuild. Each must fail with
-`unexpected child state`.
+## On-demand releases
 
-Run `blood run -- tap` here for the configured formula and cask lifecycles.
-The compiled Wax routes, prepares and stages each update in a local Git
-repository. The lab commits the staged file locally. A fake `gh` supplies
-release evidence, signature status and a separate view of remote `main`.
-Readback checks both an exact tip and a later descendant. When the tap
-already matches, the lab holds `index.lock` and checks that staging verifies
-the signed commit, parent and blob without changing the index. Controls include
-swapped digests, a different push URL, incorrect proposals, unsigned changes
-and divergent history. No signing, push or live GitHub request takes place.
+[`on-demand`](on_demand.blood) tests pushes and manual runs. Move `main`
+before or after the final read: the planned commit still gets the tag. An
+ordinary push with a newer head returns `superseded` without comparing commits.
+Manual publication without `onDemand` needs an approval branch.
 
-With 101 prior releases, `old first` returns IDs 1–100, then 100–101 after
-insertion. At v0.20.0 the duplicate stops the writer at `reconcile`, exit 1,
-with a draft and **0/0 attempted/accepted PATCHes**. HTTP 422 yields the same
-state and draft with **1/0**. Neither identifies a historical request.
-The same two faults are checked at 876 prior releases. This models the
-observed inventory size without assuming its historical order. A stale first
-page only after publication (`post shift`) gave `reconcile` with **1/1** and
-an immutable release. The opposite shift (`old second`) silently omits ID 100. A successful result
-there does not establish uniqueness across snapshots.
+Require no tag on refusal: replaced `main`, newer release or tag, failed or
+partial read, wrong binding, commit, workflow, policy or archive. `planner`
+tests manual planning. `npm`, `tap` and `recovery` also cover manual runs.
+Remove one condition at a time from `contains_commit`, `still_next` or
+`valid_previous` and rebuild. Expect `unexpected child state`.
 
-`old first` requires a new scan from page one, direct
-verification of the original draft, `complete` and **1/1** on the first run.
-The one stale page has already been consumed; v0.20.0 fails that expectation.
-`duplicate id` persists throughout attempt one. The lab expects four scans
-starting at page one and `reconcile` with **0/0** if duplicates persist.
-After `post shift` only reads may repeat, including on restart after a failed
-writer. For transient stale detail at either check the lab
-requires a new inventory and both fresh detail reads before PATCH.
+## Homebrew
+
+[`tap`](tap.blood) routes, prepares, stages and commits formulas and casks
+locally. A fake `gh` supplies release evidence, signature status and remote
+`main`. No signing, push or live GitHub request occurs.
+
+Check readback at the tip and a descendant. For an unchanged tap, hold
+`index.lock`: staging must verify the signed commit, parent and blob without
+changing the index. Test swapped digests, a different push URL, incorrect
+proposals, unsigned changes and divergent history.
+
+## Stale pages and concurrent writers
+
+With 101 prior releases, `old first` lists IDs 1–100 then 100–101. Repeat
+`old first` and HTTP 422 with 876 releases. Neither identifies a historical
+request or proves the original page order. Counts below are attempted/accepted PATCHes.
+
+| Fault | Expected result |
+| --- | --- |
+| `old first` | Rescan from page one, verify the original draft directly, `complete` on the first run (1/1). |
+| HTTP 422 | `reconcile`, exit 1, draft remains (1/0). |
+| `duplicate id` throughout attempt one | Four scans from page one, `reconcile` (0/0). |
+| `post shift` after publication | `complete`, immutable release (1/1). Repeat only reads, even on restart after a failed writer. |
+| `old second` | ID 100 disappears. Success cannot prove uniqueness across snapshots. |
+| Transient stale detail at either check | Require a new inventory and both fresh detail reads before PATCH. |
+
+When comparing with v0.20.0, expect `reconcile` (exit 1) on both shifts:
+`old first` left a draft (0/0), while `post shift` left an immutable release (1/1).
 
 The concurrent case holds the first PATCH open while an unfinished attempt
 is inspected from another workspace. A competing fresh run must see the
@@ -236,17 +236,17 @@ Use a fresh disposable checkout of the candidate for each edit. Run `mise run bu
 after editing. A build failure invalidates the control. Save the patch and log,
 undo the edit, rebuild and repeat the same check. Require a clean pass.
 
-1. In [release_history](../../planning/history.blood), add `"--first-parent",`
+1. In [history_range](../../planning/history.blood), add `"--first-parent",`
    immediately after `"log",` in the Git arguments. From `test/lab`, run
    `mise exec -- blood run --release -- planner`. Expect 1.2.4 instead of 1.3.0.
    For the packed case alone, change `[false, true]` to `[true]` in
    [planner_trials](planner.blood) in that scratch checkout.
-2. In the same function, insert
+2. In `history_range`, insert
    `let _ = git(dir, ["rev-parse", fields[i * 2].clone()])?` immediately
    before `commits.push`. Measure against the untouched baseline. Expect
    seven plus one Git call per commit, unchanged provider counts and a slowdown.
 3. In [start](../../publication/github.blood), change `json: body` to
-   `json: body.clone()` in the tag write. Immediately after it insert
+   `json: body.clone()` in the tag write. Immediately after `let tagged = send(...)` insert
    `if source is .Simulator { let _ = write(source, "$base/git/refs", .Create { json: body })? }`.
    From `test/lab`, with `WAX_FIXTURES` unset, run
    `mise exec -- blood run --release -- delivery`. Expect the

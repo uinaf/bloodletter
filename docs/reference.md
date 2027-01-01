@@ -7,7 +7,8 @@
 ## CLI compatibility
 
 `wax --version` prints `wax X.Y.Z` and a newline. An unstamped source build
-reports `wax 0.0.0-dev`. Use `wax --help`, `wax -h` or `wax help` for usage.
+reports `wax 0.0.0-dev`. The release workflow stamps the planned version.
+Use `wax --help`, `wax -h` or `wax help` for usage.
 These commands print plain text. Other commands report a JSON object on
 stdout. Read `state` and the fields documented for that command. Diagnostics
 go to stderr and their wording can change.
@@ -39,25 +40,8 @@ and `1e0` even when an editor treats them as equivalent. It also checks
 the 64 KiB file limit, duplicate keys, unique track names and prefixes,
 pin targets and collisions between expanded filenames.
 
-```json
-{
-  "version": 1,
-  "tracks": [{
-    "name": "stable",
-    "prefix": "v",
-    "preset": "conventionalcommits",
-    "patch": ["build"],
-    "preOne": true,
-    "latest": true,
-    "title": "{tag}",
-    "notes": "commits",
-    "manifest": "SHA256SUMS",
-    "assets": ["tool-{version}.zip"],
-    "package": "",
-    "destination": ""
-  }]
-}
-```
+Start with [notes only](../examples/first/wax.json), [Linux archives](../wax.json)
+or [one npm package](../examples/npm/wax.json).
 
 ### Check a project offline
 
@@ -65,7 +49,7 @@ pin targets and collisions between expanded filenames.
 wax check [TRACK [VERSION]] [--grant FILE REPO ID OP]
 ```
 
-Wax 1.1 reads `wax.json` in the current directory. It validates all tracks,
+Wax reads `wax.json` in the current directory. It validates all tracks,
 then expands the selected track (default `stable`) at the supplied version
 without a `v` prefix. If omitted, the example version is `initialVersion`
 or `1.0.0`. This command does not predict the next release.
@@ -84,17 +68,18 @@ empty and the result adds `packages` with all names.
 
 ### Release on demand
 
-By default every push to `main` can release. If `main` moves before Wax
-creates the tag, Wax returns `superseded` and expects the newer push to
-release both changes.
+On a normal push, a newer `main` at the last check means `superseded`:
+Wax exits successfully without publishing. The newer push can release both
+changes. A push after that check can still leave the tag on the verified commit.
+If your workflow runs only
+[by hand](#start-a-release-by-hand) or filters pushes (for example, by a
+`release:` subject), set `"onDemand": true`. Wax then releases the planned
+commit. Later commits wait for the next release.
 
-Some repositories release only when somebody asks, with a
-[manual run](#start-a-release-by-hand) or with a commit whose subject starts
-with `release:`. There the newer push releases nothing. Set
-`"onDemand": true` on the track. Wax then releases the planned commit even
-if `main` has newer commits. They wait for the next release.
-
-Just before the tag, Wax checks in this order:
+Just before tagging an on-demand release, Wax checks in this order. Check 1
+applies to ordinary releases after the first. First releases and
+[recovery](#move-past-an-interrupted-configured-release) check all tags and
+releases instead. Check 2 always applies.
 
 1. The latest release is still the one that the plan follows, and no newer
    `v` tag exists. Otherwise the version or the notes can be wrong.
@@ -126,7 +111,8 @@ between the last read and the tag. The release then still goes ahead.
 
 #### Start a release by hand
 
-An on-demand track can release from a `workflow_dispatch` run on `main`:
+Enable `workflow_dispatch` and [plan with the pinned policy](#publish-from-github-actions).
+For a caller named `release.yml`, start it on `main`:
 
 ```sh
 gh workflow run release.yml --ref main
@@ -135,11 +121,11 @@ gh workflow run release.yml --ref main
 Wax releases the commit of that run, `GITHUB_SHA`. Conventional Commits still
 give the version. To allow it, set `"event": "workflow_dispatch"` on every
 grant of the track: `publish` or `empty`, `npm`, `formula` and `cask`. Each
-grant allows one event. The change therefore stops releases from pushes.
+grant allows one event. Switching grants disables push releases.
 
 | Manual run | Result |
 | --- | --- |
-| Nothing to release since the last release | `skip`, exit 0, no output |
+| Nothing to release since the last release | `skip` on stdout, exit 0, no planning outputs |
 | On another branch or on a tag | `usage` |
 | The grant still has `"event": "push"` | `conflict` |
 | No owner policy, or no `onDemand` on the track | `conflict` |
@@ -161,9 +147,9 @@ the whole run.
 
 ### Plan from a checkout
 
-`wax plan-track stable CHECKOUT` compares GitHub's `wax.json` at the push
-SHA with the Git object in the checkout. By default it requires a previous immutable
-release. One track may own `latest` and uses `v`. `patch` adds commit types
+`wax plan-track stable CHECKOUT` compares GitHub's `wax.json` at `GITHUB_SHA`
+with the Git object in the checkout. By default it requires a previous
+immutable release. One track may own `latest` and uses `v`. `patch` adds commit types
 to the usual fixes and performance changes. Set `literalPatch: true` for
 case-sensitive extra types. `noteTypes` defaults to `patch`; use `[]` to
 keep the preset’s sections even when an extra type triggers a release.
@@ -280,13 +266,13 @@ Use a clean directory in each job. Pass the original `binding.json` and
 `notes.md` as artifacts. Provide `authority.json` independently from the
 credential owner. Keep its digest pinned in the trusted workflow.
 
-This section is for tracks without npm packages. For npm, see
-[First npm release](#first-npm-release).
+For npm-only tracks, use [the npm workflow](#npm). For a package with
+binaries, [prepare the npm archive](#npm) before publishing the binaries.
 
 For a repository without tags or releases, set `"initialVersion": "0.1.0"`
 on the latest `v` track and `"firstRelease": true` on its owner-controlled
-`push` grant for `publish` or `empty`. Run `wax plan-track stable project
-"$POLICY"` with that pinned policy and a full checkout. The first plan uses
+grant for `publish` or `empty` (`push` or [on-demand dispatch](#start-a-release-by-hand)).
+[Plan from a full checkout](#publish-from-github-actions) with the pinned policy. The first plan uses
 the exact version, an empty `previous` and the full history for commit notes.
 Without a `firstPolicy` binding or reviewed recovery, the latest-track push
 writer requires an older immutable, published stable `v` release in the
@@ -298,57 +284,62 @@ again with the writer token, including drafts. Only attempt one can write.
 If interrupted, inspect the original run and reconcile any tag or draft.
 Remove both opt-ins after onboarding.
 
-1. In the preparation job, put the declared archives and manifest in
-   `input/`. For an `empty` grant omit that directory. Run `wax prepare-track
-   "$POLICY" "$BINDING"` and retain `verified.json` and the `plan_digest`
-   output. Existing v1 tracks can still list `.pin` files in `assets` for
-   planning. For publication, map each pin to its archive in `pins`.
-   Each entry names a `file` ending in `.pin` and
-   an `archive` from the asset list. A pin holds the version, archive SHA-256
-   and binary SHA-256 separated by spaces.
-   For one checksum file per archive, set `manifest` to `"{archive}.sha256"`
-   and list only the archives in `assets` (up to 32, no pins). Each companion
-   file contains the lowercase SHA-256, two spaces and the exact filename,
-   optionally followed by one LF. Both files are signed release subjects.
-2. Name the serialized job `publish`. For a reusable workflow use `publish`
-   for both the caller job and the inner writer (`publish / publish`).
-   A different job name prevents Wax from proving a skipped writer and
-   restricts reruns to inspection. Restore the original inputs and run
-   `wax publish-track "$POLICY" "$BINDING" "$PLAN"`. Only this job needs
-   write access. Use the repository token. Keep the planning and preparation
-   digests in separate job outputs. A track without
-   [`onDemand`](#start-a-release-by-hand) can release on manual dispatch only
-   with an approval branch. The credential owner sets it, for example
-   `"manualBranch": "verified"`, on a `workflow_dispatch` grant for `publish`
-   or `empty` in the pinned `authority.json`. Use a single branch name without
-   slashes, distinct from `main`. Before the tag, Wax requires both `main` and
-   that branch to point to the bound source commit. Without `manualBranch`, Wax
-   refuses the grant.
-3. After `complete`, run `wax inspect-track "$POLICY" "$BINDING" "$PLAN"`
-   with read access. It checks the original plan, title, notes, signed subjects
-   and whether GitHub marks this release as latest, as configured.
+#### Prepare the files
+
+Put declared archives and the manifest in `input/`. Omit the directory for
+`empty`. Run `wax prepare-track "$POLICY" "$BINDING"`. Save `verified.json`
+and pass `plan_digest` and `binding_digest` through separate job outputs.
+
+- Existing v1 tracks can list `.pin` files in `assets` for planning. To publish,
+  map each `.pin` `file` to an `archive` from `assets` in `pins`. Separate the
+  version, archive SHA-256 and binary SHA-256 with spaces.
+- For per-archive checksums, set `manifest` to `"{archive}.sha256"`. List only
+  archives in `assets` (up to 32, no pins). Each companion contains lowercase
+  SHA-256, two spaces and the exact filename, optionally followed by one LF.
+  Both files are signed release subjects.
+
+#### Writer setup
+
+Name the serialized job `publish`, including both jobs in a reusable workflow
+(`publish / publish`). Other names restrict reruns to inspection because Wax
+cannot prove the writer skipped. Only this job needs write access.
+
+For manual dispatch without [`onDemand`](#start-a-release-by-hand), the owner
+must set `manualBranch` (for example `verified`) on the pinned `workflow_dispatch`
+grant for `publish` or `empty`. Omit it and Wax refuses the grant. Use one
+branch name without slashes or `..`. Exclude `main`, `HEAD` and names ending
+in `.` or `.lock`. Both `main` and the approval branch must point to the
+bound commit before tagging.
+
+Never check out the caller here. Use a pinned, verified binary and `curl` 8.3+.
+Set `GH_TOKEN` to the job token with `contents: write`, `actions: read` and
+`attestations: read`. Restore the original files and pinned digests from the
+same run. Run `wax publish-track "$POLICY" "$BINDING" "$PLAN"` as its own
+step. Read `state` from `GITHUB_OUTPUT`.
+
+#### Inspect the result
+
+Only `complete` should start inspection and Homebrew updates. With read access,
+run `wax inspect-track "$POLICY" "$BINDING" "$PLAN"` to check the plan, title,
+notes, signed subjects and configured `latest` status.
 
 All three jobs check the same grant and source revision. Never substitute
-another policy, binding or plan to recover a draft.
+another policy, binding or plan to [recover a draft](recovery.md#github).
 
-Outside Actions, restore `authority.json`, `binding.json`, `notes.md` and
-`verified.json` in a clean directory. Get the three digests independently
-from the trusted policy and original job outputs. With read-only `gh` access,
-run `wax verify-track "$POLICY" "$BINDING" "$PLAN"`. Wax fetches `wax.json`
-at the bound commit, checks the numeric repository ID and downloads assets
-to `received/` for digest and archive signer checks. For a superseded release,
-append `--historical` to skip only the current `latest` comparison.
+Outside Actions, follow [Verify a published release](recovery.md#verify-a-published-release).
+Wax fetches `wax.json` at the bound commit, checks the numeric repository ID
+and downloads assets to `received/` for digest and archive signer checks.
+The historical check skips only the current `latest` comparison.
 
 ### Move past an interrupted configured release
 
-First inspect the original run, tag, draft and uploads. If GitHub published
-the release, verify it. Never replay an uncertain write or move a tag.
+[Inspect the original run](recovery.md#github) first. Keep the writer serialized
+and wait for the run to finish. Verify any public release instead of retiring it.
 For an unpublished version, the credential owner can permanently reserve
 that version on a `push` grant for a latest `publish` or `empty` track.
 An [on-demand](#start-a-release-by-hand) track can use a `workflow_dispatch` grant.
 An `npm` grant accepts the same object for an npm-only track after its first
 release. See [Skip a stopped npm version](recovery.md#skip-a-stopped-npm-version).
-Keep the writer serialized and wait for the original run to finish.
 
 1. Retain the original artifacts. In the trusted `authority.json`, add a
    `retirement` object to that grant. Copy `repo`, `tag` and `sha` from
@@ -383,8 +374,7 @@ Release checks require an authenticated `gh` and `shasum` on your `PATH`.
 Wax hashes configuration, notes and policy bytes in private temporary
 directories under `/tmp`. It hashes release archives directly.
 
-<details>
-<summary><code>verify</code> · Check a commit and a list of files</summary>
+### `verify` · Check a commit and a list of files
 
 ```sh
 wax verify OWNER/REPO TAG COMMIT CHECKSUMS ARCHIVE...
@@ -401,10 +391,7 @@ On `complete`, the downloads are in `received/` and their digests are in
 `verified.json`. For releases through v0.9.1, use `uinaf/bloodletter` and the
 original filenames. The signatures bind those names.
 
-</details>
-
-<details>
-<summary><code>inspect</code> · Compare a release with a trusted build</summary>
+### `inspect` · Compare a release with a trusted build
 
 Run `wax inspect` in a fresh directory with the build's [`verified.json`](../packaging/archive.blood).
 It compares the downloads with the digests in that file.
@@ -412,22 +399,21 @@ It compares the downloads with the digests in that file.
 The plan needs `repo`, `tag`, `sha` and an `assets` array. Give each file a `name`
 and a `digest` starting with `sha256:`. Include the checksum file.
 
-</details>
-
 ### npm
 
-<details>
-<summary><code>inspect-npm</code> · Check the package tagged <code>latest</code></summary>
+#### `inspect-npm` · Check the package tagged `latest`
 
-Run `wax inspect-npm "$POLICY" "$BINDING"` in a fresh directory with the
-tested `payload/package.tgz`, original binding and notes, and the pinned owner
-policy. Restore the [inspection job's environment](https://github.com/uinaf/.github/blob/f89458c79eb9485db2f36e3822fdb153c245a831/.github/workflows/publish-npm.yml#L106-L119)
-from the original run.
+Run `wax inspect-npm "$POLICY" "$BINDING"` in a fresh directory. Restore
+these inputs from the original run for **each configured npm command**:
 
-Use `GITHUB_REPOSITORY`, `GITHUB_REF` and `GITHUB_SHA` from the caller.
-Set `SIGNER_SHA` to the reusable workflow's commit and `DIGEST` to the
-tarball's SHA-512 digest in lowercase hex. For example, a patch release
-from `v1.2.3` uses `PREVIOUS=v1.2.3` and `VERSION=1.2.4`.
+- `authority.json` from the trusted workflow revision and the original
+  `payload/binding.json` and `payload/notes.md`. Keep `NOTES_DIGEST` from planning.
+- The caller’s Actions context, including `GITHUB_ACTIONS=true`, `GITHUB_REPOSITORY`, `GITHUB_REPOSITORY_ID`,
+  `GITHUB_REF`, `GITHUB_SHA`, `GITHUB_WORKFLOW_REF` and `GITHUB_EVENT_NAME`.
+- `SIGNER_SHA` (the reusable workflow commit), `PREVIOUS` and `VERSION`.
+  For a patch after `v1.2.3`, use `PREVIOUS=v1.2.3` and `VERSION=1.2.4`.
+- The tested `payload/package.tgz` and its lowercase hex SHA-512 as `DIGEST`,
+  or the [group archives and digest](#archives-of-a-group).
 
 For historical checks with bare `wax inspect-npm`, the package name must
 match `@owner/repo` in lowercase and the caller must be
@@ -436,25 +422,11 @@ unscoped name `react-json-logic` and `.github/workflows/ci.yml`.
 
 This checks the Git tag, registry tarball and signed provenance. It doesn't publish to npm.
 
-The following limits apply to the current source. Check the pinned Wax
-version when recovering an older run. If evidence is still pending at the
-[wait limit](#wait-for-npm), Wax returns `reconcile`.
-Check stderr for the last pending step:
+At the [wait limit](#wait-for-npm), pending evidence returns `reconcile`.
+[Identify the pending step](recovery.md#npm) before retrying. Check the
+pinned Wax version for older runs.
 
-| Step | What Wax still needs |
-| --- | --- |
-| `metadata` | A registry record for the expected version and `latest` tag |
-| `tarball` | The archive at the verified registry URL |
-| `provenance` | An attestation for the tested archive |
-
-If the upload succeeded and inspection timed out, rerun just the inspection
-job in the original run. Its downstream GitHub job can then check the same
-archive and finish the release. Never repeat an uncertain upload.
-
-</details>
-
-<details>
-<summary><code>prepare-npm</code> · Check the archives before the tag exists</summary>
+#### `prepare-npm` · Check the archives before the tag exists
 
 Run `wax prepare-npm "$POLICY" "$BINDING"` with the same files and environment
 as `inspect-npm`. It needs no tag. It writes nothing to GitHub and does not
@@ -464,72 +436,60 @@ On `complete`, Wax appends `packages` to `GITHUB_OUTPUT`. This is a JSON array
 of the package names in upload order. A single package gives an array with
 one name.
 
-</details>
+#### `reserve-npm` · `decide-npm` · `finalize-npm`
 
-<details>
-<summary><code>reserve-npm</code> · <code>decide-npm</code> · <code>finalize-npm</code></summary>
+Pass `"$POLICY" "$BINDING"` to `reserve-npm`, `decide-npm`, `inspect-npm`
+and `finalize-npm`. The grant binds the package, caller workflow and provenance
+signer. The project supplies the title. Bare `decide-npm` can confirm an
+existing publication (`complete`) but never returns `eligible`. The two
+GitHub writers require both arguments.
 
-For a stable track with both `assets` and `package`, build and retain the
-tested npm archive before publishing the binaries. Use the `publish` grant
-for the GitHub release. After `inspect-track` succeeds, run only `decide-npm`,
-the conditional npm upload and `inspect-npm` with the same binding and
-both `publish` and `npm` grants. Wax checks the latest immutable release,
-notes, tag, commit and signed subjects. It refuses `reserve-npm` and
-`finalize-npm` for this track. Keep the original attempt for retry checks.
-
-For npm-only tracks, keep the tag, npm upload, inspection and GitHub release in separate jobs.
-Give only the tag and GitHub release jobs `contents: write`. Both require
-the original Actions push context and the `inspect-npm` environment.
-
-For a workspace, set `packageDirectory` to the directory containing the
-package manifest, for example `modules/fern`. Omit it for the repository
-root. Only npm tracks accept this field. The packaging job must reject
+For a single-package workspace release, set `packageDirectory` to the manifest
+directory, for example `modules/fern`. Omit it for the repository
+root. Groups and non-npm tracks cannot use it. The packaging job must reject
 symlinks that would redirect the manifest outside the checkout.
 
-For publication, pass `"$POLICY" "$BINDING"` to `reserve-npm`,
-`decide-npm`, `inspect-npm` and `finalize-npm`. Restore `binding.json` and
-`notes.md` under `payload/` in every job and supply `authority.json` from
-the trusted workflow revision. Keep the original `NOTES_DIGEST` and
-`SIGNER_SHA` job inputs. The owner grant binds the package, caller workflow
-and provenance signer. The project supplies the release title.
+**npm only.** On a serialized `main` push, use separate jobs for the tag,
+upload, inspection and GitHub release. Give only the tag and release jobs
+`contents: write`. Keep the original push context and [npm inputs](#npm).
 
-Without those arguments, `decide-npm` can confirm an existing publication
-(`complete`) but never returns `eligible`. `reserve-npm` and `finalize-npm`
-require both arguments.
+Run `wax reserve-npm "$POLICY" "$BINDING"` first. It checks the previous
+release, commit signature, registry and `main`. A newer head returns
+`superseded`. An existing tag at the expected commit returns `reconcile`
+on confirmation. A different target can return `conflict`. Stop unless
+`reserved`. Only creation and verification of the tag produce `attempt` in
+`GITHUB_OUTPUT`. Pass it as `RESERVED_ATTEMPT` in this run.
 
-Run `wax reserve-npm "$POLICY" "$BINDING"` before uploading. It checks the previous release,
-commit signature, registry and main branch. A newer main returns `superseded`.
-Only `reserved` permits the next job. Wax appends `attempt` to `GITHUB_OUTPUT`
-only when it creates the tag and verifies its target.
+**Binaries and one npm package.** Build and retain the tested npm archive
+before publishing binaries with the `publish` grant. After `inspect-track`
+succeeds, run only the decision, conditional upload and inspection below.
+Keep the same binding, `publish` and `npm` grants and original attempt.
+Wax checks the latest immutable release, notes, tag, commit and signed subjects.
+It refuses `reserve-npm` and `finalize-npm`. Leave `RESERVED_ATTEMPT` unset.
+Wax checks all prior attempts for a skipped upload or calling job.
 
-Run `wax decide-npm "$POLICY" "$BINDING"` on a serialized main push after reserving the tag,
-or in the [manual run](#start-a-release-by-hand) that released the archives.
-Use the same archive and environment as `inspect-npm`. Keep the caller’s
-`GITHUB_EVENT_NAME`, `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`. Set
-`RESERVED_ATTEMPT` from the tag job that created the tag in this run.
-If `reserve-npm` finds an existing tag, it returns `reconcile`. Stop there.
-
-For an archive track, run `decide-npm` after `inspect-track` succeeds.
-Leave `RESERVED_ATTEMPT` unset. Wax checks every prior attempt for a skipped
-upload or a skipped calling job before allowing the first upload.
+**Both paths.** Run `wax decide-npm "$POLICY" "$BINDING"` on the serialized
+push or in the [manual run](#start-a-release-by-hand) that released the archives.
+Use the same archive and environment as `inspect-npm`, including the caller’s
+`GITHUB_EVENT_NAME`, `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`.
 
 On success, Wax appends `state` to `GITHUB_OUTPUT`. Only `eligible` permits
 the step named `Publish tested npm archive` to run. `complete` means the
 registry already lists the tested digest. Run `inspect-npm` after either path.
 
 Attempts 2–9 can reuse an earlier reservation only when every prior attempt
-explicitly skipped the npm job or its upload step. Wax reads public Actions
+proves the [upload never started](#release-a-group). Wax reads public Actions
 history without credentials. Private or unavailable history makes retries
 read-only. Wax waits for npm up to the [wait limit](#wait-for-npm).
 On any nonzero exit, stop without uploading.
 
 #### Wait for npm
 
-npm can list a version minutes after it accepted the upload. One Wax command
-starts no new wait after eight minutes, including slow requests. It continues
-as soon as npm shows the version. Give each job that runs `decide-npm`,
-`inspect-npm` or `finalize-npm` at least 15 minutes. Wax then stops by itself
-before GitHub stops the job.
+npm can list a version minutes after it accepted the upload. Give each job
+running `decide-npm`, `inspect-npm` or `finalize-npm` at least 15 minutes.
+Each command resumes when evidence appears and starts no new wait after
+eight minutes, including slow requests. Leave time for Wax to finish before
+the job timeout.
 
 If a package of a group never appears, the job of each later package waits that
 long too, one after another. With 14 packages, the run can take almost two
@@ -552,17 +512,17 @@ A track with `assets` and a package uses its `publish` grant.
 
 #### First npm release
 
-The owner must create every package on npm first. GitHub cannot create
-it. npm's [staged publishing](https://docs.npmjs.com/staged-publishing/)
-leaves one version, `0.0.0-stage`. Wax calls this the placeholder.
+The owner must create every package on npm first. GitHub cannot create it.
+With [staged publishing](https://docs.npmjs.com/staged-publishing/), the
+placeholder is `0.0.0-stage`.
 
-Wax reads the npm record of each package before the upload:
+Before reserving a tag, Wax checks each package:
 
 | npm shows | Result |
 | --- | --- |
-| `latest` is the previous release | The package is free. This does not apply to the first release of a repository. |
-| Only `0.0.0-stage`, and `latest` is that version or absent | The package is free. |
-| The placeholder and any other version, also a deprecated or unpublished one | `conflict` |
+| The proposed version is absent and `latest` is the previous release | The package is free. This does not apply to the first release of a repository. |
+| Only `0.0.0-stage`; every dist-tag points to it (`latest` may be absent) | The package is free. |
+| Any other record, such as the placeholder plus another version, even deprecated or unpublished, when `latest` is not the previous release | `conflict` |
 | 404 | Refused. Stderr says that the owner must create the package first. |
 
 Wax finds unpublished versions in the `time` field of the npm record. A
@@ -585,7 +545,7 @@ group:
 6. After the release, remove `initialVersion` and `firstRelease`. Wax refuses
    the next release while they are still there.
 
-The repository must have no releases and no tags. This includes drafts if
+Start with no releases or tags. This includes drafts if
 the token can see them. Wax checks this before it creates the tag, before
 each upload and before it creates the release. After the tag exists, Wax
 accepts only that tag on the release commit.
@@ -640,12 +600,9 @@ On retries, each GitHub writer needs proof that its job or named write step
 skipped on every prior attempt. Preserve the original run and artifacts.
 If a tag exists without a reservation output, stop and reconcile it manually.
 
-</details>
-
 ### Container images
 
-<details>
-<summary><code>inspect-ghcr</code> · Check container tags before pinning an image</summary>
+#### `inspect-ghcr` · Check container tags before pinning an image
 
 Use `gh` with package read access for the organization. Supply the digest from
 the build and the tags that must still identify it:
@@ -662,15 +619,13 @@ with `unresolved`. Check package visibility, access and any retry deadline.
 After a tag move, compare the original build and repeat the read before
 pinning by digest. This command doesn't run the image or check the deployment.
 
-</details>
-
 ## Publish from GitHub Actions
 
-<details>
-<summary><code>plan-track</code> · Select a release from a full checkout</summary>
+### `plan-track` · Select a release from a full checkout
 
-Run `wax plan-track stable project` for the `stable` track in `wax.json` on
-a push to `main`, or on `main` in a manual run of an on-demand track. Check out the caller at `project` with full history and tags.
+Check out the caller at `project` with full history and tags. For a push to
+`main`, run `wax plan-track stable project`. Append `"$POLICY"` for a first
+release, recovery or [manual on-demand run](#start-a-release-by-hand).
 Give `gh` read access to the repository. Wax reads the Actions repository,
 SHA, event, ref and attempt. It checks the latest immutable release, its tag,
 and ancestry against `origin/main`.
@@ -689,10 +644,7 @@ starts a metadata block in the shared parser. Indent examples such as
 `  Example: rename oldKey to newKey` inside a breaking note. An unindented
 `Example:` starts a trailer and ends the note.
 
-</details>
-
-<details>
-<summary><code>plan-version</code> · Preview a version offline</summary>
+### `plan-version` · Preview a version offline
 
 Use the [offline example](../README.md#wax). Pass commits since the last stable tag,
 newest first, with full hashes and messages. Both `planned` and `skip` exit successfully.
@@ -712,10 +664,7 @@ argument supplies the link destination.
 Skip directives affect version selection only. Use the same date as the workflow
 when comparing output. Sorting and Markdown links can differ outside the tested histories.
 
-</details>
-
-<details>
-<summary><code>prepare</code> · Check local archives for historical inspection</summary>
+### `prepare` · Check local archives for historical inspection
 
 Put the tested archives and checksum file in `input/`. Run this in the parent directory:
 
@@ -727,10 +676,7 @@ Use the same arguments as `verify`. `prepare` checks the filenames and hashes
 locally and writes `verified.json`. It leaves the archives alone.
 For new releases use `prepare-track` with the owner policy and binding.
 
-</details>
-
-<details>
-<summary><code>prepare-workflow</code> · Prepare historical workflow records</summary>
+### `prepare-workflow` · Prepare historical workflow records
 
 For historical releases without assets from [uinaf/.github](https://github.com/uinaf/.github)
 or the regular [dotfiles](https://github.com/altaywtf/dotfiles) track, use `prepare-workflow`.
@@ -748,37 +694,12 @@ For historical native releases, `prepare` accepts `native/vX.Y.Z`, `SHA256SUMS`,
 three platform archives and their three `.pin` files. It checks each pin against
 the version and archive hash and writes `notes.md`.
 
-</details>
+### `publish-track`
 
-<details>
-<summary><code>publish-track</code> · Publish a configured release</summary>
+See [writer setup](#writer-setup), [when a newer commit
+supersedes a release](#release-on-demand) and [retry rules](recovery.md#retry-a-github-release).
 
-See [Wax's release workflow](../.github/workflows/release.yml) for a working example.
-Enable immutable releases and protect release tags. Follow the
-[configured workflow](#publish-a-configured-github-track) to restore the original
-artifacts and pinned digests from the same run. In the serialized `publish` job,
-use a pinned, verified binary and `curl` 8.3+. Never check out the caller in
-this job. Set `GH_TOKEN` to the job token with `contents: write`, `actions: read`
-and `attestations: read`.
-
-Run `wax publish-track "$POLICY" "$BINDING" "$PLAN"` as its own step.
-It writes `state` to `GITHUB_OUTPUT`.
-Only `complete` should start inspection and Homebrew updates. If the final read
-of `main` sees a newer commit, `superseded` exits successfully without publishing.
-A track that [releases on demand](#release-on-demand) checks ancestry instead.
-A push after that read can still leave the tag on the verified commit.
-
-</details>
-
-<details>
-<summary>What if the job stops halfway through?</summary>
-
-Choose **Re-run failed jobs**. Keep the original artifacts. On attempts 2–9,
-Wax can publish only if [every earlier attempt](../publication/history.blood) failed and
-skipped the writer. Otherwise it can only confirm a completed release.
-
-If the writer failed during setup, even before a write, a retry only reads.
-If no tag or draft exists, the next eligible push can publish the pending changes.
+### Inventory checks and limits
 
 For a configured release with assets, Wax scans the release list before
 creating the tag, before the first upload, before publishing and after
@@ -802,32 +723,7 @@ History, identity and provenance checks are separate. Inventory growth and
 slow requests can still interrupt publication. Wax stops scheduling requests when their timeouts would
 reach the five-minute deadline. A rescan never repeats a write.
 
-Look for `phase=publish` in stderr. A response includes the HTTP status and
-GitHub request ID when available. A sending line alone leaves the outcome
-unknown. Missing logs cannot rule out a request. Never replay an uncertain write.
-
-When publication stops, `phase=stopped` can narrow the search. `stage` shows
-where Wax stopped. `verified` records the last tag or draft it confirmed in
-this attempt. The draft asset count comes from GitHub metadata. It does
-not establish that every download matched.
-
-`write` describes only this attempt's last request to change GitHub.
-`none` says nothing about previous attempts. `unknown` means the request
-may have taken effect. `refused` records a 409 or 422. `accepted` means
-GitHub acknowledged the request and Wax still needs to check the result.
-`verified` means Wax confirmed that step. Check the release separately
-before treating publication as complete.
-
-Compare any tag or draft with the run's `verified.json`. Match the draft ID
-to `Draft creation response ID` in the original publisher log. If the response
-was lost or the ID differs, stop and escalate. A completed release
-must also match the original `notes.md` byte for byte. Never move the tag or
-replace uploads. Use `resume` only in the local simulator. It can repeat a request after a stale read.
-
-</details>
-
-<details>
-<summary><code>sign-macos</code> and <code>verify-macos</code> · Sign a standalone executable</summary>
+### `sign-macos` and `verify-macos` · Sign a standalone executable
 
 Before packaging, use a separate Linux job with a pinned [Quill](https://github.com/anchore/quill).
 Give only this step the [signing credentials](../distribution/signing.blood).
@@ -845,12 +741,9 @@ On macOS, verify the binary against your expected identifier and team before ins
 wax verify-macos BINARY IDENTIFIER TEAM_ID
 ```
 
-</details>
-
 ### Homebrew
 
-<details>
-<summary><code>tap</code> · Prepare a Homebrew formula or cask update</summary>
+#### `tap` · Prepare a Homebrew formula or cask update
 
 After `verify`, run `wax tap /path/to/Formula/tool.rb` in the same directory.
 Use the [recall or git-ship layout](https://github.com/uinaf/homebrew-tap/tree/main/Formula)
@@ -864,14 +757,24 @@ If the release is newer, test `proposal/Formula/tool.rb` before pushing it to
 the tap. A matching or newer formula produces no file. Different hashes for
 the same version stop the update.
 
-For a main push or a manual release, restore the original binding and notes, supply `VERSION`
-and the pinned owner policy, and pass `"$POLICY" "$BINDING"` after each
-`formula` subcommand. The grant must allow `Formula/<repository>.rb` in the
+#### Configured updates
+
+For a push to `main` or a manual release, restore the binding and notes,
+supply `VERSION` and the pinned owner policy, then run
+`wax formula route "$POLICY" "$BINDING"` before checkout.
+Isolated tap dispatch uses `wax formula route "$REVIEW_POLICY"`. Both write `destination`, `tap` and
+`writer` to `GITHUB_OUTPUT`. [Formula routes](../distribution/formula.blood)
+check the caller's repository ID, event and workflow. Every step verifies
+the destination name and repository ID against GitHub.
+The checkout must have one HTTPS `origin` for that destination and the
+same push URL. Callers cannot select a destination.
+
+The grant must allow `Formula/<repository>.rb` in the
 exact target repository. By default the stable track supplies the checksum
 manifest and three platform archives.
 
 For a formula with a GitHub source tarball and platform
-blocks, list its binary URLs in `formula` on the track. For example,
+blocks, list its platform and archive mappings in `formula`. For example,
 `[{"os":"linux","arch":"intel","archive":"tool-{version}-amd64.tar.gz"}]`
 selects the archive inside `on_linux` / `on_intel`. Each pair must be unique
 and refer to a declared archive. Other release files still undergo verification.
@@ -881,26 +784,19 @@ that tag. Wax omits it on update because Homebrew infers the version.
 Wax hashes the tagged source tarball during preparation and staging. It leaves
 the tap's installation and test code intact.
 
-Run `wax formula prepare "$POLICY" "$BINDING"` against a clean `homebrew-tap`
-checkout. Audit and install the proposed formula on macOS.
-`wax formula stage "$POLICY" "$BINDING"` verifies the release again and stages
-only the audited bytes. An unrelated tap update can proceed. A changed
-formula stops the push unless it already matches or is newer.
+1. From the parent of a clean `homebrew-tap` checkout, leave `PROPOSAL`
+   unset and run `wax formula prepare "$POLICY" "$BINDING"`.
+   Audit and install the proposal on macOS.
+2. Pass `original` and `proposal` as `ORIGINAL` and `PROPOSAL` to
+   `wax formula stage "$POLICY" "$BINDING"`. Wax rechecks the release and stages
+   only the audited bytes. Unrelated tap updates can proceed. A changed formula
+   blocks the push unless it matches or is newer.
+3. After the signed push, keep `PROPOSAL`, set `BASE` to the staged base and
+   `TAP_OID` to the signed commit. Run `wax formula readback "$POLICY" "$BINDING"`
+   to check the parent, path and blob before installation. For a lost reply,
+   [inspect signed history](recovery.md#homebrew) before any further action.
 
-After the signed push, `wax formula readback "$POLICY" "$BINDING"` checks the parent, path and
-blob. If the reply is lost, keep the audited proposal and inspect the signed
-history before any further action. Confirm that the expected commit is on
-the destination branch and changes only the audited file. Never repeat an
-uncertain push. Wax checks signed delivery before installation.
-
-The [primary](https://github.com/uinaf/homebrew-wax-canary),
-[secondary](https://github.com/uinaf/homebrew-wax-canary-secondary) and
-[cross-owner](https://github.com/altaywtf/homebrew-wax-canary) canary taps
-can dispatch `formula.yml` on main to check the latest immutable `uinaf/wax-canary` release.
-The tap and CLI have different commits. Wax resolves the CLI tag before
-verifying the archives. It checks that the signed review commit is reachable
-from the isolated tap’s `wax-review` branch. Production formula and cask
-updates require the signed commit on `main`.
+#### Casks
 
 For a single ZIP, use `wax cask` with the same steps and digests. The
 owner grants `Casks/<repository>.rb`. The cask token matches the repository
@@ -923,13 +819,18 @@ end
 Use `wax cask prepare "$POLICY" "$BINDING"` for a configured cask. The older `wax tap`
 command reads a plan without grants and cannot restore cask authority.
 
-On a push or a manual release, run `wax formula route "$POLICY" "$BINDING"` before checkout.
-Isolated tap dispatch uses `wax formula route "$REVIEW_POLICY"`. Both write `destination`, `tap` and
-`writer` to `GITHUB_OUTPUT`. [Formula routes](../distribution/formula.blood)
-check the caller's repository ID, event and workflow. Every step verifies
-the destination name and repository ID against GitHub.
-The checkout must have one HTTPS `origin` for that destination and the
-same push URL. Callers cannot select a destination. [The delivery test](../distribution/formula_tests.blood)
+#### Isolated reviews
+
+The [primary](https://github.com/uinaf/homebrew-wax-canary),
+[secondary](https://github.com/uinaf/homebrew-wax-canary-secondary) and
+[cross-owner](https://github.com/altaywtf/homebrew-wax-canary) canary taps
+can dispatch `formula.yml` on main to check the latest immutable `uinaf/wax-canary` release.
+The tap and CLI have different commits. Wax resolves the CLI tag before
+verifying the archives. It checks that the signed review commit is reachable
+from the isolated tap’s `wax-review` branch. Production formula and cask
+updates require the signed commit on `main`.
+
+[The delivery test](../distribution/formula_tests.blood)
 uses separate local taps for two synthetic owners. It requires Git with SSH
 signing support and `ssh-keygen`. Each tap accepts its own disposable test
 key and rejects the other signer before creating a branch.
@@ -951,5 +852,3 @@ source formula path. The review branch is always `wax-review`. For read-only
 push inspection, `formula route` and `formula readback` accept a pinned
 `authority.json` without a binding. Production preparation and staging still
 require both digests. Keep the original Wax pin for older workflow runs.
-
-</details>

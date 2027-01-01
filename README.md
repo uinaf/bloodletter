@@ -26,35 +26,14 @@ Wax checks Git history and the previous release before it writes notes.
 
 ## Who can publish a release?
 
-The project declares what to release in [`wax.json`](#project-release-tracks).
-The credential owner pins the [operations it allows](#check-an-owner-grant)
-in a trusted workflow. Wax checks the request against those grants before
-the publisher can use a credential.
-
-```text
-Project                          Credential owner
-wax.json                         authority.json
-    │                                  │
-    ▼                                  ▼
-Release intent ────────► Wax ◄──── Approved operations
-                          │
-                     Bound plan
-                          │
-                  Trusted publisher
-                          │
-                Independent inspection
-                          │
-                  Verified delivery
-```
-
-For example, changing the npm package name in `wax.json` stops publication
-until the owner approves that name. After an upload, inspection compares
-the registry archive with the tested bytes and verifies its provenance.
+The project lists releases in [`wax.json`](#project-release-tracks). The
+credential owner pins [grants](#check-an-owner-grant) in a trusted workflow.
+Changing an npm package name blocks publication until the owner approves it.
+After upload, Wax checks the archive against the tested bytes and verifies provenance.
 
 ## Install
 
-<details>
-<summary>GitHub Actions · Ubuntu 24.04 x64</summary>
+### GitHub Actions · Ubuntu 24.04 x64
 
 Pin [setup/pinned](setup/pinned) to a reviewed full Wax commit SHA.
 The action includes the Linux x64 archive and its build attestation. It
@@ -73,10 +52,7 @@ steps:
 The original [setup](setup/action.yml) action still accepts `version` and
 `sha256` for callers that select the release separately.
 
-</details>
-
-<details>
-<summary>Linux · x64 or ARM64</summary>
+### Linux · x64 or ARM64
 
 These commands require an authenticated [GitHub CLI](https://cli.github.com/).
 Run in an empty directory. Set `arch=arm64` for ARM64.
@@ -99,10 +75,7 @@ Run in an empty directory. Set `arch=arm64` for ARM64.
 )
 ```
 
-</details>
-
-<details>
-<summary>Build from source · macOS or Linux</summary>
+### Build from source · macOS or Linux
 
 With [mise](https://mise.jdx.dev/) and Clang (if yours is too old, Blood names the
 version it needs):
@@ -115,12 +88,9 @@ mise install
 mise run build
 ```
 
-The build produces `./wax`. Source builds report `wax 0.0.0-dev` until the
-release workflow stamps the planned version. See [CLI compatibility](docs/reference.md#cli-compatibility)
-for exit codes and JSON results.
-Put `./wax` on your `PATH` to use it from other directories.
-
-</details>
+The build produces `./wax`. Put it on your `PATH` to use it outside the checkout.
+See [CLI compatibility](docs/reference.md#cli-compatibility) for the unstamped
+version, exit codes and JSON results.
 
 ## Project release tracks
 
@@ -160,12 +130,7 @@ to see a refusal. This compares local declarations only.
    Remove `initialVersion` and have the owner remove `firstRelease` after
    the first successful release. Update both pins together.
 
-For npm packages, the owner first creates every package on npm. Then set
-`firstRelease` in the `npm` grant. Follow
-[First npm release](docs/reference.md#first-npm-release).
-
-For binary releases, start with [Wax’s own track](wax.json) and
-[build and attestation jobs](.github/workflows/release.yml).
+For npm, follow [First npm release](docs/reference.md#first-npm-release).
 
 ### Adopt Wax for an existing npm package
 
@@ -188,24 +153,20 @@ in the grant, caller and npm settings.
 
 ### Check an owner grant
 
-Have the credential owner [approve each operation](docs/reference.md#check-an-owner-grant).
-Keep the policy digest in the trusted workflow. The project cannot grant
-itself permission to sign, publish or update a tap.
+Before exposing credentials, [check the owner’s grant](docs/reference.md#check-an-owner-grant)
+against the bound plan. The project cannot authorize its own signing, publication
+or tap updates.
 
 ## Publish from GitHub Actions
 
-| Destination | Start here |
-| --- | --- |
-| GitHub archives or release notes | [Plan, prepare and publish a track](docs/reference.md#publish-a-configured-github-track) |
-| npm | [Reserve a tag, decide whether to upload and verify provenance](docs/reference.md#npm) |
-| Homebrew | [Stage a formula or cask and verify the signed update](docs/reference.md#homebrew) |
+- [Publish npm packages and verify provenance](docs/reference.md#npm)
+- [Update a Homebrew formula or cask](docs/reference.md#homebrew)
 
 ### Publish a configured GitHub track
 
-[Wax's release workflow](.github/workflows/release.yml) builds and tests each
-architecture before passing the exact archives to a serialized publisher.
-For a [first release](docs/reference.md#publish-a-configured-github-track),
-both the project and the credential owner must opt in.
+For binaries, start with [Wax’s track](wax.json) and [release workflow](.github/workflows/release.yml).
+Follow the [GitHub release steps](docs/reference.md#publish-a-configured-github-track)
+for archives or notes only. The project and owner must both approve the first release.
 
 ## Check a release
 
@@ -221,19 +182,14 @@ uncertain write.
 
 ## Build and test
 
-The required `verify` job runs on every PR. A merge that changes only this
-README, the command reference, the recovery guide, `AGENTS.md` or the lab
-and first-release READMEs gets a Git whitespace
-check. Other PRs run `mise run verify:fast` for package checks, lint and
-unit tests. They also run `mise run recovery` against the compiled CLI for
-GitHub upload request counts, interrupted writes, npm inspection and
-Homebrew delivery. Changes
-confined to the documentation above and the separate `packaging`, `test/first`
-and `test/live` packages skip this extra step. If the merge comparison is
-uncertain, both checks run.
+The `verify` job runs on every PR. For changes limited to the
+[listed docs](.github/verify-scope.sh), it checks the merge diff with
+`git diff --check`. Other PRs run `mise run verify:fast` and `mise run recovery`.
+Changes confined to the listed docs and `packaging`, `test/first` or `test/live`
+skip recovery. An uncertain merge comparison runs both.
 
-Pushes to `main` and manual runs use the full suite. Both release
-architectures must pass the compiled recovery lab before packaging.
+Pushes to `main` and manual verification run the full suite. Each release
+architecture must pass it, including the compiled recovery lab, before packaging.
 
 From a [source checkout](#install), run `mise run verify`. The tests use a local
 Unix socket, `zip`, `/usr/bin/curl` 8.3 or newer and `/usr/bin/shasum`. They need no
