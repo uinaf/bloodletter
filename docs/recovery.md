@@ -96,8 +96,20 @@ no upload started. Only the job history can prove that.
 | The reply to the release write was lost | Re-run the release job. It only reads, and completes if the release is correct. |
 
 If the tag exists and the original run cannot finish, a new run cannot make
-the first release. Wax has no safe way past this yet. Keep the run and its
-artifacts, and decide by hand.
+the first release, and Wax cannot skip the version. This also happens when
+Wax or the workflow has a fault, because a re-run uses the same old version.
+
+Only the owner can then finish by hand. **Nobody has rehearsed these steps.**
+They break the rules above, so the owner must approve them for this one
+release. First save the artifacts, and do not re-run the original run again.
+
+| What npm and GitHub have | Steps for the owner |
+| --- | --- |
+| The tag, and no package on npm | Turn off the tag protection, delete the tag and turn the protection on again. Push a new commit to `main`. Wax refuses the new run if an upload appears after all. |
+| The tag and some packages | Publish the missing saved archives in the order of the group, with an npm login. They have no provenance. Then create the GitHub release. |
+| The tag and all packages | Create the GitHub release for the existing tag, with the saved `notes.md` as its text. |
+
+After the last two, remove `initialVersion` and `firstRelease`.
 
 The [npm reference](reference.md#npm) lists the exact inputs and retry limits.
 In [Design 1.20.3](https://github.com/uinaf/wax/issues/51#issuecomment-8176879525),

@@ -10,7 +10,6 @@ priv struct GroupPackage {
     // Uploads that npm accepted.
     priv taken: u64 = 0
     priv visible: bool = false
-    // Registry reads that still miss an accepted upload.
     // Seconds until npm shows the upload. Zero means never.
     priv after: u64 = 0
     priv foreign: bool = false
