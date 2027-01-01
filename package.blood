@@ -1,6 +1,6 @@
 Package {
     name: "wax"
     entry: "wax.main"
-    toolchain: "0.0.27"
+    toolchain: "0.0.29"
     caps: [.Fs, .Process, .Stdio, .Env, .Clock]
 }
