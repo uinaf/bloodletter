@@ -57,6 +57,16 @@ cp examples/npm/npm-authority.json "$tmp/npm-policy.json"
   sed 's/@coast\/atlas/@coast\/other/' npm-policy.json > other.json
   expect 1 check --grant other.json coast/atlas 789 npm
   expect 1 check --grant npm-policy.json coast/atlas 789 npm extra
+  cp wax.json single.json
+  sed 's/"package": "@coast\/atlas"/"package": "", "packages": ["@coast\/atlas", "@coast\/map"]/' single.json > wax.json
+  sed 's/"package": "@coast\/atlas"/"package": "", "packages": ["@coast\/map", "@coast\/atlas"]/' npm-policy.json > group.json
+  expect 0 check stable 2.0.0 --grant group.json coast/atlas 789 npm
+  grep -q '"package":"","packages":\["@coast/atlas","@coast/map"\]' out
+  expect 1 check --grant npm-policy.json coast/atlas 789 npm
+  grep -q 'No matching grant' err
+  sed 's/@coast\/map/@coast\/other/' group.json > renamed.json
+  expect 1 check --grant renamed.json coast/atlas 789 npm
+  mv single.json wax.json
   status=0
   ./wax check 1</dev/null || status=$?
   [[ $status == 2 ]]

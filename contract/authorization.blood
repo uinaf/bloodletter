@@ -13,6 +13,7 @@ priv struct Grant {
     priv signer: str
     priv operation: str
     priv package: str
+    priv packages: Option<Vec<str>> = .None
     priv destination: str
     priv target: str
     priv targetId: u64
@@ -44,6 +45,7 @@ priv fn valid_grant(g: Grant) -> bool {
         if parts.len() != 5 || !repository_name("${parts[0]}/${parts[1]}") || parts[2] != ".github" ||
             parts[3] != "workflows" || !leaf(parts[4]) || !parts[4].ends_with(".yml") { return false }
     }
+    if g.packages.is_some() && (g.operation != "npm" || !valid_packages(g.package, g.packages)) { return false }
     if g.operation == "formula" || g.operation == "cask" {
         let dir = if g.operation == "formula" { "Formula" } else { "Casks" }
         let path = g.path.split("/")
@@ -51,7 +53,7 @@ priv fn valid_grant(g: Grant) -> bool {
             path.len() == 2 && path[0] == dir && leaf(path[1]) && path[1].ends_with(".rb") && !g.signer.is_empty()
     }
     if !g.target.is_empty() || g.targetId != 0 || !g.path.is_empty() || !g.destination.is_empty() { return false }
-    if g.operation == "npm" { return !g.package.is_empty() && !g.signer.is_empty() }
+    if g.operation == "npm" { return !package_names(g.package, g.packages).is_empty() && !g.signer.is_empty() }
     if !g.package.is_empty() { return false }
     if g.operation == "empty" { return g.signer.is_empty() }
     (g.operation == "sign" || g.operation == "publish") && !g.signer.is_empty()
@@ -77,6 +79,10 @@ priv fn parse_policy(raw: str) -> Option<OwnerPolicy> fails { std.json.Bad } {
         if item.get_field("manualBranch")? is .Some(value) {
             let _ = value.as_str()?
             keys.push("manualBranch")
+        }
+        if item.get_field("packages")? is .Some(value) {
+            only_strings(value)?
+            keys.push("packages")
         }
         if item.get_field("retirement")? is .Some(r) {
             if !exact_keys(r, ["repo", "previous", "tag", "sha", "run", "plan", "binding", "policy", "id", "assets"])? { return .None }
@@ -104,11 +110,20 @@ priv fn permission(policy: OwnerPolicy, track: Track, context: Context, id: str,
     .Some(move g)
 }
 
+// Validation keeps the names on each side unique.
+priv fn same_packages(g: Grant, track: Track) -> bool {
+    let granted = package_names(g.package, g.packages)
+    let declared = package_names(track.package, track.packages)
+    if granted.len() != declared.len() { return false }
+    for name in granted { if !declared.contains(name) { return false } }
+    true
+}
+
 priv fn matching_grant(policy: OwnerPolicy, track: Track, repo: str, id: str, operation: str) -> Option<Grant> {
     for g in policy.grants {
         if g.operation != operation || g.repo != repo || "${g.repositoryId}" != id || g.track != track.name { continue }
-        if operation == "npm" && g.package != track.package { return .None }
-        if operation == "empty" && !track.package.is_empty() { return .None }
+        if operation == "npm" && !same_packages(g, track) { return .None }
+        if operation == "empty" && !package_names(track.package, track.packages).is_empty() { return .None }
         if (g.retirement.is_some() || (g.firstRelease ?? false)) && !track.latest { return .None }
         if g.retirement is .Some(r) {
             if r.previous.is_empty() && r.tag != "v${track.initialVersion ?? ""}" { return .None }

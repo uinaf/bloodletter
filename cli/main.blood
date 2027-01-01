@@ -72,6 +72,10 @@ priv fn run(args: Vec<str>) -> Outcome needs { Digests, std.sys.Env, std.sys.Std
         let p = npm_inputs()
         if args.len() == 3 {
             let .Some(rules) = delivery_rules("npm", args[1], args[2])? else { return .Conflict }
+            if rules.track.packages.is_some() {
+                std.sys.Stdio.eprintln("Wax cannot publish a group of npm packages yet.")
+                return .Conflict
+            }
             p.after_archive = !rules.track.assets.is_empty()
             if p.after_archive && args[0] != "decide-npm" && args[0] != "inspect-npm" { return .Conflict }
             p.title = .Some(track_title(rules.track, "v${p.version}", p.sha))

@@ -147,3 +147,55 @@ test "configured patch types use the preset casing and cannot suppress a breakin
     let notes = configured_notes([c], .Conventional, notes_example(), "v", ["hidden"])
     assert notes.contains("BREAKING CHANGES") && notes.contains("remove flag")
 }
+
+priv fn group_config() -> str {
+    r#"{"version":1,"tracks":[{"name":"stable","prefix":"v","preset":"angular","patch":[],"preOne":false,"latest":true,"title":"{tag}","notes":"commits","manifest":"","assets":[],"package":"","packages":["@garden/fern","moss"],"destination":""}]}"#
+}
+
+priv fn group_rows(count: u64) -> str {
+    let rows: Vec<str> = []
+    for i in 0..count { rows.push("\"@garden/p$i\"") }
+    std.text.join(rows, ",")
+}
+
+test "a track names a group of 2 to 50 unique npm packages" {
+    let text = group_config()
+    let names = r#""@garden/fern","moss""#
+    let .Some(t) = selected(text, "stable") else { assert false; return }
+    assert package_names(t.package, t.packages) == ["@garden/fern", "moss"]
+    assert selected(text.replace(names, group_rows(2)), "stable").is_some()
+    assert selected(text.replace(names, group_rows(50)), "stable").is_some()
+    for bad in ["", group_rows(1), group_rows(51), "\"moss\",\"moss\"", "\"moss\",\"\"", "\"moss\",null", "\"moss\",1"] {
+        assert selected(text.replace(names, bad), "stable").is_none()
+    }
+    for value in ["null", "\"moss\"", "{}", "true"] {
+        assert selected(text.replace("[$names]", value), "stable").is_none()
+    }
+    assert selected(text.replace("\"packages\"", "\"packages\":[\"a\",\"b\"],\"packages\""), "stable").is_none()
+}
+
+test "single and grouped packages follow the same name rule" {
+    let single = group_config().replace(r#","packages":["@garden/fern","moss"]"#, "")
+    for name in ["fern", "@garden/fern", "@a_b/c.d-e", "0"] {
+        assert selected(single.replace("\"package\":\"\"", "\"package\":\"$name\""), "stable").is_some()
+        assert selected(group_config().replace("@garden/fern", name), "stable").is_some()
+    }
+    for name in ["Fern", "@garden", "@garden/", "/fern", "garden/fern", "@garden/@fern", "@a/b/c", "-fern", ".fern", "@garden/.fern", "fe rn"] {
+        assert selected(single.replace("\"package\":\"\"", "\"package\":\"$name\""), "stable").is_none()
+        assert selected(group_config().replace("@garden/fern", name), "stable").is_none()
+    }
+}
+
+test "a group excludes a single package, a directory, assets, a first version and secondary tracks" {
+    let text = group_config()
+    let assets = text.replace("\"manifest\":\"\",\"assets\":[]", "\"manifest\":\"SUMS\",\"assets\":[\"tool.zip\"]")
+    let secondary = text.replace("\"prefix\":\"v\"", "\"prefix\":\"tools/v\"").replace("\"latest\":true", "\"latest\":false").replace("commits", "From {sha}")
+    for bad in [text.replace("\"package\":\"\"", "\"package\":\"fern\""), assets.clone(), secondary.clone(),
+        text.replace("\"packages\"", "\"packageDirectory\":\"modules\",\"packages\""),
+        text.replace("\"packages\"", "\"initialVersion\":\"0.1.0\",\"packages\"")] {
+        assert bad != text && selected(bad, "stable").is_none()
+    }
+    let group = r#","packages":["@garden/fern","moss"]"#
+    assert selected(assets.replace(group, ""), "stable").is_some()
+    assert selected(secondary.replace(group, ""), "stable").is_some()
+}

@@ -373,3 +373,48 @@ test "npm inspects the legacy unscoped package and rejects name and tarball subs
         }
     }
 }
+
+// Answers only the two GitHub reads that authorization needs.
+priv layer GroupSource(move config: str): std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output {
+        let args = cmd.args.clone()
+        assert cmd.program == "gh" && args.contains("GET")
+        let text = if args.contains("repos/garden/fern/contents/wax.json?ref=${npm_example().sha}") { config.clone() }
+            else {
+                assert args.contains("repos/garden/fern")
+                r#"{"id":12,"full_name":"garden/fern"}"#
+            }
+        std.sys.Output { status: .Code { code: 0 }, stdout: text, stderr: "" }
+    }
+    ..
+}
+
+test "npm commands refuse a group before they contact the registry or write" {
+    let p = npm_example()
+    let config = group_config()
+    let policy = group_policy()
+    provide { FixtureDigests, std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.Stdio.Capture, std.sys.Clock.Live,
+        GroupSource(config.clone()) } {
+        for row in [("GITHUB_ACTIONS", "true"), ("GITHUB_REF", "refs/heads/main"), ("GITHUB_EVENT_NAME", "push"),
+            ("GITHUB_REPOSITORY", "garden/fern"), ("GITHUB_REPOSITORY_ID", "12"), ("GITHUB_SHA", p.sha.clone()),
+            ("GITHUB_WORKFLOW_REF", "garden/fern/.github/workflows/build.yml@refs/heads/main"),
+            ("GITHUB_RUN_ID", "42"), ("GITHUB_RUN_ATTEMPT", "1"), ("RESERVED_ATTEMPT", "1"), ("GITHUB_OUTPUT", "output"),
+            ("SIGNER_SHA", p.signer.clone()), ("PREVIOUS", p.previous.clone()), ("VERSION", p.version.clone()),
+            ("DIGEST", p.hash.clone()), ("NOTES_DIGEST", text_digest("notes"))] {
+            std.sys.Env.Test.set(row.0, row.1)
+        }
+        let binding = encode_binding(Binding { repo: "garden/fern", sha: p.sha.clone(), track: "stable", tag: "v2.0.0",
+            configuration: text_digest(config), notes: text_digest("notes") })
+        std.sys.Fs.make_dir_all("payload")?
+        std.sys.write_text("payload/binding.json", binding)?
+        std.sys.write_text("payload/notes.md", "notes")?
+        std.sys.write_text("authority.json", policy)?
+        std.sys.write_text("output", "")?
+        for command in ["reserve-npm", "decide-npm", "inspect-npm", "finalize-npm"] {
+            std.sys.Stdio.Capture.clear_stderr()
+            assert run([command.clone(), text_digest(policy), text_digest(binding)])? == .Conflict
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("cannot publish a group")
+        }
+        assert std.sys.Fs.read_text("output")?.is_empty()
+    }
+}

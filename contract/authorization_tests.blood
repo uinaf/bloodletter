@@ -85,3 +85,78 @@ test "project changes cannot select another owner, destination or operation" {
         }
     }
 }
+
+priv fn group_policy() -> str {
+    r#"{"version":1,"grants":[{"repo":"garden/fern","repositoryId":12,"track":"stable","workflow":"build.yml","event":"push","signer":"garden/fern/.github/workflows/build.yml","operation":"npm","package":"","packages":["@garden/fern","moss"],"destination":"","target":"","targetId":0,"path":""}]}"#
+}
+
+test "an npm grant names either one package or a valid group" {
+    let text = group_policy()
+    let names = r#""@garden/fern","moss""#
+    let group = ",\"packages\":[$names]"
+    assert parse_policy(text)?.is_some()
+    assert parse_policy(text.replace(names, group_rows(50)))?.is_some()
+    assert parse_policy(text.replace(group, "").replace("\"package\":\"\"", "\"package\":\"moss\""))?.is_some()
+    for bad in [text.replace(group, ""), text.replace("\"package\":\"\"", "\"package\":\"moss\""),
+        text.replace(names, ""), text.replace(names, "\"moss\""), text.replace(names, group_rows(51)),
+        text.replace(names, "\"moss\",\"moss\""), text.replace("@garden/fern", "Fern"),
+        text.replace("\"packages\"", "\"packages\":[\"a\",\"b\"],\"packages\"")] {
+        assert bad != text && parse_policy(bad)?.is_none()
+    }
+    for value in ["null", "\"moss\"", "[\"moss\",null]", "[\"moss\",1]"] {
+        let rejected = try { parse_policy(text.replace("[$names]", value))?; false } catch { std.json.Bad { .. } => true }
+        assert rejected
+    }
+}
+
+test "only an npm grant may name a group" {
+    let group = r#","packages":["@garden/fern","moss"]"#
+    for operation in ["publish", "sign", "empty", "formula", "cask"] {
+        let text = group_policy().replace("\"npm\"", "\"$operation\"")
+        if operation == "empty" { text = text.replace("garden/fern/.github/workflows/build.yml", "") }
+        if operation == "formula" || operation == "cask" {
+            let path = if operation == "formula" { "Formula/fern.rb" } else { "Casks/fern.rb" }
+            text = text.replace("\"destination\":\"\",\"target\":\"\",\"targetId\":0,\"path\":\"\"",
+                "\"destination\":\"apps\",\"target\":\"garden/tap\",\"targetId\":57,\"path\":\"$path\"")
+        }
+        assert parse_policy(text.replace(group, ""))?.is_some()
+        assert parse_policy(text)?.is_none()
+    }
+}
+
+test "a group grant matches the same set of names in any order" {
+    let .Some(track) = selected(group_config(), "stable") else { assert false; return }
+    let names = r#""@garden/fern","moss""#
+    for same in [names.clone(), "\"moss\",\"@garden/fern\""] {
+        let .Some(policy) = parse_policy(group_policy().replace(names, same))? else { assert false; return }
+        assert matching_grant(policy, track, "garden/fern", "12", "npm").is_some()
+    }
+    // Missing from the grant, extra in the grant, then renamed.
+    let .Some(wide) = selected(group_config().replace(names, "$names,\"reed\""), "stable") else { assert false; return }
+    let .Some(policy) = parse_policy(group_policy())? else { assert false; return }
+    assert matching_grant(policy, wide, "garden/fern", "12", "npm").is_none()
+    for changed in ["$names,\"reed\"", "\"@garden/fern\",\"reed\""] {
+        let .Some(other) = parse_policy(group_policy().replace(names, changed))? else { assert false; return }
+        assert matching_grant(other, track, "garden/fern", "12", "npm").is_none()
+    }
+    let group = ",\"packages\":[$names]"
+    let .Some(single) = selected(group_config().replace(group, "").replace("\"package\":\"\"", "\"package\":\"moss\""), "stable") else { assert false; return }
+    let .Some(one) = parse_policy(group_policy().replace(group, "").replace("\"package\":\"\"", "\"package\":\"moss\""))? else { assert false; return }
+    assert matching_grant(one, single, "garden/fern", "12", "npm").is_some()
+    assert matching_grant(policy, single, "garden/fern", "12", "npm").is_none()
+    assert matching_grant(one, track, "garden/fern", "12", "npm").is_none()
+}
+
+priv fn empty_policy() -> str {
+    group_policy().replace("\"npm\"", "\"empty\"").replace("garden/fern/.github/workflows/build.yml", "")
+        .replace(r#","packages":["@garden/fern","moss"]"#, "")
+}
+
+test "an empty grant cannot release a group" {
+    let .Some(policy) = parse_policy(empty_policy())? else { assert false; return }
+    let .Some(group) = selected(group_config(), "stable") else { assert false; return }
+    let .Some(bare) = selected(group_config().replace(r#","packages":["@garden/fern","moss"]"#, ""), "stable") else { assert false; return }
+    assert matching_grant(policy, bare, "garden/fern", "12", "empty").is_some()
+    assert matching_grant(policy, group, "garden/fern", "12", "empty").is_none()
+    assert matching_grant(policy, group, "garden/fern", "12", "publish").is_none()
+}

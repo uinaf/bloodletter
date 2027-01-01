@@ -79,6 +79,8 @@ are empty strings without a grant. Compare the reported caller to your
 workflow. Wax does not verify repository identity, policy authenticity,
 release history, credentials, signatures or actual files offline.
 `checked` never substitutes for `authorize`.
+For a [group of npm packages](#name-a-group-of-npm-packages), `package` is
+empty and the result adds `packages` with all names.
 
 ### Plan from a checkout
 
@@ -142,6 +144,30 @@ name. `empty` permits an asset-free release and requires an empty signer.
 `eligible` only confirms the grant. It does not verify an attestation,
 issue a token, stage a file or push a commit. Keep the existing artifact,
 origin and signed readback checks in the job that performs the operation.
+
+### Name a group of npm packages
+
+Wax cannot publish a group yet. You can declare one and check it with
+`wax check`. `reserve-npm`, `decide-npm`, `inspect-npm` and `finalize-npm`
+refuse it.
+
+In the track, leave `package` empty and list the names in `packages`:
+
+```json
+"package": "",
+"packages": ["@example/core", "@example/cli"]
+```
+
+- List 2 to 50 different names. For one package, use `package`.
+- Use the `latest` track with the prefix `v`.
+- Leave `assets` empty. Omit `packageDirectory` and `initialVersion`.
+
+In the owner's `npm` grant, use the same two fields. Other operations
+cannot have `packages`. The grant and the track must have the same names.
+The order does not matter. Wax refuses a missing, extra or renamed package.
+
+`authorize npm` checks only the grant, so it can return `eligible` for a
+group. Its `package` output is then empty. This does not permit an upload.
 
 ### Publish a configured GitHub track
 

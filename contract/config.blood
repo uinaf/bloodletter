@@ -33,6 +33,7 @@ priv struct Track {
     priv assets: Vec<str>
     priv pins: Option<Vec<Pin>>
     priv package: str
+    priv packages: Option<Vec<str>> = .None
     priv packageDirectory: Option<str>
     priv destination: str
     priv formula: Option<Vec<FormulaArchive>> = .None
@@ -42,6 +43,11 @@ priv fn exact_keys(object: std.json.Cursor, keys: Vec<str>) -> bool fails { std.
     if fields(object)? != keys.len() || !unambiguous(object, keys)? { return false }
     for key in keys { if object.get_field(key)?.is_none() { return false } }
     true
+}
+
+priv fn only_strings(rows: std.json.Cursor) fails { std.json.Bad } {
+    let cursor = rows
+    while cursor.next_elem()? is .Some(row) { let _ = row.as_str()? }
 }
 
 priv fn presentation(text: str, required: str) -> bool {
@@ -68,9 +74,39 @@ priv fn valid_note_types(types: Vec<str>) -> bool {
     true
 }
 
+// A single package is a group of one. Tracks and grants both use this list.
+priv fn package_names(package: str, packages: Option<Vec<str>>) -> Vec<str> {
+    if packages is .Some(group) { return group.clone() }
+    if package.is_empty() { [] } else { [package.clone()] }
+}
+
+priv fn npm_package_name(text: str) -> bool {
+    let parts = text.split("/")
+    if parts.len() > 2 || (parts.len() == 2 && !parts[0].starts_with("@")) { return false }
+    for part in parts {
+        let name = if parts.len() == 2 && part.starts_with("@") { part[1..].clone() } else { part.clone() }
+        if !in_alphabet(name, "abcdefghijklmnopqrstuvwxyz0123456789-_.") || !leaf(name) { return false }
+    }
+    !parts[parts.len() - 1].starts_with("@")
+}
+
+priv fn valid_packages(package: str, packages: Option<Vec<str>>) -> bool {
+    if packages is .Some(group) {
+        if !package.is_empty() || group.len() < 2 || group.len() > 50 { return false }
+    }
+    let seen = Set.new<str>()
+    for name in package_names(package, packages) {
+        if !npm_package_name(name) || !seen.insert(name.clone()) { return false }
+    }
+    true
+}
+
 priv fn valid_track(t: Track) -> bool {
+    let published = package_names(t.package, t.packages)
+    if !valid_packages(t.package, t.packages) { return false }
+    if t.packages.is_some() && (!t.latest || !t.assets.is_empty()) { return false }
     if t.initialVersion is .Some(version) {
-        if !t.latest || !t.package.is_empty() || stable_version(version).len() != 3 { return false }
+        if !t.latest || !published.is_empty() || stable_version(version).len() != 3 { return false }
         for part in version.split(".") { if part.len() > 15 { return false } }
     }
     if !leaf(t.name) || !t.prefix.ends_with("v") { return false }
@@ -91,16 +127,7 @@ priv fn valid_track(t: Track) -> bool {
         if t.package.is_empty() || directory.len() > 512 { return false }
         for part in directory.split("/") { if !leaf(part) { return false } }
     }
-    if !t.package.is_empty() {
-        let parts = t.package.split("/")
-        if parts.len() > 2 || (parts.len() == 2 && !parts[0].starts_with("@")) { return false }
-        for part in parts {
-            let name = if parts.len() == 2 && part.starts_with("@") { part[1..].clone() } else { part.clone() }
-            if !in_alphabet(name, "abcdefghijklmnopqrstuvwxyz0123456789-_.") || !leaf(name) { return false }
-        }
-        if parts[parts.len() - 1].starts_with("@") { return false }
-        if !t.assets.is_empty() && (!t.latest || t.prefix != "v") { return false }
-    }
+    if !published.is_empty() && !t.assets.is_empty() && (!t.latest || t.prefix != "v") { return false }
     if t.formula is .Some(slots) {
         if slots.is_empty() || t.destination.is_empty() || !t.latest || t.prefix != "v" { return false }
         let platforms = Set.new<str>()
@@ -170,6 +197,10 @@ priv fn release_config(text: str) -> Option<ReleaseConfig> fails { std.json.Bad 
             let _ = value.as_str()?
             keys.push("initialVersion")
         }
+        if item.get_field("packages")? is .Some(value) {
+            only_strings(value)?
+            keys.push("packages")
+        }
         if item.get_field("packageDirectory")? is .Some(value) {
             let _ = value.as_str()?
             keys.push("packageDirectory")
@@ -179,8 +210,7 @@ priv fn release_config(text: str) -> Option<ReleaseConfig> fails { std.json.Bad 
             keys.push("literalPatch")
         }
         if item.get_field("noteTypes")? is .Some(value) {
-            let rows = value
-            while rows.next_elem()? is .Some(row) { let _ = row.as_str()? }
+            only_strings(value)?
             keys.push("noteTypes")
         }
         if item.get_field("formula")? is .Some(slots) {
