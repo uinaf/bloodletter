@@ -6,7 +6,7 @@ priv fn matrix_job(name: str, conclusion: str, rest: str) -> str {
 
 priv fn unstarted(jobs: Vec<str>, package: str = "@a/b", group: bool = true) -> bool fails { std.json.Bad } {
     let page = "{\"total_count\":${jobs.len()},\"jobs\":[${std.text.join(jobs, ",")}]}"
-    npm_skipped(std.json.decode<Jobs>(page)?, "42", 1, "abc", "npm", false, package, group)
+    npm_skipped(std.json.decode<Jobs>(page)?, "42", 1, "abc", "npm", package, group)
 }
 
 priv fn upload_step(conclusion: str) -> str {
@@ -15,7 +15,7 @@ priv fn upload_step(conclusion: str) -> str {
 
 test "only the package's own job proves that its upload never started" {
     let none = "\"steps\":[]"
-    for name in ["npm (@a/b)", "release / npm (@a/b)"] {
+    for name in ["npm (@a/b)", "release / npm (@a/b)", "ship / publish / npm (@a/b)"] {
         let skipped = matrix_job(name, "\"skipped\"", none)
         let stopped = matrix_job(name, "\"failure\"", upload_step("skipped"))
         for good in [skipped.clone(), stopped.clone()] {
@@ -24,6 +24,8 @@ test "only the package's own job proves that its upload never started" {
             assert unstarted([matrix_job("npm (@a/bc)", "null", none).replace("completed", "queued"), good.clone(),
                 matrix_job("npm (@a/c)", "\"failure\"", upload_step("failure"))])?
             assert !unstarted([good.clone(), good.clone()])?
+            assert !unstarted([good.clone(), good.replace("\"$name\"", "\"other / npm (@a/b)\"")])?
+            assert !unstarted([good.replace("\"$name\"", "\"other npm (@a/b)\"")])?
             assert !unstarted([good.clone(), matrix_job("npm", "\"skipped\"", none)])?
             assert !unstarted([good.clone()], "@a/bc")?
             assert !unstarted([good.clone()], "a/b")?
@@ -66,9 +68,61 @@ test "the tag and release jobs of a group prove that their own write never start
                 for step in ["skipped", "failure", "success"] {
                     let job = matrix_job(name, "\"failure\"", upload_step(step).replace("Publish tested npm archive", row.1))
                     let page = "{\"total_count\":1,\"jobs\":[$job]}"
-                    assert npm_skipped(std.json.decode<Jobs>(page)?, "42", 1, "abc", row.0, false, "", group) == (step == "skipped")
+                    assert npm_skipped(std.json.decode<Jobs>(page)?, "42", 1, "abc", row.0, "", group) == (step == "skipped")
                 }
             }
         }
     }
+}
+
+// Attempt 1 of https://github.com/uinaf/wax-canary-npm/actions/runs/53147247475
+priv fn canary_jobs() -> Jobs fails { std.json.Bad } {
+    std.json.decode<Jobs>(r#"{"total_count":12,"jobs":[
+{"name":"verify / verify","run_id":53147247475,"run_attempt":1,"head_sha":"3b22998e9f47879191624ca0ba63df6ffdab7701","status":"completed","conclusion":"success","runner_id":1000069329,"steps":[{"name":"Set up job","conclusion":"success"},{"name":"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"success"},{"name":"Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce","conclusion":"success"},{"name":"Run pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115","conclusion":"success"},{"name":"Run pnpm install --frozen-lockfile","conclusion":"success"},{"name":"Run pnpm pack --ignore-scripts --pack-destination \"$RUNNER_TEMP\"","conclusion":"success"},{"name":"Run npm test","conclusion":"success"},{"name":"Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9","conclusion":"success"},{"name":"Post Run pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115","conclusion":"success"},{"name":"Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce","conclusion":"success"},{"name":"Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"success"},{"name":"Complete job","conclusion":"success"}]},
+{"name":"plan / plan","run_id":53147247475,"run_attempt":1,"head_sha":"3b22998e9f47879191624ca0ba63df6ffdab7701","status":"completed","conclusion":"success","runner_id":1000069330,"steps":[{"name":"Set up job","conclusion":"success"},{"name":"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"success"},{"name":"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"success"},{"name":"Run uinaf/wax/setup/pinned@0b2a88b3e201ee4a6cc7c7c7a2ef71b21bd495cc","conclusion":"success"},{"name":"Run node tools/release/track-policy.ts","conclusion":"skipped"},{"name":"Run node tools/release/npm-policy.ts","conclusion":"success"},{"name":"Run wax plan-track stable project \"$POLICY\"","conclusion":"success"},{"name":"Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9","conclusion":"success"},{"name":"Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"success"},{"name":"Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"success"},{"name":"Complete job","conclusion":"success"}]},
+{"name":"build","run_id":53147247475,"run_attempt":1,"head_sha":"3b22998e9f47879191624ca0ba63df6ffdab7701","status":"completed","conclusion":"success","runner_id":1000069332,"steps":[{"name":"Set up job","conclusion":"success"},{"name":"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"success"},{"name":"Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce","conclusion":"success"},{"name":"Run node pack.js payload","conclusion":"success"},{"name":"Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9","conclusion":"success"},{"name":"Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce","conclusion":"success"},{"name":"Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"success"},{"name":"Complete job","conclusion":"success"}]},
+{"name":"approve / check","run_id":53147247475,"run_attempt":1,"head_sha":"3b22998e9f47879191624ca0ba63df6ffdab7701","status":"completed","conclusion":"success","runner_id":1000069333,"steps":[{"name":"Set up job","conclusion":"success"},{"name":"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"success"},{"name":"Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce","conclusion":"success"},{"name":"Run actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333","conclusion":"success"},{"name":"Run node tools/release/approve-release.ts","conclusion":"success"},{"name":"Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce","conclusion":"success"},{"name":"Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"success"},{"name":"Complete job","conclusion":"success"}]},
+{"name":"approve / approve","run_id":53147247475,"run_attempt":1,"head_sha":"3b22998e9f47879191624ca0ba63df6ffdab7701","status":"completed","conclusion":"success","runner_id":1000069570,"steps":[{"name":"Set up job","conclusion":"success"},{"name":"Run echo \"Approved $VERSION\"","conclusion":"success"},{"name":"Complete job","conclusion":"success"}]},
+{"name":"publish / package","run_id":53147247475,"run_attempt":1,"head_sha":"3b22998e9f47879191624ca0ba63df6ffdab7701","status":"completed","conclusion":"success","runner_id":1000069571,"steps":[{"name":"Set up job","conclusion":"success"},{"name":"Validate inputs","conclusion":"success"},{"name":"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"success"},{"name":"Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce","conclusion":"success"},{"name":"Run node tools/release/npm-policy.ts","conclusion":"success"},{"name":"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"skipped"},{"name":"Run uinaf/wax/setup/pinned@0b2a88b3e201ee4a6cc7c7c7a2ef71b21bd495cc","conclusion":"success"},{"name":"Run wax plan-track stable project","conclusion":"skipped"},{"name":"Run pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115","conclusion":"skipped"},{"name":"Run pnpm install --frozen-lockfile","conclusion":"skipped"},{"name":"Run test \"$NOTES\" -gt 0 && test \"$PACKAGE\" -gt 0","conclusion":"skipped"},{"name":"Run actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333","conclusion":"success"},{"name":"Run actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333","conclusion":"success"},{"name":"Run node tools/release/delivery.ts","conclusion":"skipped"},{"name":"Run node --experimental-import-meta-resolve tools/release/package.ts","conclusion":"skipped"},{"name":"Run node tools/release/npm-artifacts.ts","conclusion":"success"},{"name":"Run mkdir payload","conclusion":"skipped"},{"name":"Run wax prepare-npm \"$POLICY\" \"$BINDING\"","conclusion":"success"},{"name":"Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9","conclusion":"success"},{"name":"Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce","conclusion":"success"},{"name":"Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"success"},{"name":"Complete job","conclusion":"success"}]},
+{"name":"publish / preflight","run_id":53147247475,"run_attempt":1,"head_sha":"3b22998e9f47879191624ca0ba63df6ffdab7701","status":"completed","conclusion":"success","runner_id":1000069572,"steps":[{"name":"Set up job","conclusion":"success"},{"name":"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"success"},{"name":"Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce","conclusion":"success"},{"name":"Run node tools/release/npm-check.ts","conclusion":"success"},{"name":"Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce","conclusion":"success"},{"name":"Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"success"},{"name":"Complete job","conclusion":"success"}]},
+{"name":"publish / tag","run_id":53147247475,"run_attempt":1,"head_sha":"3b22998e9f47879191624ca0ba63df6ffdab7701","status":"completed","conclusion":"success","runner_id":1000069573,"steps":[{"name":"Set up job","conclusion":"success"},{"name":"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"success"},{"name":"Run uinaf/wax/setup/pinned@0b2a88b3e201ee4a6cc7c7c7a2ef71b21bd495cc","conclusion":"success"},{"name":"Run node tools/release/npm-policy.ts","conclusion":"success"},{"name":"Run actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333","conclusion":"success"},{"name":"Reserve npm tag","conclusion":"success"},{"name":"Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"success"},{"name":"Complete job","conclusion":"success"}]},
+{"name":"publish / npm (@uinaf/wax-canary-npm)","run_id":53147247475,"run_attempt":1,"head_sha":"3b22998e9f47879191624ca0ba63df6ffdab7701","status":"completed","conclusion":"success","runner_id":1000069575,"steps":[{"name":"Set up job","conclusion":"success"},{"name":"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"success"},{"name":"Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce","conclusion":"success"},{"name":"Run uinaf/wax/setup/pinned@0b2a88b3e201ee4a6cc7c7c7a2ef71b21bd495cc","conclusion":"success"},{"name":"Run node tools/release/npm-policy.ts","conclusion":"success"},{"name":"Run actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333","conclusion":"success"},{"name":"Run wax decide-npm \"$POLICY\" \"$BINDING\" \"$PACKAGE\"","conclusion":"success"},{"name":"Publish tested npm archive","conclusion":"success"},{"name":"Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce","conclusion":"success"},{"name":"Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"success"},{"name":"Complete job","conclusion":"success"}]},
+{"name":"publish / npm (@uinaf/wax-canary-npm-consumer)","run_id":53147247475,"run_attempt":1,"head_sha":"3b22998e9f47879191624ca0ba63df6ffdab7701","status":"completed","conclusion":"failure","runner_id":1000069576,"steps":[{"name":"Set up job","conclusion":"success"},{"name":"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"success"},{"name":"Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce","conclusion":"success"},{"name":"Run uinaf/wax/setup/pinned@0b2a88b3e201ee4a6cc7c7c7a2ef71b21bd495cc","conclusion":"success"},{"name":"Run node tools/release/npm-policy.ts","conclusion":"success"},{"name":"Run actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333","conclusion":"success"},{"name":"Run wax decide-npm \"$POLICY\" \"$BINDING\" \"$PACKAGE\"","conclusion":"failure"},{"name":"Publish tested npm archive","conclusion":"skipped"},{"name":"Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce","conclusion":"skipped"},{"name":"Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"success"},{"name":"Complete job","conclusion":"success"}]},
+{"name":"publish / inspect","run_id":53147247475,"run_attempt":1,"head_sha":"3b22998e9f47879191624ca0ba63df6ffdab7701","status":"completed","conclusion":"skipped","runner_id":null,"steps":[]},
+{"name":"publish / github","run_id":53147247475,"run_attempt":1,"head_sha":"3b22998e9f47879191624ca0ba63df6ffdab7701","status":"completed","conclusion":"skipped","runner_id":null,"steps":[]}]}"#)?
+}
+
+test "a real group run with a calling job named publish proves each skipped write" {
+    let sha = "3b22998e9f47879191624ca0ba63df6ffdab7701"
+    let name = "@uinaf/wax-canary-npm"
+    assert npm_skipped(canary_jobs()?, "53147247475", 1, sha, "npm", "$name-consumer", true)
+    assert npm_skipped(canary_jobs()?, "53147247475", 1, sha, "github", "", true)
+    // These two ran.
+    assert !npm_skipped(canary_jobs()?, "53147247475", 1, sha, "npm", name, true)
+    assert !npm_skipped(canary_jobs()?, "53147247475", 1, sha, "tag", "", true)
+    assert !npm_skipped(canary_jobs()?, "53147247475", 1, sha, "npm", "@uinaf/other", true)
+}
+
+priv fn job_page(jobs: Vec<str>) -> Jobs fails { std.json.Bad } {
+    std.json.decode<Jobs>("{\"total_count\":${jobs.len()},\"jobs\":[${std.text.join(jobs, ",")}]}")?
+}
+
+priv fn whole_skip(name: str) -> str { matrix_job(name, "\"skipped\"", "\"steps\":[]") }
+
+priv fn running(name: str) -> str { matrix_job(name, "null", "\"steps\":[]").replace("completed", "in_progress") }
+
+test "a skipped calling job counts only under the name that the current attempt shows" {
+    let done = matrix_job("publish / tag", "\"success\"", "\"steps\":[]")
+    assert npm_caller(job_page([done.clone(), running("publish / tag")])?, "42", 1, "abc", "tag", "") == (.Some("publish"))
+    assert npm_caller(job_page([running("ship / publish / npm (@a/b)"), running("publish / npm (@a/c)")])?, "42", 1, "abc", "npm", "@a/b") == (.Some("ship / publish"))
+    let unclear: Vec<Vec<str>> = [[running("tag")], [done.clone()], [running("a / tag"), running("b / tag")],
+        [running("a / tag").replace("abc", "def")], [running("a / tag").replace("run_attempt\":1", "run_attempt\":2")]]
+    for jobs in unclear { assert npm_caller(job_page(jobs)?, "42", 1, "abc", "tag", "").is_none() }
+    for name in ["ship / publish", "ship"] {
+        assert npm_skipped(job_page([whole_skip(name), whole_skip("docs")])?, "42", 1, "abc", "tag", "", false, "ship / publish")
+    }
+    assert !npm_skipped(job_page([whole_skip("publish")])?, "42", 1, "abc", "tag")
+    let bad: Vec<Vec<str>> = [[whole_skip("docs")], [whole_skip("publish"), whole_skip("publish / tag")],
+        [whole_skip("publish").replace("skipped", "failure")]]
+    for jobs in bad { assert !npm_skipped(job_page(jobs)?, "42", 1, "abc", "tag", "", false, "publish") }
 }

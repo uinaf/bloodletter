@@ -509,7 +509,7 @@ If `reserve-npm` finds an existing tag, it returns `reconcile`. Stop there.
 
 For an archive track, run `decide-npm` after `inspect-track` succeeds.
 Leave `RESERVED_ATTEMPT` unset. Wax checks every prior attempt for a skipped
-upload or a skipped `release` workflow before allowing the first upload.
+upload or a skipped calling job before allowing the first upload.
 
 On success, Wax appends `state` to `GITHUB_OUTPUT`. Only `eligible` permits
 the step named `Publish tested npm archive` to run. `complete` means the
@@ -600,7 +600,7 @@ The job history still decides whether an upload is permitted.
 | --- | --- |
 | The same archive | `complete`. Do not upload. |
 | Another archive or an unexpected `latest` version | `conflict` |
-| An earlier package is still missing after about 30 seconds | `reconcile`. Nothing was uploaded for this package in this attempt. |
+| An earlier package is still missing after 180 seconds of delays | `reconcile`. Nothing was uploaded for this package in this attempt. |
 | The upload of this package never started in an earlier attempt | `eligible` |
 | Anything else | `reconcile`. Do not repeat the upload. |
 
@@ -610,6 +610,11 @@ failure, or if the job was cancelled before it had a runner. A cancelled
 job counts only if GitHub reports no steps and a `runner_id` of `null` or `0`.
 This rule needs the package name in the job name. A single package can also
 use the name `npm (PACKAGE)`.
+
+The calling job can have any name. GitHub adds it in front, for example
+`publish / npm (@example/core)`. If two jobs of an attempt match, Wax refuses.
+If an earlier attempt skipped the whole calling job, GitHub lists only that
+name. Wax then takes the name from the unfinished job in the current attempt.
 
 #### Finish the release
 

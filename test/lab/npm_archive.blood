@@ -197,9 +197,12 @@ priv fn npm_attempts(mut s: Lab, run: Run, skipped: bool) needs { Host } fails {
     for jobs in cases {
         // An empty case leaves GitHub's job history unavailable.
         if jobs.is_empty() { s.history = Map.new() } else { s.history.insert(npm_jobs_path(1), jobs.clone()) }
+        // A skipped calling job is known only by the name that the current attempt shows.
+        let called = jobs.contains("\"release\"")
+        if called { s.history.insert(npm_jobs_path(2), npm_jobs(s, 2, "release / npm", "", "").replace("completed", "in_progress")) }
         let reads = s.history_reads
         let requests = npm_step(mut s, retry, want)?
-        assert s.history_reads == reads + 1 && requests.contains("GET ${npm_jobs_path(1)}")
+        assert s.history_reads == reads + (if called { 2 } else { 1 }) && requests.contains("GET ${npm_jobs_path(1)}")
         assert std.sys.Fs.read_text("${s.dir}/waits")? == (if skipped { "" } else { "2 4 8 16 30 30 30 30 30 " })
     }
     // A later skipped attempt cannot clear an earlier upload, even with a claimed reservation.
