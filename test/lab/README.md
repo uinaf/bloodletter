@@ -38,6 +38,32 @@ attempts before allowing an upload. An ambiguous upload stays blocked even
 if a later attempt skipped the upload step. Once the original package
 appears, only read requests are allowed.
 
+Run `blood run -- npm-group` here for a release of three packages. The third
+needs the second and the second needs the first. `wax.json` lists them in
+reverse. The lab runs one job per package, like the GitHub matrix, and writes
+the job history that the next attempt reads. Each stop is tried at the first,
+middle and last package:
+
+| Stop | Retry |
+| --- | --- |
+| `setup`: the job failed before the upload step | uploads and finishes |
+| `queue`: the jobs were cancelled without a runner | uploads and finishes |
+| `lost`: the upload step failed and npm has nothing | `reconcile` on attempts two and three, later packages stay blocked |
+| `cancelled`: the job had a runner and npm has nothing | the same |
+| `late`: npm took the archive but shows it later | `complete`, then continues |
+| `died`: the job died after the upload | `complete`, then continues |
+
+After `lost` and `cancelled`, the lab lets the version appear. Attempt four
+then finishes, which shows that the later packages were still unstarted.
+A second upload step for one package fails the trial. Each trial ends with
+one upload per package, one tag and one release. Bad payloads and versions
+that are already on npm are refused without a tag.
+
+For controls, edit Wax one line at a time and rebuild. Ignore the result of
+`npm_history`, skip the earlier packages in `decide_npm`, let `npm_inspection`
+finish with a missing package, or drop the `runner_id` check. Each must fail
+with `expected reconcile`.
+
 Run `blood run -- tap` here for the configured formula and cask lifecycles.
 The compiled Wax routes, prepares and stages each update in a local Git
 repository. The lab commits the staged file locally. A fake `gh` supplies

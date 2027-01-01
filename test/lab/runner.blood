@@ -10,6 +10,8 @@ priv struct Run {
     priv binding: str = ""
     priv plan: str = ""
     priv reserved: str = "1"
+    priv package: str = ""
+    priv says: str = ""
 }
 
 priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
@@ -21,6 +23,7 @@ priv fn launch(s: Lab, run: Run) -> std.sys.IoChild needs { std.sys.Fs, std.sys.
         cmd.args.push(run.policy.clone())
         cmd.args.push(run.binding.clone())
         if run.mode != "prepare-track" && !run.mode.ends_with("-npm") { cmd.args.push(run.plan.clone()) }
+        if !run.package.is_empty() { cmd.args.push(run.package.clone()) }
     } else if run.mode == "prepare-workflow" {
         cmd.args = [run.mode.clone(), s.plan.repo.clone(), s.plan.tag.clone(), s.plan.sha.clone()]
     } else if run.mode != "deliver" { cmd.args.push(run.owner.clone()) }
@@ -212,6 +215,7 @@ priv fn run_child(mut s: Lab, listener: std.os.Fd, run: Run, want: str) needs { 
     s.trace.operation = "verify ${run.mode} state"
     if got != want && s.trace.group.is_empty() { std.sys.Stdio.eprintln("${run.mode} ${s.fault} ${s.boundary}: $got expected $want ${out.stderr}") }
     check(s, got == want, "unexpected child state, expected $want")
+    check(s, out.stderr.contains(run.says), "missing reason: ${run.says}")
     if run.mode == "inspect-npm" && got == "reconcile" {
         check(s, out.stderr.contains("pending: ${s.fault}"), "missing npm evidence stage")
         check(s, out.stderr.contains("Do not repeat the upload"), "missing npm recovery warning")

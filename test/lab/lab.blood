@@ -57,7 +57,7 @@ priv fn run_lab() -> u8 needs { Host } fails { std.sys.IoError, std.Malformed, s
     if args == ["measure"] { return measure_planner()? }
     if args == ["publisher-sample"] { return publisher_sample()? }
     if args == ["publisher-profile"] { return publisher_profile()? }
-    let groups: Vec<str> = ["planner", "first-release", "registry", "npm", "tap", "publish", "insertion", "scans", "uploads", "attempts", "recovery", "orders", "delivery", "boundary"]
+    let groups: Vec<str> = ["planner", "first-release", "registry", "npm", "npm-group", "tap", "publish", "insertion", "scans", "uploads", "attempts", "recovery", "orders", "delivery", "boundary"]
     if args == ["groups"] {
         std.sys.Stdio.write_out("${std.text.join(groups, "\n")}\n")?
         return 0
@@ -71,6 +71,7 @@ priv fn run_lab() -> u8 needs { Host } fails { std.sys.IoError, std.Malformed, s
     if args.is_empty() || args[0] == "first-release" { first_release()? }
     if args.is_empty() || args[0] == "registry" { registry_trials()? }
     if args.is_empty() || args[0] == "npm" { npm_trials()? }
+    if args.is_empty() || args[0] == "npm-group" { npm_group_trials()? }
     if args.is_empty() || args[0] == "tap" { tap_trials()? }
     if args.is_empty() || args[0] == "publish" { publish()? }
     if args.is_empty() || args[0] == "insertion" { insertion()? }

@@ -62,6 +62,7 @@ priv struct Lab {
     priv reserved_draft: str = ""
     priv first: bool = false
     priv npm_hash: str = ""
+    priv group: Vec<GroupPackage> = []
 }
 
 priv fn digest(data: [u8]) -> str {
