@@ -76,8 +76,8 @@ If your workflow runs only
 `release:` subject), set `"onDemand": true`. Wax then releases the planned
 commit. Later commits wait for the next release.
 
-Just before tagging, Wax checks in this order. Check 1 applies to ordinary
-releases after the first. First releases and
+Just before tagging an on-demand release, Wax checks in this order. Check 1
+applies to ordinary releases after the first. First releases and
 [recovery](#move-past-an-interrupted-configured-release) check all tags and
 releases instead. Check 2 always applies.
 
