@@ -68,7 +68,7 @@ priv fn reserve_npm(p: Npm, run: str, attempt: str, output: str) -> Outcome need
         if state == .Eligible { continue }
         std.sys.Stdio.eprintln("${item.name}@${p.version} is not confirmed free on npm. No tag was created.")
         if state == .Wait {
-            std.sys.Stdio.eprintln("If npm answers 404, the owner must create ${item.name} on npm first.")
+            std.sys.Stdio.eprintln("If npm answers 404, the owner must create ${item.name} on npm first. Then push again to start a new run.")
             return .Unresolved
         }
         return if state == .Complete { .Conflict } else { state }

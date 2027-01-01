@@ -523,13 +523,15 @@ priv fn refused_declarations() needs { Host } fails { std.sys.IoError, std.Malfo
     let _ = group_lab(mut s, "first")?
     let config = std.sys.Fs.read_text("${s.dir}/remote.json")?
     let policy = std.sys.Fs.read_text("${s.dir}/authority.json")?
-    for case in ["initialVersion", "firstRelease", "version", "leftover"] {
-        let edited = if case == "initialVersion" { config.replace("\"initialVersion\":\"1.3.0\",", "") }
-            else if case == "version" { config.replace("1.3.0", "1.2.0") } else { config.clone() }
-        let granted = if case == "firstRelease" { policy.replace(",\"firstRelease\":true", "") } else { policy.clone() }
-        assert edited != config || granted != policy || case == "leftover"
-        if case == "leftover" { s.previous = "v1.2.3" }
-        let run = npm_declare(s, edited, granted, case != "leftover")?
+    // Each edit changes the project or the grant. The last one changes only the binding.
+    for edit in [("\"initialVersion\":\"1.3.0\",", ""), (",\"firstRelease\":true", ""),
+        ("\"initialVersion\":\"1.3.0\"", "\"initialVersion\":\"1.2.0\""), ("leftover", "")] {
+        let edited = config.replace(edit.0, edit.1)
+        let granted = policy.replace(edit.0, edit.1)
+        let leftover = edit.0 == "leftover"
+        assert leftover == (edited == config && granted == policy)
+        if leftover { s.previous = "v1.2.3" }
+        let run = npm_declare(s, edited, granted, !leftover)?
         for mode in ["prepare-npm", "reserve-npm", "decide-npm", "inspect-npm", "finalize-npm"] {
             run.mode = mode.clone()
             run.package = if mode == "decide-npm" { s.group[0].name.clone() } else { "" }
@@ -540,7 +542,7 @@ priv fn refused_declarations() needs { Host } fails { std.sys.IoError, std.Malfo
 }
 
 // Someone adds a tag or a release while the first release runs.
-priv fn disturbed_first(fault: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+priv fn disturbed_first() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
     defer std.r#test.TempDir.close(move temp)?
     let s = setup(temp.path(), ".github")?
@@ -550,13 +552,46 @@ priv fn disturbed_first(fault: str) needs { Host } fails { std.sys.IoError, std.
     decide.mode = "decide-npm"
     decide.package = s.group[0].name.clone()
     decide.says = "needs a repository without releases or other tags"
-    s.fault = fault.clone()
-    assert group_step(mut s, decide, "conflict")?.is_empty()
+    let faults: Vec<str> = ["existing tag", "existing release"]
+    for fault in faults {
+        s.fault = fault.clone()
+        assert group_step(mut s, decide, "conflict")?.is_empty()
+    }
     s.fault = ""
     let passed = Set.new<str>()
     matrix(mut s, run, 1, "", mut passed)?
-    s.fault = fault.clone()
-    unfinished(mut s, run, 1, "conflict")?
+    for fault in faults {
+        s.fault = fault.clone()
+        unfinished(mut s, run, 1, "conflict")?
+    }
+}
+
+priv fn npm_plan(h: History, head: str, policy: str) -> std.sys.Output needs { Host } fails { std.sys.IoError } {
+    let cmd = planner_command(h, head, std.sys.Fs.resolve("../../wax")?, false, "coast/atlas")?
+    std.sys.write_text("${h.dir}/authority.json", policy)?
+    if !policy.is_empty() { cmd.args.push(digest(std.bytes.of_str(policy))) }
+    std.sys.Process.run_status(cmd)?
+}
+
+priv fn refused_plan(h: History, head: str, policy: str, reason: str) needs { Host } fails { std.sys.IoError, std.Malformed } {
+    let out = npm_plan(h, head, policy)?
+    exact(reason, "{\"state\":\"conflict\"}\n", out.stdout)?
+    assert out.stderr.contains(reason) && !std.sys.Fs.exists("${h.dir}/binding.json")?
+    assert std.sys.Fs.read_text("${h.dir}/output")? == "existing=1\n"
+}
+
+// Give the planned binding and notes to the release jobs.
+priv fn adopt_plan(mut s: Lab, h: History, head: str, mut run: Run) needs { Host } fails { std.sys.IoError, std.Malformed } {
+    let binding = std.sys.Fs.read_text("${h.dir}/binding.json")?
+    s.notes = std.sys.Fs.read_text("${h.dir}/notes.md")?
+    run.binding = digest(std.bytes.of_str(binding))
+    exact("npm plan outputs", "existing=1\nprevious=${s.previous}\nversion=1.3.0\nnotes_digest=${digest(std.bytes.of_str(s.notes))}\nbinding_digest=${run.binding}\n",
+        std.sys.Fs.read_text("${h.dir}/output")?)?
+    std.sys.write_text("${s.dir}/payload/binding.json", binding)?
+    std.sys.write_text("${s.dir}/payload/notes.md", s.notes)?
+    s.plan.sha = head.clone()
+    s.main_sha = head.clone()
+    s.release.target_commitish = head.clone()
 }
 
 // Plan from a repository without releases, then publish one new package.
@@ -570,33 +605,16 @@ priv fn first_single() needs { Host } fails { std.sys.IoError, std.Malformed, st
     let grant = std.sys.Fs.read_text("${s.dir}/authority.json")?
     let launch = first_history("${temp.path()}/project", config)?
     let h = launch.history
-    let binary = std.sys.Fs.resolve("../../wax")?
-    let cmd = planner_command(h, launch.head, binary, false, "coast/atlas")?
-    for bad in [grant.replace(",\"firstRelease\":true", ""), ""] {
-        std.sys.write_text("${h.dir}/authority.json", bad)?
-        cmd.args = ["plan-track", "stable", "."]
-        if !bad.is_empty() { cmd.args.push(digest(std.bytes.of_str(bad))) }
-        let refused = std.sys.Process.run_status(cmd)?
-        exact("first npm plan without permission", "{\"state\":\"conflict\"}\n", refused.stdout)?
-        assert refused.stderr.contains(if bad.is_empty() { "needs the owner policy" } else { "needs firstRelease" })
-    }
-    std.sys.write_text("${h.dir}/authority.json", grant)?
+    refused_plan(h, launch.head, grant.replace(",\"firstRelease\":true", ""), "must be set together")?
+    refused_plan(h, launch.head, "", "needs the owner policy")?
+    exact("first npm plan", "{\"state\":\"planned\",\"version\":\"1.3.0\"}\n", npm_plan(h, launch.head, grant)?.stdout)?
+    adopt_plan(mut s, h, launch.head, mut run)?
+    let cmd = planner_command(h, launch.head, std.sys.Fs.resolve("../../wax")?, false, "coast/atlas")?
+    std.sys.write_text("${h.dir}/notes.md", s.notes)?
     cmd.args = ["check", "--grant", "authority.json", "coast/atlas", "789", "npm"]
     assert std.sys.Process.run_status(cmd)?.stdout.starts_with("{\"state\":\"checked\",\"track\":\"stable\",\"tag\":\"v1.3.0\"")
-    cmd.args = ["plan-track", "stable", ".", run.policy.clone()]
-    exact("first npm plan", "{\"state\":\"planned\",\"version\":\"1.3.0\"}\n", std.sys.Process.run_status(cmd)?.stdout)?
-    let binding = std.sys.Fs.read_text("${h.dir}/binding.json")?
-    s.notes = std.sys.Fs.read_text("${h.dir}/notes.md")?
-    run.binding = digest(std.bytes.of_str(binding))
-    exact("first npm outputs", "existing=1\nprevious=\nversion=1.3.0\nnotes_digest=${digest(std.bytes.of_str(s.notes))}\nbinding_digest=${run.binding}\n",
-        std.sys.Fs.read_text("${h.dir}/output")?)?
     cmd.args = ["authorize", "npm", run.policy.clone(), run.binding.clone()]
     exact("first npm grant", "{\"state\":\"eligible\"}\n", std.sys.Process.run_status(cmd)?.stdout)?
-    std.sys.write_text("${s.dir}/payload/binding.json", binding)?
-    std.sys.write_text("${s.dir}/payload/notes.md", s.notes)?
-    s.plan.sha = launch.head.clone()
-    s.main_sha = launch.head.clone()
-    s.release.target_commitish = launch.head.clone()
     s.npm_hash = pack(s.dir, "package.tgz", group_manifest("moss", ""))?
     std.sys.write_text("${s.dir}/statement.json", npm_statement(s))?
     s.group = [GroupPackage { name: "moss", file: "package.tgz", hash: s.npm_hash.clone(), record: placeholder() }]
@@ -604,18 +622,44 @@ priv fn first_single() needs { Host } fails { std.sys.IoError, std.Malformed, st
     let passed = Set.new<str>()
     matrix(mut s, run, 1, "release / ", mut passed)?
     finish_group(mut s, run, 1)?
-    // Both opt-ins are still there when the next release is planned.
-    let later = history("${temp.path()}/later", config)?
-    let next = commit(later, "fix: later change", later.base)?
-    let _ = git(later.dir, ["update-ref", "refs/remotes/origin/main", next.clone()])?
-    std.sys.write_text("${later.dir}/authority.json", grant)?
-    let again = planner_command(later, next, binary, false, "coast/atlas")?
-    again.args = cmd.args.slice(0, 0)
-    for arg in ["plan-track", "stable", ".", run.policy.clone()] { again.args.push(arg.clone()) }
-    let refused = std.sys.Process.run_status(again)?
-    exact("leftover opt-ins", "{\"state\":\"conflict\"}\n", refused.stdout)?
-    assert refused.stderr.contains("already has release v1.2.3") && !std.sys.Fs.exists("${later.dir}/binding.json")?
     std.sys.Stdio.eprintln("npm: a single package went from plan to first release, one upload, one tag, one release")
+}
+
+// Plan a later release with the npm grant, as the workflow does for every release.
+priv fn later_plan(group: bool) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let s = setup("${temp.path()}/job", ".github")?
+    let run = if group { group_lab(mut s)? } else { npm_lab(mut s, "\"package\":\"moss\"")? }
+    let config = std.sys.Fs.read_text("${s.dir}/remote.json")?
+    let grant = std.sys.Fs.read_text("${s.dir}/authority.json")?
+    let h = history("${temp.path()}/project", config)?
+    let head = commit(h, "feat: later change", h.base)?
+    let _ = git(h.dir, ["update-ref", "refs/remotes/origin/main", head.clone()])?
+    let opted = grant.replace("\"path\":\"\"", "\"path\":\"\",\"firstRelease\":true")
+    refused_plan(h, head, grant.replace("moss", "fern"), "No npm grant matches")?
+    refused_plan(h, head, grant.replace("\"track\":\"stable\"", "\"track\":\"other\""), "No npm grant matches")?
+    refused_plan(h, head, opted, "must be set together")?
+    // Without a policy the plan is the same.
+    let want = "{\"state\":\"planned\",\"version\":\"1.3.0\"}\n"
+    exact("later npm plan without a policy", want, npm_plan(h, head, "")?.stdout)?
+    let binding = std.sys.Fs.read_text("${h.dir}/binding.json")?
+    std.sys.Fs.remove("${h.dir}/binding.json")?
+    exact("later npm plan", want, npm_plan(h, head, grant)?.stdout)?
+    exact("later npm binding", binding, std.sys.Fs.read_text("${h.dir}/binding.json")?)?
+    adopt_plan(mut s, h, head, mut run)?
+    if group { reserve_group(mut s, run)? } else {
+        s.npm_hash = pack(s.dir, "package.tgz", group_manifest("moss", ""))?
+        assert group_step(mut s, run, "complete")? == "packages=[\"moss\"]\n"
+    }
+    // The opt-ins of the first release are still there.
+    let old = config.replace("\"latest\":true", "\"latest\":true,\"initialVersion\":\"1.2.3\"")
+    let left = history("${temp.path()}/left", old)?
+    let next = commit(left, "feat: later change", left.base)?
+    let _ = git(left.dir, ["update-ref", "refs/remotes/origin/main", next.clone()])?
+    refused_plan(left, next, grant, "must be set together")?
+    refused_plan(left, next, opted, "already has release v1.2.3")?
+    refused_plan(left, next, "", "needs the owner policy")?
 }
 
 priv fn prepare_single(assets: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
@@ -663,7 +707,9 @@ priv fn npm_group_trials() needs { Host } fails { std.sys.IoError, std.Malformed
     std.sys.Stdio.eprintln("npm group, first release: lost write replies and stopped tag and release jobs passed")
     for stop in ["setup", "lost"] { group_stop("joined", stop, 1)? }
     first_single()?
-    for fault in ["existing tag", "existing release"] { disturbed_first(fault)? }
+    for group in [false, true] { later_plan(group)? }
+    std.sys.Stdio.eprintln("npm: later releases planned with the npm grant, wrong grants and leftover opt-ins refused")
+    disturbed_first()?
     refused_records("first", 2)?
     refused_records("joined", 1)?
     refused_declarations()?

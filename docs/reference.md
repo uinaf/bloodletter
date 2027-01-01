@@ -440,6 +440,21 @@ history without credentials. Private or unavailable history makes retries
 read-only. Wax waits up to 180 seconds between registry checks in total.
 On any nonzero exit, stop without uploading.
 
+#### Plan an npm track
+
+Run `wax plan-track stable CHECKOUT "$POLICY"` with the pinned owner policy.
+For a track with npm packages and no `assets`, Wax uses the `npm` grant.
+The command is the same for the first and for later releases, and for one
+package and a group. Wax refuses the plan if:
+
+- no `npm` grant has the same repository, workflow, track and packages
+- only one of `initialVersion` and `firstRelease` is set
+- both are set and the repository already has a release
+
+Without a policy, `plan-track` can plan later releases but not the first
+one. The plan is the same, and `reserve-npm` still needs the `npm` grant.
+A track with `assets` and a package uses its `publish` grant.
+
 #### First npm release
 
 The owner must create every package on npm first. GitHub cannot create
@@ -469,7 +484,7 @@ group:
 2. Set `initialVersion` in the track, for example `"initialVersion": "0.1.0"`.
    Leave `assets` empty.
 3. The owner sets `"firstRelease": true` in the `npm` grant.
-4. Run `wax plan-track stable CHECKOUT "$POLICY"`. The `previous` output is
+4. [Plan with the policy](#plan-an-npm-track). The `previous` output is
    empty. Pass it on as an empty `PREVIOUS`. `VERSION` must be `initialVersion`.
 5. Continue with the normal npm steps.
 6. After the release, remove `initialVersion` and `firstRelease`. Wax refuses

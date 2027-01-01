@@ -17,19 +17,22 @@ priv fn plan_release(dir: str, track_name: str, pin: str = "") -> Outcome needs 
     if !t.latest || t.prefix != "v" || git(dir, ["show", "${c.sha}:wax.json"])? != config { return .Conflict }
     let retirement: Option<Retirement> = .None
     let initial = ""
-    let first_npm = t.initialVersion.is_some() && !package_names(t.package, t.packages).is_empty()
-    if first_npm && pin.is_empty() {
+    let npm = t.assets.is_empty() && !package_names(t.package, t.packages).is_empty()
+    if npm && t.initialVersion.is_some() && pin.is_empty() {
         std.sys.Stdio.eprintln("The first npm release needs the owner policy. Remove initialVersion after the first release.")
         return .Conflict
     }
     if !pin.is_empty() {
         let .Some(policy) = owner_policy(std.sys.Fs.read_text("authority.json")?, pin)? else { return .Conflict }
-        let operation = if first_npm { "npm" } else if t.assets.is_empty() { "empty" } else { "publish" }
+        let operation = if npm { "npm" } else if t.assets.is_empty() { "empty" } else { "publish" }
         let id = std.sys.Env.var("GITHUB_REPOSITORY_ID") ?? ""
-        let .Some(grant) = permission(policy, t, workflow_context(), id, operation) else { return .Conflict }
+        let .Some(grant) = permission(policy, t, workflow_context(), id, operation) else {
+            if npm { std.sys.Stdio.eprintln("No npm grant matches this repository, workflow, track and package list.") }
+            return .Conflict
+        }
         if !identity(grant.repo, grant.repositoryId)? { return .Conflict }
-        if first_npm && !(grant.firstRelease ?? false) {
-            std.sys.Stdio.eprintln("The npm grant needs firstRelease to match initialVersion.")
+        if npm && (grant.firstRelease ?? false) != t.initialVersion.is_some() {
+            std.sys.Stdio.eprintln("initialVersion in wax.json and firstRelease in the npm grant must be set together. Remove both after the first release.")
             return .Conflict
         }
         retirement = grant.retirement.clone()
@@ -60,7 +63,7 @@ priv fn plan_release(dir: str, track_name: str, pin: str = "") -> Outcome needs 
                 .Invalid => .Conflict,
                 .Conflict => .Conflict,
                 .Planned { major, minor, patch } => {
-                    if first_npm && !tag.is_empty() {
+                    if npm && !initial.is_empty() && !tag.is_empty() {
                         std.sys.Stdio.eprintln("The repository already has release $tag. Remove initialVersion and firstRelease.")
                         return .Conflict
                     }
