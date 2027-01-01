@@ -65,6 +65,7 @@ version there. Nothing is removed.
 1. Make sure that the original run has ended. Do not re-run it again.
 2. Add a [`retirement`](reference.md#move-past-an-interrupted-configured-release)
    object to the `npm` grant. Use `0` for `id` and `[]` for `assets`.
+   npm releases have no plan file, so repeat the `binding` digest in `plan`.
 3. Push a commit that needs a release.
 4. Remove the entry after that release. Until then it changes nothing.
 
