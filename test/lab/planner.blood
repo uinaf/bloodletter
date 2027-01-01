@@ -60,7 +60,7 @@ priv fn planner_response(exe: str, args: Vec<str>, base: str) -> u8 needs { std.
     } else if args[5] == "repos/$repo/commits/tags/v1.2.3" {
         std.sys.Fs.write_all(fd, "base\n")?
         std.sys.Stdio.write_out("{\"sha\":\"$base\"}")?
-    } else if args[5] == "repos/$repo/git/ref/tags/v1.3.0" {
+    } else if args[5] == "repos/$repo/git/ref/tags/v1.3.0" || args[5] == "repos/$repo/git/ref/tags/v1.2.4" {
         std.sys.Stdio.write_out(std.sys.Fs.read("ref.json")?)?
     } else {
         std.sys.Fs.write_all(fd, "unexpected\n")?

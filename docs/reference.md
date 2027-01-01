@@ -345,6 +345,8 @@ the release, verify it. Never replay an uncertain write or move a tag.
 For an unpublished version, the credential owner can permanently reserve
 that version on a `push` grant for a latest `publish` or `empty` track.
 An [on-demand](#start-a-release-by-hand) track can use a `workflow_dispatch` grant.
+An `npm` grant accepts the same object for an npm-only track after its first
+release. See [Skip a stopped npm version](recovery.md#skip-a-stopped-npm-version).
 Keep the writer serialized and wait for the original run to finish.
 
 1. Retain the original artifacts. In the trusted `authority.json`, add a

@@ -80,6 +80,7 @@ priv fn run(args: Vec<str>) -> Outcome needs { Digests, std.sys.Env, std.sys.Std
             p.title = .Some(track_title(rules.track, "v${p.version}", p.sha))
             p.packages = rules.track.packages.clone()
             p.first = rules.track.initialVersion.is_some()
+            if rules.recovery.is_some() { p.retired = rules.grant.retirement.clone() }
             p.grant = .Some(rules.grant)
         } else if writer || args[0] == "prepare-npm" {
             return .Usage

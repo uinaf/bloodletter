@@ -37,7 +37,7 @@ priv fn valid_grant(g: Grant) -> bool {
     }
     if g.retirement is .Some(r) {
         if r.previous.is_empty() != (g.firstRelease ?? false) { return false }
-        if g.manualBranch.is_some() || (g.operation != "publish" && g.operation != "empty") ||
+        if g.manualBranch.is_some() || (g.operation != "publish" && g.operation != "empty" && (g.operation != "npm" || g.event != "push")) ||
             !valid_retirement(g.repo, r) || !configured_retirement(r, g.operation) { return false }
     }
     if !g.signer.is_empty() {
@@ -134,6 +134,8 @@ priv fn matching_grant(policy: OwnerPolicy, track: Track, repo: str, id: str, op
         if operation == "npm" && !same_packages(g, track) { return .None }
         if operation == "empty" && !package_names(track.package, track.packages).is_empty() { return .None }
         if (g.retirement.is_some() || (g.firstRelease ?? false)) && !track.latest { return .None }
+        // An archive track keeps its retirement on the publish grant.
+        if operation == "npm" && g.retirement.is_some() && !track.assets.is_empty() { return .None }
         if g.retirement is .Some(r) {
             if r.previous.is_empty() && r.tag != "v${track.initialVersion ?? ""}" { return .None }
         }
@@ -172,7 +174,7 @@ priv fn delivery_rules(operation: str, pin: str, expected: str, released: bool =
     let .Some(bound) = bound_track(expected, prefix)? else { return .None }
     let id = std.sys.Env.var("GITHUB_REPOSITORY_ID") ?? ""
     let .Some(grant) = permission(policy, bound.track, workflow_context(), id, operation) else { return .None }
-    if operation == "npm" && !first_npm_matches(bound, grant, pin) { return .None }
+    if operation == "npm" && !npm_matches(bound, grant, pin) { return .None }
     if bound.binding.tag != "v${std.sys.Env.var("VERSION") ?? ""}" { return .None }
     if operation == "npm" {
         if !bound.track.latest || bound.binding.notes != (std.sys.Env.var("NOTES_DIGEST") ?? "") { return .None }
@@ -191,7 +193,8 @@ priv fn delivery_rules(operation: str, pin: str, expected: str, released: bool =
         if !valid(p) || decide(p, "", release) != .Complete || !latest_matches(p.repo, release, true)? ||
             !signed(release_proof(p)?, p)? { return .None }
     }
-    .Some(Rules { track: bound.track, grant, policy: pin.clone(), binding: expected.clone() })
+    let recovery = bound.binding.recovery.clone()
+    .Some(Rules { track: bound.track, grant, policy: pin.clone(), binding: expected.clone(), recovery })
 }
 
 priv fn identity(repo: str, id: u64) -> bool needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
@@ -209,7 +212,7 @@ priv fn authorize_operation(operation: str, pin: str, expected: str) -> Outcome 
     let .Some(bound) = bound_track(expected)? else { return .Conflict }
     let .Some(grant) = permission(policy, bound.track, context, id, operation) else { return .Conflict }
     if (operation == "publish" || operation == "empty") && !recovery_matches(bound, grant, pin) { return .Conflict }
-    if operation == "npm" && !first_npm_matches(bound, grant, pin) { return .Conflict }
+    if operation == "npm" && !npm_matches(bound, grant, pin) { return .Conflict }
     if operation == "formula" || operation == "cask" {
         if granted_formula(grant, bound.track).is_none() { return .Conflict }
     }

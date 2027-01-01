@@ -708,6 +708,14 @@ priv fn later_plan(group: bool) needs { Host } fails { std.sys.IoError, std.Malf
     std.sys.Fs.remove("${h.dir}/binding.json")?
     exact("later npm plan", want, npm_plan(h, head, grant)?.stdout)?
     exact("later npm binding", binding, std.sys.Fs.read_text("${h.dir}/binding.json")?)?
+    // The owner has not yet removed the entry of an older retired version.
+    let hash = digest(std.bytes.of_str("original"))
+    let leftover = grant.replace("\"path\":\"\"", "\"path\":\"\",\"retirement\":{\"repo\":\"coast/atlas\",\"previous\":\"v1.2.1\",\"tag\":\"v1.2.2\",\"sha\":\"${s.plan.sha}\",\"run\":\"19\",\"plan\":\"$hash\",\"binding\":\"$hash\",\"policy\":\"$hash\",\"id\":0,\"assets\":[]}")
+    assert leftover != grant
+    std.sys.Fs.remove("${h.dir}/binding.json")?
+    exact("npm plan after a retired version", want, npm_plan(h, head, leftover)?.stdout)?
+    exact("npm binding after a retired version", binding, std.sys.Fs.read_text("${h.dir}/binding.json")?)?
+    run = npm_declare(s, config, leftover, false)?
     adopt_plan(mut s, h, head, mut run)?
     if group { reserve_group(mut s, run)? } else {
         s.npm_hash = pack(s.dir, "package.tgz", group_manifest("moss", ""))?
@@ -721,6 +729,70 @@ priv fn later_plan(group: bool) needs { Host } fails { std.sys.IoError, std.Malf
     refused_plan(left, next, grant, "must be set together")?
     refused_plan(left, next, opted, "already has release v1.2.3")?
     refused_plan(left, next, "", "needs the owner policy")?
+}
+
+// v1.2.4 stopped halfway: npm has it for the first package, the second one is
+// new and the third one still has v1.2.3. The owner gave it up.
+priv fn retired_group() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let s = setup("${temp.path()}/job", ".github")?
+    let _ = group_lab(mut s, "joined")?
+    let config = std.sys.Fs.read_text("${s.dir}/remote.json")?
+    let plain = std.sys.Fs.read_text("${s.dir}/authority.json")?
+    let h = history("${temp.path()}/project", config)?
+    let old = commit(h, "fix: stopped change", h.base)?
+    let head = commit(h, "feat: later change", old)?
+    let _ = git(h.dir, ["tag", "v1.2.4", old.clone()])?
+    let _ = git(h.dir, ["update-ref", "refs/remotes/origin/main", head.clone()])?
+    std.sys.write_text("${h.dir}/ref.json", "{\"object\":{\"sha\":\"$old\"}}")?
+    let hash = digest(std.bytes.of_str("original"))
+    let record = "{\"repo\":\"coast/atlas\",\"previous\":\"v1.2.3\",\"tag\":\"v1.2.4\",\"sha\":\"$old\",\"run\":\"19\",\"plan\":\"$hash\",\"binding\":\"$hash\",\"policy\":\"$hash\",\"id\":0,\"assets\":[]}"
+    let grant = plain.replace("\"path\":\"\"", "\"path\":\"\",\"retirement\":$record")
+    exact("stopped npm version", "{\"state\":\"reconcile\"}\n", npm_plan(h, head, plain)?.stdout)?
+    for bad in [grant.replace("\"id\":0", "\"id\":7"), grant.replace("\"previous\":\"v1.2.3\"", "\"previous\":\"\"")] {
+        assert bad != grant
+        exact("npm retirement", "{\"state\":\"conflict\"}\n", npm_plan(h, head, bad)?.stdout)?
+    }
+    exact("after a retired npm version", "{\"state\":\"planned\",\"version\":\"1.3.0\"}\n", npm_plan(h, head, grant)?.stdout)?
+    let run = npm_declare(s, config, grant, false)?
+    adopt_plan(mut s, h, head, mut run)?
+    assert s.notes.contains("stopped change") && s.notes.contains("later change")
+    for item in s.group { std.sys.write_text("${s.dir}/payload/${item.file}.json", npm_statement(s).replace(s.npm_hash, item.hash))? }
+    s.reserved_sha = old.clone()
+    let shown = r#"{"dist-tags":{"latest":"1.2.4"},"versions":{"1.2.3":{},"1.2.4":{}}}"#
+    let reserve = run.clone()
+    reserve.mode = "reserve-npm"
+    let original = "/repos/coast/atlas/actions/runs/19"
+    let ended = "{\"head_sha\":\"$old\",\"status\":\"completed\"}"
+    s.history.insert(original.clone(), ended.clone())
+    s.group[0].record = shown.replace("1.2.4", "1.2.5")
+    reserve.says = "@grove/fern@1.3.0 is not confirmed free on npm"
+    assert group_step(mut s, reserve, "conflict")?.is_empty()
+    s.group[0].record = shown.clone()
+    for problem in ["its tag moved", "another version has no release", "it has a GitHub release", "its run has another commit", "its run is not finished"] {
+        reserve.says = "The retired version v1.2.4 cannot be skipped: $problem"
+        s.fault = problem.clone()
+        s.reserved_sha = if problem == "its tag moved" { head.clone() } else { old.clone() }
+        s.history.insert(original.clone(), if problem == "its run has another commit" { ended.replace(old, head) }
+            else if problem == "its run is not finished" { ended.replace("completed", "in_progress") } else { ended.clone() })
+        assert group_step(mut s, reserve, "conflict")?.is_empty()
+    }
+    reserve.says = "GET releases/tags/v1.2.4: HTTP 403"
+    s.fault = "denied"
+    assert group_step(mut s, reserve, "unresolved")?.is_empty()
+    s.fault = ""
+    let _ = s.history.remove(original)
+    reserve.says = "GET actions/runs/19: HTTP 404"
+    assert group_step(mut s, reserve, "unresolved")?.is_empty()
+    s.history.insert(original, ended)
+    assert s.tag_requests == 0 && s.requests.is_empty()
+    s.traffic = []
+    reserve_group(mut s, run)?
+    let passed = Set.new<str>()
+    matrix(mut s, run, 1, "publish / ", mut passed, "setup", 1)?
+    matrix(mut s, run, 2, "publish / ", mut passed)?
+    finish_group(mut s, run, 2)?
 }
 
 priv fn prepare_single(assets: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
@@ -775,6 +847,8 @@ priv fn npm_group_trials() needs { Host } fails { std.sys.IoError, std.Malformed
     first_single()?
     for group in [false, true] { later_plan(group)? }
     std.sys.Stdio.eprintln("npm: later releases planned with the npm grant, wrong grants and leftover opt-ins refused")
+    retired_group()?
+    std.sys.Stdio.eprintln("npm group: the release after a retired version finished, uploads 1 1 1, 7 changed states refused")
     disturbed_first()?
     refused_records("first", 2)?
     refused_records("joined", 1)?

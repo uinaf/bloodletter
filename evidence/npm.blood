@@ -17,6 +17,8 @@ priv struct Npm {
     priv after_archive: bool = false
     // The repository has no release yet, so there is no previous version.
     priv first: bool = false
+    // A stopped version that the owner gave up. npm can have some of its packages.
+    priv retired: Option<Retirement> = .None
 }
 
 priv fn npm_valid(p: Npm) -> bool {
@@ -30,6 +32,9 @@ priv fn npm_valid(p: Npm) -> bool {
     let base = stable_version(p.previous[1..])
     let next = stable_version(p.version)
     if base.len() != 3 || next.len() != 3 { return false }
+    if p.retired is .Some(r) {
+        if r.previous != p.previous || r.sha == p.sha || !blocks_release("v${p.version}", stable_version(r.tag[1..])) { return false }
+    }
     for i in 0..3 {
         if next[i] != base[i] { return next[i] > base[i] }
     }
@@ -92,6 +97,7 @@ priv fn npm_publication(text: str, p: Npm, tarball: str) -> Outcome fails { std.
     if !unambiguous(versions, [p.version.clone()])? { return .Conflict }
     let .Some(pkg) = versions.get_field(p.version)? else {
         if !p.first && latest == p.previous[1..] { return .Wait }
+        if p.retired is .Some(r) { if latest == r.tag[1..] { return .Wait } }
         return .Conflict
     }
     if !unambiguous(pkg, ["dist"])? { return .Conflict }
