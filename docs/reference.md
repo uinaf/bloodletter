@@ -641,8 +641,9 @@ from the isolated tap’s `wax-review` branch. Production formula and cask
 updates require the signed commit on `main`.
 
 For a single ZIP, use `wax cask` with the same steps and digests. The
-owner grants `Casks/<repository>.rb`. The cask token and app name match
-the repository name. Its URL must use the declared ZIP name, with
+owner grants `Casks/<repository>.rb`. The cask token matches the repository
+name. Declare one `app` with a fixed path in the ZIP, such as
+`app "Download/Desk.app"`. The URL must use the declared ZIP name, with
 `#{version}` in place of `{version}`. Keep the first five lines in this
 order, including the blank line before `url`. For `forge/desk` with
 `Desk-{version}.zip`:
@@ -653,7 +654,7 @@ cask "desk" do
   sha256 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
   url "https://github.com/forge/desk/releases/download/v#{version}/Desk-#{version}.zip"
-  app "desk.app"
+  app "Desk.app"
 end
 ```
 

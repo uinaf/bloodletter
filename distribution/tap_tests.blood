@@ -78,7 +78,15 @@ end
     assert tap(p, current.replace("  app", "  version \"1.2.0\"\n  app")) == .Conflict
     assert tap(p, current.replace("\n\n", "\n  sha256 \"other\"\n")) == .Conflict
     assert tap(p, current.replace("end\n", "")) == .Conflict
-    assert tap(p, current.replace("slopwake.app", "other.app")) == .Conflict
+    for name in ["Other.app", "Folder/Other App.app"] {
+        assert tap(p, current.replace("slopwake.app", name)) == .Update { formula: next.replace("slopwake.app", name) }
+    }
+    for name in ["slopwake", ".app", "/slopwake.app", "../slopwake.app", "Folder/.app", "#{version}/slopwake.app"] {
+        assert tap(p, current.replace("slopwake.app", name)) == .Conflict
+    }
+    assert tap(p, current.replace("  app \"slopwake.app\"\n", "")) == .Conflict
+    assert tap(p, current.replace("end\n", "  app \"other.app\"\nend\n")) == .Conflict
+    assert tap(p, current.replace("slopwake.app\"", "slopwake.app\", target: \"other.app\"")) == .Conflict
     p.assets[1].name = "checksums.txt"
     assert tap(p, current) == .Update { formula: next.clone() }
     p.assets[0].name = "SHA256SUMS"
