@@ -21,6 +21,13 @@ priv struct Rules {
     priv policy: str
 }
 
+// Which commit the writer may tag.
+priv enum CommitRule {
+    Newest
+    Approved { branch: str }
+    OnDemand { previous: str }
+}
+
 // Only the trusted workflow may attach rules. Artifact decoding always
 // produces a plan without authority, including for legacy inspection.
 priv struct Plan {
@@ -31,8 +38,7 @@ priv struct Plan {
     priv rules: Option<Rules> = .None
     priv recovering: bool = false
     priv first: bool = false
-    // Set only for an on-demand track.
-    priv previous: Option<str> = .None
+    priv commit: CommitRule = .Newest
 }
 
 priv fn decode_plan(raw: str) -> Plan fails { std.json.Bad } {

@@ -185,7 +185,7 @@ test "an on-demand first release follows its commit after main moves" {
         provide { std.sys.Process.Test, FirstInventory(fault.clone()), std.sys.Clock.Live, std.sys.SystemStdio } {
             let budget = publication_budget()
             assert start(p, "repos/org/tool", "42", .GitHub, mut budget)? == .Superseded
-            p.previous = .Some("")
+            p.commit = .OnDemand { previous: "" }
             assert start(p, "repos/org/tool", "42", .GitHub, mut budget)? == (if fault == "main moved" { .Inspect } else { .Conflict })
         }
     }

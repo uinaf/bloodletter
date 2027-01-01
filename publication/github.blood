@@ -104,21 +104,23 @@ priv fn start(p: Plan, base: str, owner: str, source: Source, mut budget: Public
     if source is .GitHub {
         budget.trail.stage = .Source
         reserve(mut budget, 2, 30)?
-        let approval: Option<str> = .None
-        if p.rules is .Some(r) { approval = r.grant.manualBranch.clone() }
-        if approval is .Some(branch) {
+        if p.commit is .Approved { branch } {
             if std.json.decode<TagRef>(get("$base/git/ref/heads/$branch")?)?.object.sha != p.sha { return .Conflict }
         }
         let head = std.json.decode<TagRef>(get("$base/git/ref/heads/main")?)?
         if head.object.sha.len() != 40 || !in_alphabet(head.object.sha, "0123456789abcdef") { return .Conflict }
         if head.object.sha != p.sha {
-            if approval.is_some() { return .Conflict }
-            if p.previous.is_none() { return .Superseded }
-            // Later pages leave out the changed files, which can exceed a megabyte.
-            let path = "$base/compare/${p.sha}...${head.object.sha}?per_page=1&page=2"
-            if !contains_commit(read_release(mut budget, source, path, ["--fail"])?, p.sha)? {
-                std.sys.Stdio.eprintln("Main no longer contains ${p.sha}. ${p.tag} was not released.")
-                return .Conflict
+            match p.commit {
+                .Newest => return .Superseded,
+                .Approved { .. } => return .Conflict,
+                .OnDemand { .. } => {
+                    // Later pages leave out the changed files, which can exceed a megabyte.
+                    let path = "$base/compare/${p.sha}...${head.object.sha}?per_page=1&page=2"
+                    if !contains_commit(read_release(mut budget, source, path, ["--fail"])?, p.sha)? {
+                        std.sys.Stdio.eprintln("Main no longer contains ${p.sha}. ${p.tag} was not released.")
+                        return .Conflict
+                    }
+                },
             }
         }
     }
@@ -247,7 +249,7 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source, mut budget: Publicat
     if mode == .Fresh {
         if p.rules is .Some(rules) {
             reservation = rules.grant.retirement.clone()
-            needs_predecessor = source is .GitHub && rules.track.latest && rules.grant.event == "push" && p.previous.is_none() && !p.first && !p.recovering
+            needs_predecessor = source is .GitHub && rules.track.latest && p.commit is .Newest && !p.first && !p.recovering
         }
     }
     budget.trail.stage = .Inventory
@@ -308,14 +310,14 @@ priv fn step(p: Plan, run: str, mode: Mode, source: Source, mut budget: Publicat
             budget.trail.stage = .Source
             if !reservation_matches(p, r, retired, source, mut budget)? { return .Conflict }
         }
-        if p.previous is .Some(previous) {
+        if p.commit is .OnDemand { previous } {
             // A first release and a recovery already checked every tag and release.
             if source is .GitHub && !p.first && !p.recovering && !still_next(p, previous, source, mut budget)? {
                 std.sys.Stdio.eprintln("$previous is no longer the latest release, or a newer tag exists. ${p.tag} was not released. Start a new release to plan again.")
                 return .Conflict
             }
         }
-        if source is .GitHub && remaining_reads(seen.len(), p.assets.len(), retries_left, p.first, p.previous.is_some()) > budget.remaining {
+        if source is .GitHub && remaining_reads(seen.len(), p.assets.len(), retries_left, p.first, p.commit is .OnDemand { .. }) > budget.remaining {
             std.sys.Stdio.eprintln("phase=inventory reason=insufficient-read-budget attempt=${budget.attempt}")
             return .Conflict
         }

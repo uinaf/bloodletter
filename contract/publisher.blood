@@ -34,7 +34,8 @@ priv fn track_operation(args: Vec<str>) -> Outcome needs { Digests, Publisher, s
     let p = Plan { repo: bound.binding.repo.clone(), tag: bound.binding.tag.clone(), sha: bound.binding.sha.clone(), assets: [] }
     let version = bound.binding.tag[bound.track.prefix.len()..]
     let .Some(files) = resolved_assets(bound.track, version) else { return .Conflict }
-    p.previous = bound.binding.previous.clone()
+    p.commit = if bound.binding.previous is .Some(previous) { .OnDemand { previous: previous.clone() } }
+        else if grant.manualBranch is .Some(branch) { .Approved { branch: branch.clone() } } else { .Newest }
     p.rules = .Some(Rules { track: bound.track.clone(), grant, policy: args[1].clone(), binding: args[2].clone() })
     p.recovering = bound.binding.recovery.is_some()
     p.first = bound.binding.firstPolicy.is_some()

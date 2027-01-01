@@ -30,7 +30,7 @@ test "a manual run without onDemand needs the approval branch in the pinned gran
         assert selected(config.replace("\"name\"", "\"manualBranch\":\"caller\",\"name\""), "stable").is_none()
         let .Some(t) = selected(config, "stable") else { assert false; return }
         let p = decode_plan(r#"{"repo":"example/project","tag":"v1.0.0","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","assets":[],"rules":{"grant":{"manualBranch":"caller"}}}"#)?
-        assert p.rules.is_none()
+        assert p.rules.is_none() && p.commit is .Newest
         for text in [raw.clone(), custom.clone()] {
             let .Some(policy) = owner_policy(text, text_digest(text))? else { assert false; return }
             let ctx = Context { actions: "true", repo: p.repo.clone(), sha: p.sha.clone(), branch: "refs/heads/main",
