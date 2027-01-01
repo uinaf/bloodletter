@@ -58,3 +58,17 @@ test "the plain npm job covers a group only when the whole matrix was skipped" {
         assert unstarted([stopped.clone()], "@a/b", false)?
     }
 }
+
+test "the tag and release jobs of a group prove that their own write never started" {
+    for row in [("tag", "Reserve npm tag"), ("github", "Finalize npm release")] {
+        for name in [row.0.clone(), "release / ${row.0}"] {
+            for group in [true, false] {
+                for step in ["skipped", "failure", "success"] {
+                    let job = matrix_job(name, "\"failure\"", upload_step(step).replace("Publish tested npm archive", row.1))
+                    let page = "{\"total_count\":1,\"jobs\":[$job]}"
+                    assert npm_skipped(std.json.decode<Jobs>(page)?, "42", 1, "abc", row.0, false, "", group) == (step == "skipped")
+                }
+            }
+        }
+    }
+}

@@ -26,8 +26,8 @@ priv fn npm_skipped(page: Jobs, run: str, n: u64, sha: str, writer: str = "npm",
             found = true
             continue
         }
-        // A group shares the plain name only when its whole matrix was skipped.
-        if conclusion != "failure" || (group && !own) { return false }
+        // Upload jobs of a group share the plain name only when its whole matrix was skipped.
+        if conclusion != "failure" || (group && writer == "npm" && !own) { return false }
         for step in job.steps {
             if step.name != step_name { continue }
             if found || (step.conclusion ?? "") != "skipped" { return false }
