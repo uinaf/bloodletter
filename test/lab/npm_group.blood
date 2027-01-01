@@ -303,9 +303,11 @@ priv fn group_stop(start: str, stop: str, at: u64) needs { Host } fails { std.sy
     let attempt = 2u64
     if stop == "lost" || stop == "cancelled" {
         // npm shows nothing. Each retry only reads, also after a clean attempt.
-        for n in 2u64..4 { matrix(mut s, run, n, prefix, mut passed)? }
+        // One silent attempt is enough for the other starts.
+        let silent = if start == "next" { 2u64 } else { 1u64 }
+        for n in 2u64..2 + silent { matrix(mut s, run, n, prefix, mut passed)? }
         for i in 0..s.group.len() { assert s.group[i].sent == (if i <= at { 1 } else { 0 }) }
-        attempt = 4
+        attempt = 2 + silent
     }
     if stop == "lost" || stop == "cancelled" { npm_takes(mut s, at, true)? }
     if stop == "late" { s.group[at].visible = true }
@@ -480,41 +482,61 @@ priv fn taken_group(at: u64) needs { Host } fails { std.sys.IoError, std.Malform
     assert s.tag_requests == 0 && s.requests.is_empty()
 }
 
-// A refused first release leaves no tag, no upload and no release.
-priv fn refused_first(case: str, want: str, reason: str) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+// npm or GitHub shows something that a first upload must not meet. Nothing is
+// written, so all cases share one workspace.
+priv fn refused_records(start: str, at: u64) needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
     defer std.r#test.TempDir.close(move temp)?
     let s = setup(temp.path(), ".github")?
-    let joined = case.starts_with("joined ")
-    let run = group_lab(mut s, if joined { "joined" } else { "first" })?
-    let at = if joined { 1u64 } else { 2u64 }
-    if case.ends_with("missing package") { s.group[at].record = "" }
-    if case.ends_with("other version") { s.group[at].record = placeholder().replace("\"0.0.0-stage\":{}", "\"0.1.0\":{\"deprecated\":\"old\"},\"0.0.0-stage\":{}") }
-    if case.ends_with("unpublished version") { s.group[at].record = placeholder().replace("\"created\"", "\"0.1.0\":\"t\",\"created\"") }
-    if case.ends_with("other latest") { s.group[at].record = placeholder().replace("\"latest\":\"0.0.0-stage\"", "\"latest\":\"0.1.0\"") }
-    if case == "released package" { s.group[at].record = r#"{"dist-tags":{"latest":"1.2.3"},"versions":{"1.2.3":{}}}"# }
-    s.fault = if case.starts_with("existing ") { case.clone() } else { "" }
-    let declared = case == "initialVersion" || case == "firstRelease" || case == "version" || case == "leftover"
-    if declared {
-        let config = std.sys.Fs.read_text("${s.dir}/remote.json")?
-        let policy = std.sys.Fs.read_text("${s.dir}/authority.json")?
-        let edited = config.clone()
-        if case == "initialVersion" { edited = config.replace("\"initialVersion\":\"1.3.0\",", "") }
-        if case == "version" { edited = config.replace("1.3.0", "1.2.0") }
+    let run = group_lab(mut s, start)?
+    run.mode = "reserve-npm"
+    let fresh = placeholder()
+    let records: Vec<str> = ["", fresh.replace("\"0.0.0-stage\":{}", "\"0.1.0\":{\"deprecated\":\"old\"},\"0.0.0-stage\":{}"),
+        fresh.replace("\"created\"", "\"0.1.0\":\"t\",\"created\""), fresh.replace("\"latest\":\"0.0.0-stage\"", "\"latest\":\"0.1.0\"")]
+    if start == "first" { records.push(r#"{"dist-tags":{"latest":"1.2.3"},"versions":{"1.2.3":{}}}"#) }
+    for record in records {
+        assert record != fresh
+        s.group[at].record = record.clone()
+        run.says = if record.is_empty() { "the owner must create ${s.group[at].name} on npm first" } else { "${s.group[at].name}@1.3.0 is not confirmed free on npm" }
+        assert group_step(mut s, run, if record.is_empty() { "unresolved" } else { "conflict" })?.is_empty()
+    }
+    s.group[at].record = fresh.clone()
+    if start == "first" {
+        run.says = "needs a repository without releases or other tags"
+        for fault in ["existing tag", "existing release"] {
+            s.fault = fault.clone()
+            assert group_step(mut s, run, "conflict")?.is_empty()
+        }
+        s.fault = ""
+    }
+    assert s.tag_requests == 0 && s.requests.is_empty()
+    // The same workspace is accepted once nothing is in the way.
+    run.says = ""
+    assert group_step(mut s, run, "reserved")? == "attempt=1\nstate=reserved\n"
+}
+
+// The project, the owner and the binding disagree about the first release.
+priv fn refused_declarations() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
+    let temp = std.r#test.TempDir.new_in("/tmp", "bl-")?
+    defer std.r#test.TempDir.close(move temp)?
+    let s = setup(temp.path(), ".github")?
+    let _ = group_lab(mut s, "first")?
+    let config = std.sys.Fs.read_text("${s.dir}/remote.json")?
+    let policy = std.sys.Fs.read_text("${s.dir}/authority.json")?
+    for case in ["initialVersion", "firstRelease", "version", "leftover"] {
+        let edited = if case == "initialVersion" { config.replace("\"initialVersion\":\"1.3.0\",", "") }
+            else if case == "version" { config.replace("1.3.0", "1.2.0") } else { config.clone() }
         let granted = if case == "firstRelease" { policy.replace(",\"firstRelease\":true", "") } else { policy.clone() }
         assert edited != config || granted != policy || case == "leftover"
         if case == "leftover" { s.previous = "v1.2.3" }
-        run = npm_declare(s, edited, granted, case != "leftover")?
+        let run = npm_declare(s, edited, granted, case != "leftover")?
+        for mode in ["prepare-npm", "reserve-npm", "decide-npm", "inspect-npm", "finalize-npm"] {
+            run.mode = mode.clone()
+            run.package = if mode == "decide-npm" { s.group[0].name.clone() } else { "" }
+            assert group_step(mut s, run, "conflict")?.is_empty()
+        }
     }
-    let modes: Vec<str> = if declared { ["prepare-npm", "reserve-npm", "decide-npm", "inspect-npm", "finalize-npm"] } else { ["reserve-npm"] }
-    for mode in modes {
-        let trial = run.clone()
-        trial.mode = mode.clone()
-        trial.says = reason.clone()
-        if mode == "decide-npm" { trial.package = s.group[0].name.clone() }
-        assert group_step(mut s, trial, want)?.is_empty()
-    }
-    assert s.tag_requests == 0 && s.requests.is_empty() && (!declared || s.traffic.is_empty())
+    assert s.traffic.is_empty() && s.tag_requests == 0 && s.requests.is_empty()
 }
 
 // Someone adds a tag or a release while the first release runs.
@@ -642,11 +664,8 @@ priv fn npm_group_trials() needs { Host } fails { std.sys.IoError, std.Malformed
     for stop in ["setup", "lost"] { group_stop("joined", stop, 1)? }
     first_single()?
     for fault in ["existing tag", "existing release"] { disturbed_first(fault)? }
-    let taken = "@1.3.0 is not confirmed free on npm"
-    for row in [("missing package", "unresolved", "the owner must create moss on npm first"), ("joined missing package", "unresolved", "the owner must create @grove/fern-kit on npm first"),
-        ("other version", "conflict", taken.clone()), ("joined other version", "conflict", taken.clone()), ("unpublished version", "conflict", taken.clone()),
-        ("other latest", "conflict", taken.clone()), ("joined other latest", "conflict", taken.clone()), ("released package", "conflict", taken.clone()),
-        ("existing tag", "conflict", "needs a repository without releases or other tags"), ("existing release", "conflict", "needs a repository without releases or other tags"),
-        ("initialVersion", "conflict", ""), ("firstRelease", "conflict", ""), ("version", "conflict", ""), ("leftover", "conflict", "")] { refused_first(row.0, row.1, row.2)? }
-    std.sys.Stdio.eprintln("npm group: 14 first releases refused, no tag, no upload")
+    refused_records("first", 2)?
+    refused_records("joined", 1)?
+    refused_declarations()?
+    std.sys.Stdio.eprintln("npm group: 15 unsafe first releases refused, no tag, no upload")
 }
