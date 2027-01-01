@@ -81,7 +81,8 @@ end
     for name in ["Other.app", "Folder/Other App.app"] {
         assert tap(p, current.replace("slopwake.app", name)) == .Update { formula: next.replace("slopwake.app", name) }
     }
-    for name in ["slopwake", ".app", "/slopwake.app", "../slopwake.app", "Folder/.app", "#{version}/slopwake.app"] {
+    for name in ["slopwake", ".app", "/slopwake.app", "../slopwake.app", "Folder/.app", "#{version}/slopwake.app",
+        "#@name/slopwake.app", "\\x2e\\x2e/slopwake.app"] {
         assert tap(p, current.replace("slopwake.app", name)) == .Conflict
     }
     assert tap(p, current.replace("  app \"slopwake.app\"\n", "")) == .Conflict
