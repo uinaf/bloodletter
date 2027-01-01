@@ -38,11 +38,10 @@ priv fn verify_track(pin: str, binding: str, plan: str, historical: bool) -> Out
     let .Some(bound) = resolve_binding(move b, "")? else { return .Conflict }
     let operation = if bound.track.assets.is_empty() { "empty" } else { "publish" }
     for g in policy.grants {
-        if g.repo != p.repo || g.track != bound.track.name || g.operation != operation { continue }
-        if operation == "empty" && !package_names(bound.track.package, bound.track.packages).is_empty() { continue }
-        if !recovery_matches(bound, g, pin) { continue }
-        if !identity(g.repo, g.repositoryId)? { continue }
-        p.rules = .Some(Rules { track: bound.track, grant: g.clone(), policy: pin.clone(), binding: binding.clone() })
+        let .Some(grant) = matching_grant(policy, bound.track, p.repo, "${g.repositoryId}", operation) else { continue }
+        if !recovery_matches(bound, grant, pin) { continue }
+        if !identity(grant.repo, grant.repositoryId)? { continue }
+        p.rules = .Some(Rules { track: bound.track, grant, policy: pin.clone(), binding: binding.clone() })
         return inspect(p, bound.notes, "received", historical)?
     }
     .Conflict

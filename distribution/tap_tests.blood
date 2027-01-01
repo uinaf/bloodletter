@@ -7,7 +7,7 @@ test "configured cask stages only the granted ZIP and file" {
         signer: "forge/desk/.github/workflows/build.yml", operation: "cask", package: "", destination: "apps",
         target: "coast/homebrew-apps", targetId: 34, path: "Casks/desk.rb" }
     let rules = Rules { track, grant, binding: text_digest("binding"), policy: text_digest("policy") }
-    let .Some(route) = granted_formula(rules) else { assert false; return }
+    let .Some(route) = granted_formula(rules.grant, rules.track) else { assert false; return }
     provide { std.sys.Process.Test } { check_tap_history(route, "Casks/desk.rb", "main")? }
     let p = example()
     p.repo = "forge/desk"
@@ -35,7 +35,7 @@ end
     paired.assets[1].name = "Desk-1.4.0.zip.sha256"
     assert tap(paired, current) == .Update { formula: formula.clone() }
     rules.grant.path = "Casks/peer.rb"
-    assert granted_formula(rules).is_none()
+    assert granted_formula(rules.grant, rules.track).is_none()
     provide { std.sys.Host } {
         let work = std.r#test.TempDir.new()?
         defer work.close()?

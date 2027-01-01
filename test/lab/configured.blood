@@ -3,7 +3,10 @@ namespace lab
 priv fn configured_writer() needs { Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, std.os.Errno } {
     configured_attempt("no predecessor")?
     configured_attempt("missing firstPolicy")?
-    for state in ["tag", "draft", "partial"] { successor(state)? }
+    for state in ["tag", "draft", "partial"] {
+        successor(state)?
+        successor(state, "workflow_dispatch")?
+    }
     configured_dispatch("upload lag")?
     configured_dispatch("last detail lag")?
     for fault in ["old first", "nested", "rejected", "loss", "before patch", "stale"] { configured_attempt(fault)? }
@@ -200,6 +203,7 @@ priv fn writer(s: Lab, attempt: str = "1") -> Run needs { std.sys.Fs } fails { s
     let policy = r#"{"version":1,"grants":[{"repo":"REPO","repositoryId":789,"track":"TRACK","event":"EVENT","workflow":"WORKFLOW","signer":"SIGNER","operation":"OP","package":"","destination":"","target":"","targetId":0,"path":""}]}"#
         .replace("REPO", s.plan.repo).replace("TRACK", track).replace("EVENT", s.event).replace("WORKFLOW", s.workflow)
         .replace("SIGNER", signer).replace("OP", operation)
+    if native { policy = policy.replace("\"path\"", "\"manualBranch\":\"verified\",\"path\"") }
     let config_hash = digest(std.bytes.of_str(config))
     let notes_hash = digest(std.bytes.of_str(s.notes))
     let binding = r#"{"repo":"REPO","sha":"SHA","track":"TRACK","tag":"TAG","configuration":"CONFIG","notes":"NOTES"}"#

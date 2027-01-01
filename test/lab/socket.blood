@@ -63,7 +63,8 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
     if !s.npm_hash.is_empty() { return npm_get(s, fd, path)? }
     if !s.reserved_sha.is_empty() {
         if path == "$base/git/matching-refs/tags/v" {
-            let extra = if s.fault == "late tag" { ",{\"ref\":\"refs/tags/v1.3.2\"}" } else { "" }
+            let extra = if s.fault == "late tag" { ",{\"ref\":\"refs/tags/v1.3.2\"}" }
+                else if s.fault == "repeated tag" { ",{\"ref\":\"refs/tags/v1.3.0\"}" } else { "" }
             return reply(fd, 200, "[{\"ref\":\"refs/tags/v1.2.3\"},{\"ref\":\"refs/tags/v1.3.0\"}$extra]")?
         }
         if path == "$base/releases/latest" {
@@ -97,6 +98,7 @@ priv fn get(mut s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
         if path.ends_with("/heads/verified") && s.fault == "verified divergence" {
             sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         }
+        if path.ends_with("/heads/verified") && s.fault == "main left verified" { sha = s.plan.sha.clone() }
         return reply(fd, 200, "{\"object\":{\"type\":\"commit\",\"sha\":\"$sha\"}}")?
     }
     let current = if s.changes.is_empty() { "" } else { std.json.encode(s.release) }
@@ -273,7 +275,7 @@ priv fn handle(mut s: Lab, fd: std.os.Fd, req: Request, pid: u32) needs { Host }
             s.rejected += 1
             return reply(fd, 422, "{}")?
         }
-        let expected = if s.event == "workflow_dispatch" {
+        let expected = if s.event == "workflow_dispatch" && s.plan.tag.starts_with("native/") {
             "{\"name\":\"Native bootstrap 1.2.3\",\"body\":\"${s.notes}\",\"draft\":false,\"make_latest\":\"false\"}"
         } else if s.workflow == "build.yml" {
             "{\"name\":\"${s.plan.tag}\",\"body\":${std.json.encode(s.notes)},\"draft\":false}"

@@ -88,8 +88,9 @@ By default every push to `main` can release. If `main` moves before Wax
 creates the tag, Wax returns `superseded` and expects the newer push to
 release both changes.
 
-Some repositories release only from a chosen commit, for example one whose
-subject starts with `release:`. There the newer push releases nothing. Set
+Some repositories release only when somebody asks, with a
+[manual run](#start-a-release-by-hand) or with a commit whose subject starts
+with `release:`. There the newer push releases nothing. Set
 `"onDemand": true` on the track. Wax then releases the planned commit even
 if `main` has newer commits. They wait for the next release.
 
@@ -108,16 +109,55 @@ Just before the tag, Wax checks in this order:
 | GitHub does not answer, or the answer is incomplete | `unresolved` |
 
 A refusal exits with 1 and creates no tag. All other checks stay the same.
-An on-demand track never returns `superseded`.
+`publish-track` never returns `superseded` for an on-demand track. A formula or
+cask update still does, if a newer release exists by then. `main` can also move
+between the last read and the tag. The release then still goes ahead.
 
 - The track must be `latest`. Npm-only tracks cannot use `onDemand`, because
   `reserve-npm` still expects the newest commit.
 - Serialize the whole workflow, from the plan to the release. Then a second
   release commit is planned after the first release. Without this, the
   second one is refused if the first release finishes after its plan.
+- For the first release, `main` must not move before the plan is ready.
+  Otherwise `plan-track` returns `reconcile`. Start a new run.
 - The setting is in the release commit. `binding.json` gains a `previous`
-  field. Every job needs a Wax version that knows both. Older versions refuse
-  them.
+  field. The npm commands require the same value in `PREVIOUS`. Every job
+  needs a Wax version that knows both. Older versions refuse them.
+
+#### Start a release by hand
+
+An on-demand track can release from a `workflow_dispatch` run on `main`:
+
+```sh
+gh workflow run release.yml --ref main
+```
+
+Wax releases the commit of that run, `GITHUB_SHA`. Conventional Commits still
+give the version. To allow it, set `"event": "workflow_dispatch"` on every
+grant of the track: `publish` or `empty`, `npm`, `formula` and `cask`. Each
+grant allows one event. The change therefore stops releases from pushes.
+
+| Manual run | Result |
+| --- | --- |
+| Nothing to release since the last release | `skip`, exit 0, no output |
+| On another branch or on a tag | `usage` |
+| The grant still has `"event": "push"` | `conflict` |
+| No owner policy, or no `onDemand` on the track | `conflict` |
+| A grant of the track names this workflow file with another event | `conflict` |
+| No grant for the npm package or the `destination` of the track | `conflict` |
+| A second run after the first one released the same commit | `skip` |
+| A second run that was planned before the first one released the same commit | `complete` with the same notes and files, otherwise `conflict`. It writes nothing. |
+| A second run for another commit, planned before the first one released | `conflict` |
+
+Before the tag, Wax makes the checks above. They replace the approval
+branch, so an on-demand track refuses a grant with `manualBranch`. Everyone
+with write access to the repository can start a run, but only a commit that
+is on `main` can be released.
+
+Reruns, npm, Homebrew, `firstRelease` and `retirement` follow the same rules
+as on a push. A rerun keeps its event and its commit. Change the grants only
+when no release is running or waiting for recovery. Wax pins the policy for
+the whole run.
 
 ### Plan from a checkout
 
@@ -275,12 +315,14 @@ Remove both opt-ins after onboarding.
    restricts reruns to inspection. Restore the original inputs and run
    `wax publish-track "$POLICY" "$BINDING" "$PLAN"`. Only this job needs
    write access. Use the repository token. Keep the planning and preparation
-   digests in separate job outputs. Before creating a tag on manual dispatch,
-   Wax requires both `main` and `verified` to point to the bound source commit.
-   The credential owner can replace `verified` by setting `"manualBranch":
-   "release-ready"` on a `workflow_dispatch` grant for `publish` or `empty`
-   in the pinned `authority.json`. Use a single branch name without slashes,
-   distinct from `main`. Neither check can be disabled.
+   digests in separate job outputs. A track without
+   [`onDemand`](#start-a-release-by-hand) can release on manual dispatch only
+   with an approval branch. The credential owner sets it, for example
+   `"manualBranch": "verified"`, on a `workflow_dispatch` grant for `publish`
+   or `empty` in the pinned `authority.json`. Use a single branch name without
+   slashes, distinct from `main`. Before the tag, Wax requires both `main` and
+   that branch to point to the bound source commit. Without `manualBranch`, Wax
+   refuses the grant.
 3. After `complete`, run `wax inspect-track "$POLICY" "$BINDING" "$PLAN"`
    with read access. It checks the original plan, title, notes, signed subjects
    and whether GitHub marks this release as latest, as configured.
@@ -302,6 +344,7 @@ First inspect the original run, tag, draft and uploads. If GitHub published
 the release, verify it. Never replay an uncertain write or move a tag.
 For an unpublished version, the credential owner can permanently reserve
 that version on a `push` grant for a latest `publish` or `empty` track.
+An [on-demand](#start-a-release-by-hand) track can use a `workflow_dispatch` grant.
 Keep the writer serialized and wait for the original run to finish.
 
 1. Retain the original artifacts. In the trusted `authority.json`, add a
@@ -457,7 +500,8 @@ commit signature, registry and main branch. A newer main returns `superseded`.
 Only `reserved` permits the next job. Wax appends `attempt` to `GITHUB_OUTPUT`
 only when it creates the tag and verifies its target.
 
-Run `wax decide-npm "$POLICY" "$BINDING"` on a serialized main push after reserving the tag.
+Run `wax decide-npm "$POLICY" "$BINDING"` on a serialized main push after reserving the tag,
+or in the [manual run](#start-a-release-by-hand) that released the archives.
 Use the same archive and environment as `inspect-npm`. Keep the caller’s
 `GITHUB_EVENT_NAME`, `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`. Set
 `RESERVED_ATTEMPT` from the tag job that created the tag in this run.
@@ -612,7 +656,7 @@ pinning by digest. This command doesn't run the image or check the deployment.
 <summary><code>plan-track</code> · Select a release from a full checkout</summary>
 
 Run `wax plan-track stable project` for the `stable` track in `wax.json` on
-a push to `main`. Check out the caller at `project` with full history and tags.
+a push to `main`, or on `main` in a manual run of an on-demand track. Check out the caller at `project` with full history and tags.
 Give `gh` read access to the repository. Wax reads the Actions repository,
 SHA, event, ref and attempt. It checks the latest immutable release, its tag,
 and ancestry against `origin/main`.
@@ -806,7 +850,7 @@ If the release is newer, test `proposal/Formula/tool.rb` before pushing it to
 the tap. A matching or newer formula produces no file. Different hashes for
 the same version stop the update.
 
-For a main push, restore the original binding and notes, supply `VERSION`
+For a main push or a manual release, restore the original binding and notes, supply `VERSION`
 and the pinned owner policy, and pass `"$POLICY" "$BINDING"` after each
 `formula` subcommand. The grant must allow `Formula/<repository>.rb` in the
 exact target repository. By default the stable track supplies the checksum
@@ -865,7 +909,7 @@ end
 Use `wax cask prepare "$POLICY" "$BINDING"` for a configured cask. The older `wax tap`
 command reads a plan without grants and cannot restore cask authority.
 
-On push, run `wax formula route "$POLICY" "$BINDING"` before checkout.
+On a push or a manual release, run `wax formula route "$POLICY" "$BINDING"` before checkout.
 Isolated tap dispatch uses `wax formula route "$REVIEW_POLICY"`. Both write `destination`, `tap` and
 `writer` to `GITHUB_OUTPUT`. [Formula routes](../distribution/formula.blood)
 check the caller's repository ID, event and workflow. Every step verifies

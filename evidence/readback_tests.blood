@@ -38,7 +38,7 @@ priv layer TrackFixture(move config: str, move fault: str): std.sys.Process need
 
 test "portable track readback checks the pinned inputs and signer without granting writer access" {
     provide { std.sys.MemFs, FixtureDigests } {
-        for fault in ["ok", "policy", "binding", "plan", "id", "operation", "source", "config", "notes", "title", "null", "newer", "historical", "signer"] {
+        for fault in ["ok", "policy", "binding", "plan", "id", "operation", "trigger", "source", "config", "notes", "title", "null", "newer", "historical", "signer"] {
         let p = example()
         let hash = p.assets[0].digest[7..].clone()
         p.assets.push(Asset { name: "SHA256SUMS", digest: "sha256:$hash" })
@@ -50,7 +50,9 @@ test "portable track readback checks the pinned inputs and signer without granti
             provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.SystemStdio, std.sys.Clock.Live,
                 ReleaseFixture(move proof), ArchiveFixture(false), TrackFixture(move config, fault.clone()) } {
                 let owner = if fault == "id" { policy.replace("789", "790") }
-                    else if fault == "operation" { policy.replace("publish", "sign") } else { move policy }
+                    else if fault == "operation" { policy.replace("publish", "sign") }
+                    // The publisher refuses this grant on a track without onDemand.
+                    else if fault == "trigger" { policy.replace("push", "workflow_dispatch") } else { move policy }
                 let plan = if fault == "source" { encode_plan(p).replace("v1.0.0", "v2.0.0") } else { encode_plan(p) }
                 std.sys.write_text("authority.json", owner)?
                 std.sys.write_text("binding.json", binding)?

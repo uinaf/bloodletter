@@ -29,7 +29,7 @@ priv struct OwnerPolicy {
 priv fn valid_grant(g: Grant) -> bool {
     if !repository_name(g.repo) || g.repositoryId == 0 || !leaf(g.track) || !leaf(g.workflow) ||
         !g.workflow.ends_with(".yml") || (g.event != "push" && g.event != "workflow_dispatch") { return false }
-    if g.firstRelease.is_some() && (g.event != "push" || (g.operation != "publish" && g.operation != "empty" && g.operation != "npm")) { return false }
+    if g.firstRelease.is_some() && (g.manualBranch.is_some() || (g.operation != "publish" && g.operation != "empty" && g.operation != "npm")) { return false }
     if g.manualBranch is .Some(branch) {
         if g.event != "workflow_dispatch" || (g.operation != "publish" && g.operation != "empty") ||
             !leaf(branch) || branch == "main" || branch == "HEAD" || branch.contains("..") ||
@@ -37,7 +37,7 @@ priv fn valid_grant(g: Grant) -> bool {
     }
     if g.retirement is .Some(r) {
         if r.previous.is_empty() != (g.firstRelease ?? false) { return false }
-        if g.event != "push" || (g.operation != "publish" && g.operation != "empty") ||
+        if g.manualBranch.is_some() || (g.operation != "publish" && g.operation != "empty") ||
             !valid_retirement(g.repo, r) || !configured_retirement(r, g.operation) { return false }
     }
     if !g.signer.is_empty() {
@@ -119,9 +119,18 @@ priv fn same_packages(g: Grant, track: Track) -> bool {
     true
 }
 
+// Without an approval branch, a manual run can release only an on-demand track.
+// The two rules exclude each other, so a project cannot drop its owner's check.
+priv fn trigger_matches(g: Grant, track: Track) -> bool {
+    let on_demand = track.onDemand ?? false
+    if g.manualBranch.is_some() { return !on_demand }
+    g.event == "push" || on_demand
+}
+
 priv fn matching_grant(policy: OwnerPolicy, track: Track, repo: str, id: str, operation: str) -> Option<Grant> {
     for g in policy.grants {
         if g.operation != operation || g.repo != repo || "${g.repositoryId}" != id || g.track != track.name { continue }
+        if !trigger_matches(g, track) { return .None }
         if operation == "npm" && !same_packages(g, track) { return .None }
         if operation == "empty" && !package_names(track.package, track.packages).is_empty() { return .None }
         if (g.retirement.is_some() || (g.firstRelease ?? false)) && !track.latest { return .None }
@@ -136,6 +145,27 @@ priv fn matching_grant(policy: OwnerPolicy, track: Track, repo: str, id: str, op
     .None
 }
 
+// Planning is the last step before anything is public. Find a delivery that
+// would be refused after the release. Another workflow file can deliver too.
+priv fn delivery_problem(policy: OwnerPolicy, track: Track, context: Context, id: str) -> Option<str> {
+    for g in policy.grants {
+        if g.repo == context.repo && "${g.repositoryId}" == id && g.track == track.name && g.event != context.event &&
+            context.workflow == "${g.repo}/.github/workflows/${g.workflow}@refs/heads/main" {
+            return .Some("The ${g.operation} grant expects event ${g.event}, not ${context.event}. All grants of this workflow need the same event.")
+        }
+    }
+    if !package_names(track.package, track.packages).is_empty() && matching_grant(policy, track, context.repo, id, "npm").is_none() {
+        return .Some("wax.json names an npm package, but no npm grant matches it.")
+    }
+    if track.destination.is_empty() { return .None }
+    for operation in ["formula", "cask"] {
+        if matching_grant(policy, track, context.repo, id, operation) is .Some(grant) {
+            if granted_formula(grant, track).is_some() { return .None }
+        }
+    }
+    .Some("wax.json has the destination ${track.destination}, but no formula or cask grant matches it.")
+}
+
 priv fn delivery_rules(operation: str, pin: str, expected: str, released: bool = true) -> Option<Rules> needs { Digests, std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
     let .Some(policy) = owner_policy(std.sys.Fs.read_text("authority.json")?, pin)? else { return .None }
     let prefix = if operation == "npm" { "payload/" } else { "" }
@@ -144,7 +174,11 @@ priv fn delivery_rules(operation: str, pin: str, expected: str, released: bool =
     let .Some(grant) = permission(policy, bound.track, workflow_context(), id, operation) else { return .None }
     if operation == "npm" && !first_npm_matches(bound, grant, pin) { return .None }
     if bound.binding.tag != "v${std.sys.Env.var("VERSION") ?? ""}" { return .None }
-    if operation == "npm" && (!bound.track.latest || bound.binding.notes != (std.sys.Env.var("NOTES_DIGEST") ?? "")) { return .None }
+    if operation == "npm" {
+        if !bound.track.latest || bound.binding.notes != (std.sys.Env.var("NOTES_DIGEST") ?? "") { return .None }
+        let previous = bound.binding.previous ?? ""
+        if !previous.is_empty() && previous != (std.sys.Env.var("PREVIOUS") ?? "") { return .None }
+    }
     if !identity(grant.repo, grant.repositoryId)? { return .None }
     if operation == "npm" && released && !bound.track.assets.is_empty() {
         // A registry delivery can only follow the exact immutable release.
@@ -177,8 +211,7 @@ priv fn authorize_operation(operation: str, pin: str, expected: str) -> Outcome 
     if (operation == "publish" || operation == "empty") && !recovery_matches(bound, grant, pin) { return .Conflict }
     if operation == "npm" && !first_npm_matches(bound, grant, pin) { return .Conflict }
     if operation == "formula" || operation == "cask" {
-        let rules = Rules { track: bound.track.clone(), grant: grant.clone(), policy: pin.clone(), binding: expected.clone() }
-        if granted_formula(rules).is_none() { return .Conflict }
+        if granted_formula(grant, bound.track).is_none() { return .Conflict }
     }
     if !identity(grant.repo, grant.repositoryId)? { return .Conflict }
     if !grant.target.is_empty() && !identity(grant.target, grant.targetId)? { return .Conflict }

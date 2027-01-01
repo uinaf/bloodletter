@@ -271,7 +271,8 @@ priv fn npm_inspection(p: Npm, phase: NpmPhase, package: str = "") -> Outcome ne
     let tag = "repos/${p.repo}/commits/tags/v${p.version}"
     if std.json.decode<ObjectRef>(get(tag)?)?.sha != p.sha { return .Conflict }
     if phase == .Decide {
-        if (std.sys.Env.var("GITHUB_EVENT_NAME") ?? "") != "push" { return .Usage }
+        let event = if p.grant is .Some(g) { g.event.clone() } else { "push" }
+        if (std.sys.Env.var("GITHUB_EVENT_NAME") ?? "") != event { return .Usage }
         let state = decide_npm(p, items, first)?
         if state == .Eligible || state == .Complete {
             if p.packages.is_some() { npm_output("file=${items[first].file}\n")? }

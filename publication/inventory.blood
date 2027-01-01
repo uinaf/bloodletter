@@ -68,17 +68,40 @@ priv fn contains_commit(raw: str, oid: str) -> bool fails { std.json.Bad } {
 priv fn still_next(p: Plan, previous: str, source: Source, mut budget: PublicationBudget) -> bool needs { Publisher } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
     let base = "repos/${p.repo}"
     budget.trail.stage = .Source
-    let latest = std.json.decode<Predecessor>(read_release(mut budget, source, "$base/releases/latest", ["--fail"])?)?
-    if latest.tag_name != previous || !latest.immutable || latest.draft || latest.prerelease { return false }
-    let refs = std.json.Cursor.new(read_release(mut budget, source, "$base/git/matching-refs/tags/v", ["--fail"])?)
-    let found = false
+    if latest_release(base, source, mut budget)? != .Some(previous.clone()) { return false }
+    let .Some(tags) = version_tags(base, source, mut budget)? else { return false }
+    newest_version(tags, previous)
+}
+
+priv fn latest_release(base: str, source: Source, mut budget: PublicationBudget) -> Option<str> needs { Publisher } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let raw = read_release(mut budget, source, "$base/releases/latest", ["--fail"])?
+    let object = std.json.Cursor.new(raw)
+    if object.raw()?.len() != raw.trim().len() || !unambiguous(object, ["tag_name", "immutable", "draft", "prerelease"])? { return .None }
+    let latest = std.json.decode<Predecessor>(raw)?
+    if latest.draft || latest.prerelease || !latest.immutable || !numeric_tag(latest.tag_name) ||
+        stable_version(latest.tag_name[1..]).len() != 3 { return .None }
+    .Some(latest.tag_name)
+}
+
+// GitHub does not page this list. One response has every matching tag.
+priv fn version_tags(base: str, source: Source, mut budget: PublicationBudget) -> Option<Set<str>> needs { Publisher } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let raw = read_release(mut budget, source, "$base/git/matching-refs/tags/v", ["--fail"])?
+    let refs = std.json.Cursor.new(raw)
+    if refs.raw()?.len() != raw.trim().len() { return .None }
+    let tags = Set.new<str>()
     while refs.next_elem()? is .Some(item) {
+        if !unambiguous(item, ["ref"])? { return .None }
         let name = item.field("ref")?.as_str()?
-        if !name.starts_with("refs/tags/v") { return false }
-        if name == "refs/tags/$previous" { found = true }
-        else if blocks_release(name[10..], stable_version(previous[1..])) { return false }
+        if !name.starts_with("refs/tags/v") || !tags.insert(name[10..].clone()) { return .None }
     }
-    found
+    .Some(tags)
+}
+
+priv fn newest_version(tags: Set<str>, previous: str, reserved: str = "") -> bool {
+    for tag in tags.items_view() {
+        if tag != reserved && blocks_release(tag, stable_version(previous[1..])) { return false }
+    }
+    tags.contains(previous)
 }
 
 // Only the writer sees private drafts. Check the entire reviewed snapshot
@@ -90,23 +113,11 @@ priv fn reservation_matches(p: Plan, r: Retirement, listed: Option<Release>, sou
             !signed_source(read_release(mut budget, source, "$base/commits/${r.sha}", ["--fail"])?, r.sha)? { return false }
         return reservation_snapshot(base, r, listed, source, mut budget)?
     }
-    let latest = std.json.decode<Predecessor>(read_release(mut budget, source, "$base/releases/latest", ["--fail"])?)?
-    if latest.draft || latest.prerelease || !latest.immutable || !numeric_tag(latest.tag_name) ||
-        stable_version(latest.tag_name[1..]).len() != 3 { return false }
-    if !p.recovering { return blocks_release(latest.tag_name, stable_version(r.tag[1..])) }
-    if latest.tag_name != r.previous || !blocks_release(p.tag, stable_version(r.tag[1..])) || p.sha == r.sha { return false }
-    let refs = std.json.Cursor.new(read_release(mut budget, source, "$base/git/matching-refs/tags/v", ["--fail"])?)
-    let previous = stable_version(r.previous[1..])
-    let predecessor = false
-    let reserved = false
-    while refs.next_elem()? is .Some(item) {
-        let name = item.field("ref")?.as_str()?
-        if !name.starts_with("refs/tags/v") { return false }
-        if name == "refs/tags/${r.previous}" { predecessor = true }
-        if name == "refs/tags/${r.tag}" { reserved = true }
-        else if blocks_release(name[10..], previous) { return false }
-    }
-    if !predecessor || !reserved { return false }
+    let .Some(latest) = latest_release(base, source, mut budget)? else { return false }
+    if !p.recovering { return blocks_release(latest, stable_version(r.tag[1..])) }
+    if latest != r.previous || !blocks_release(p.tag, stable_version(r.tag[1..])) || p.sha == r.sha { return false }
+    let .Some(tags) = version_tags(base, source, mut budget)? else { return false }
+    if !tags.contains(r.tag) || !newest_version(tags, r.previous, r.tag) { return false }
     reservation_snapshot(base, r, listed, source, mut budget)?
 }
 

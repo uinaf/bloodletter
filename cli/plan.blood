@@ -6,8 +6,9 @@ priv fn plan_release(dir: str, track_name: str, pin: str = "") -> Outcome needs 
         sha: std.sys.Env.var("GITHUB_SHA") ?? ""
         attempt: std.sys.Env.var("GITHUB_RUN_ATTEMPT") ?? ""
     }
+    let event = std.sys.Env.var("GITHUB_EVENT_NAME") ?? ""
     if (std.sys.Env.var("GITHUB_REF") ?? "") != "refs/heads/main" ||
-        (std.sys.Env.var("GITHUB_EVENT_NAME") ?? "") != "push" || !valid_run(c.attempt) ||
+        (event != "push" && event != "workflow_dispatch") || !valid_run(c.attempt) ||
         c.sha.len() != 40 || !in_alphabet(c.sha, "0123456789abcdef") ||
         !repository_name(c.repo) || c.repo.split("/")[0].contains(".") {
         return .Usage
@@ -15,6 +16,10 @@ priv fn plan_release(dir: str, track_name: str, pin: str = "") -> Outcome needs 
     let config = source_config(c.repo, c.sha)?
     let .Some(t) = selected(config, track_name) else { return .Conflict }
     if !t.latest || t.prefix != "v" || git(dir, ["show", "${c.sha}:wax.json"])? != config { return .Conflict }
+    if event != "push" && (pin.is_empty() || !(t.onDemand ?? false)) {
+        std.sys.Stdio.eprintln("A manual run needs the owner policy and a track with onDemand in wax.json.")
+        return .Conflict
+    }
     let retirement: Option<Retirement> = .None
     let initial = ""
     let npm = t.assets.is_empty() && !package_names(t.package, t.packages).is_empty()
@@ -28,6 +33,11 @@ priv fn plan_release(dir: str, track_name: str, pin: str = "") -> Outcome needs 
         let id = std.sys.Env.var("GITHUB_REPOSITORY_ID") ?? ""
         let .Some(grant) = permission(policy, t, workflow_context(), id, operation) else {
             if npm { std.sys.Stdio.eprintln("No npm grant matches this repository, workflow, track and package list.") }
+            else { std.sys.Stdio.eprintln("No $operation grant matches this repository, workflow, track and event $event.") }
+            return .Conflict
+        }
+        if delivery_problem(policy, t, workflow_context(), id) is .Some(problem) {
+            std.sys.Stdio.eprintln("$problem Nothing was released.")
             return .Conflict
         }
         if !identity(grant.repo, grant.repositoryId)? { return .Conflict }
