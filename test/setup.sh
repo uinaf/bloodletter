@@ -10,7 +10,6 @@ export GH_CONFIG_DIR="$scratch/gh" GH_NO_UPDATE_NOTIFIER=1
 export RUNNER_OS=Linux RUNNER_ARCH=X64
 archive=(setup/pinned/wax-*-linux-x64.tar.gz)
 [[ ${#archive[@]} == 1 && -f ${archive[0]} ]]
-grep -Fx "file=${archive[0]##*/}" setup/pinned/install.sh
 for fault in archive roots signature release; do
   export RUNNER_TEMP="$scratch/$fault"
   export GITHUB_ACTION_PATH="$RUNNER_TEMP/action" GITHUB_PATH="$RUNNER_TEMP/path"

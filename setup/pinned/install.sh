@@ -4,7 +4,10 @@ start=$(date +%s%3N)
 [[ $RUNNER_OS/$RUNNER_ARCH == Linux/X64 ]]
 dir=$(mktemp -d "$RUNNER_TEMP/wax.XXXXXXXX")
 cd "$dir"
-file=wax-1.2.2-linux-x64.tar.gz
+archive=("$GITHUB_ACTION_PATH"/wax-*-linux-x64.tar.gz)
+file=${archive[0]##*/}
+version=${file#wax-}
+version=${version%-linux-x64.tar.gz}
 digest=b4f891f7a21ac15f58d5e3e211ba821b5db9ea10841b59042ff23b9bee83f972
 commit=36ad3f0ac0ab7e8791b2337d907934429994fd9f
 cp "$GITHUB_ACTION_PATH/$file" "$GITHUB_ACTION_PATH/roots.jsonl" "$GITHUB_ACTION_PATH/build.json" .
@@ -16,14 +19,14 @@ timeout 30s env -u GH_TOKEN -u GITHUB_TOKEN gh attestation verify "$file" -R uin
   jq -e 'length==1 and (.[0].verificationResult.signature.certificate |
     .sourceRepositoryIdentifier=="1512845677" and .sourceRepositoryOwnerIdentifier=="261665463")' >/dev/null
 local_done=$(date +%s%3N)
-timeout 90s gh release verify-asset v1.2.2 "$file" -R uinaf/wax --format json |
-  jq -e --arg digest "$digest" --arg commit "$commit" --arg file "$file" '
+timeout 90s gh release verify-asset "v$version" "$file" -R uinaf/wax --format json |
+  jq -e --arg digest "$digest" --arg commit "$commit" --arg file "$file" --arg tag "v$version" '
     .verificationResult.statement |
     .predicateType=="https://in-toto.io/attestation/release/v0.2" and
-    .predicate.repository=="uinaf/wax" and .predicate.tag=="v1.2.2" and
+    .predicate.repository=="uinaf/wax" and .predicate.tag==$tag and
     .predicate.repositoryId=="1512845677" and .predicate.ownerId=="261665463" and
     .predicate.databaseId=="506062512" and
-    any(.subject[]; .uri=="pkg:github/uinaf/wax@v1.2.2" and .digest.sha1==$commit) and
+    any(.subject[]; .uri=="pkg:github/uinaf/wax@\($tag)" and .digest.sha1==$commit) and
     any(.subject[]; .name==$file and .digest.sha256==$digest)' >/dev/null
 live_done=$(date +%s%3N)
 mkdir bin
