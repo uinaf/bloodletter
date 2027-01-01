@@ -63,8 +63,9 @@ priv fn npm_history(p: Npm, run: str, attempt: str, reservation: str) -> bool ne
     npm_skips(p, run, attempt, "npm")?
 }
 
-priv fn npm_jobs(p: Npm, run: str, attempt: str) -> Option<Jobs> needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
-    let url = "https://api.github.com/repos/${p.repo}/actions/runs/$run/attempts/$attempt/jobs?per_page=100"
+// Without a token, because the jobs have no permission to read Actions.
+priv fn npm_run(p: Npm, path: str) -> Option<str> needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let url = "https://api.github.com/repos/${p.repo}/actions/runs/$path"
     let cmd = std.sys.command("curl")
     cmd.args = ["--disable", "--silent", "--show-error", "--proto", "=https", "--max-time", "5",
         "--globoff", "--write-out", "\n%{http_code}", url]
@@ -72,10 +73,15 @@ priv fn npm_jobs(p: Npm, run: str, attempt: str) -> Option<Jobs> needs { std.sys
     let output = std.sys.Process.run(cmd)?.stdout
     let response = output.rsplit_once("\n") catch { std.NotFound { .. } => return .None }
     if response.after != "200" {
-        std.sys.Stdio.eprintln("Job history for attempt $attempt: HTTP ${response.after}")
+        std.sys.Stdio.eprintln("GET actions/runs/$path: HTTP ${response.after}")
         return .None
     }
-    .Some(std.json.decode<Jobs>(response.before)?)
+    .Some(response.before.clone())
+}
+
+priv fn npm_jobs(p: Npm, run: str, attempt: str) -> Option<Jobs> needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let .Some(raw) = npm_run(p, "$run/attempts/$attempt/jobs?per_page=100")? else { return .None }
+    .Some(std.json.decode<Jobs>(raw)?)
 }
 
 priv fn npm_skips(p: Npm, run: str, attempt: str, writer: str) -> bool needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {

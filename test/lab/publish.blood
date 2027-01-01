@@ -82,12 +82,13 @@ priv fn transport(gh: bool, move args: Vec<str>) -> u8 needs { std.sys.Process, 
         assert args.len() == 6 && args.slice(0, 5) == ["api", "--hostname", "github.com", "--method", "GET"]
         path = "/${args[5]}"
         args = ["--disable", "--silent", "--show-error", "--fail"]
-    } else if npm && args[args.len() - 1].ends_with("/jobs?per_page=100") {
+    } else if npm && args[args.len() - 1].contains("/actions/runs/") {
         // Earlier attempts supply history. The current one only names the calling job.
         for n in 1u64..9 {
             if args[args.len() - 1].contains("/attempts/$n/") { path = "/repos/$repo/actions/runs/123/attempts/$n/jobs?per_page=100" }
             if "$n" == (std.sys.Env.var("GITHUB_RUN_ATTEMPT") ?? "") { break }
         }
+        if args[args.len() - 1].ends_with("/actions/runs/19") { path = "/repos/$repo/actions/runs/19" }
         assert !path.is_empty()
         assert args == ["--disable", "--silent", "--show-error", "--proto", "=https", "--max-time", "5",
             "--globoff", "--write-out", "\n%{http_code}", "https://api.github.com$path"]

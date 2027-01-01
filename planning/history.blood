@@ -92,6 +92,8 @@ priv fn valid_retirement(repo: str, r: Retirement) -> bool {
 }
 
 priv fn configured_retirement(r: Retirement, operation: str) -> bool {
+    // npm releases have no draft, and a first npm release cannot be retired.
+    if operation == "npm" && (r.id != 0 || r.previous.is_empty()) { return false }
     if r.assets.len() > 65 || ((r.id == 0 || operation == "empty") && !r.assets.is_empty()) { return false }
     let names = Set.new<str>()
     let ids = Set.new<u64>()

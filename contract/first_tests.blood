@@ -51,18 +51,18 @@ test "project, owner and binding must agree on the first npm release" {
             if first { binding.firstPolicy = .Some(pin.clone()) }
             let bound = BoundTrack { track, binding, notes: "note" }
             let grant = policy.grants[0].clone()
-            assert first_npm_matches(bound, grant, pin)
-            assert first_npm_matches(bound, grant, text_digest("changed")) != first
+            assert npm_matches(bound, grant, pin)
+            assert npm_matches(bound, grant, text_digest("changed")) != first
             grant.firstRelease = .Some(!first)
-            assert !first_npm_matches(bound, grant, pin)
+            assert !npm_matches(bound, grant, pin)
             grant.firstRelease = .Some(first)
             bound.track.initialVersion = if first { .None } else { .Some("0.1.0") }
-            assert !first_npm_matches(bound, grant, pin)
+            assert !npm_matches(bound, grant, pin)
             // A later release still carries both opt-ins.
             bound.track.initialVersion = .Some("0.1.0")
             grant.firstRelease = .Some(true)
             bound.binding.firstPolicy = .None
-            assert !first_npm_matches(bound, grant, pin)
+            assert !npm_matches(bound, grant, pin)
         }
     }
 }

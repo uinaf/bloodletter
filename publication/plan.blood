@@ -19,6 +19,7 @@ priv struct Rules {
     priv grant: Grant
     priv binding: str
     priv policy: str
+    priv recovery: Option<Recovery> = .None
 }
 
 // Which commit the writer may tag.

@@ -52,9 +52,32 @@ If npm shows the uncertain package later, re-run the failed jobs again. The
 release then continues with the next package. GitHub keeps at most nine
 attempts that Wax can use.
 
-If npm never shows it, the group stays incomplete and has no GitHub release.
-Wax has no safe way past this yet. Keep the run and its artifacts, and decide
-by hand. Do not upload the archive, move the tag or create the release yourself.
+If npm never shows it, or the original run cannot finish, the group stays
+incomplete and has no GitHub release. Do not upload the archive, move the tag
+or create the release yourself. Skip the version instead.
+
+#### Skip a stopped npm version
+
+The owner can give up a stopped version. The next release then gets a higher
+version for every package. Packages that npm already has keep the stopped
+version there. Nothing is removed.
+
+1. Make sure that the original run has ended. Do not re-run it again.
+2. Add a [`retirement`](reference.md#move-past-an-interrupted-configured-release)
+   object to the `npm` grant. Use `0` for `id` and `[]` for `assets`.
+3. Push a commit that needs a release.
+4. Remove the entry after that release. Until then it changes nothing.
+
+For each package, npm must show the last complete version, the stopped version
+or only npm's placeholder. Wax creates no tag in these cases:
+
+- The stopped tag moved, or the stopped version has a GitHub release.
+- The original run is active, or GitHub does not show it.
+- Another version also stopped.
+- npm shows any other version as `latest`.
+
+If someone re-runs the original run after the next release, Wax refuses its
+uploads, because npm then shows the newer version.
 
 ### The first npm release stopped
 

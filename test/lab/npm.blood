@@ -70,6 +70,18 @@ priv fn npm_get(s: Lab, fd: std.os.Fd, path: str) needs { std.sys.Net } fails { 
         let target = if path.ends_with("/main") { s.main_sha.clone() } else { s.tag.clone() }
         return reply(fd, 200, "{\"object\":{\"sha\":\"$target\"}}")?
     }
+    if path == "$base/git/ref/tags/v1.2.4" { return reply(fd, 200, "{\"object\":{\"sha\":\"${s.reserved_sha}\"}}")? }
+    if path == "$base/releases/tags/v1.2.4" {
+        if s.fault == "it has a GitHub release" { return reply(fd, 200, "{}")? }
+        return read_failure(fd, if s.fault == "denied" { 403 } else { 404 })?
+    }
+    if path == "$base/git/matching-refs/tags/v" {
+        let tags: Vec<str> = ["v1.2.3", "v1.2.4", "v1", "vnext"]
+        if s.fault == "another version has no release" { tags.push("v1.2.5") }
+        let rows: Vec<str> = []
+        for tag in tags { rows.push("{\"ref\":\"refs/tags/$tag\"}") }
+        return reply(fd, 200, "[${std.text.join(rows, ",")}]")?
+    }
     if path == "$base/commits/tags/v1.3.0" { return reply(fd, 200, "{\"sha\":\"${s.tag}\"}")? }
     let registry = "$base/registry"
     if path == "$registry/@grove%2fwidget" {

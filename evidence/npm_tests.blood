@@ -113,6 +113,31 @@ test "npm waits only on an unchanged baseline and rejects conflicting registry e
     }
 }
 
+test "a retired npm version is a baseline only for a newer release" {
+    let p = npm_example()
+    let digest = "sha256:${"a".repeat(64)}"
+    let stopped = r#"{"dist-tags":{"latest":"1.9.10"},"versions":{"1.9.10":{}}}"#
+    assert npm_publication(stopped, p, "")? == .Conflict
+    p.retired = .Some(Retirement { repo: p.repo.clone(), previous: "v1.9.9", tag: "v1.9.10", sha: "b".repeat(40), id: 0, run: "19",
+        plan: digest.clone(), binding: digest.clone(), policy: digest.clone(), assets: [] })
+    assert npm_valid(p)
+    assert npm_publication(stopped, p, "")? == .Wait
+    assert npm_publication(stopped.replace("1.9.10", "1.9.9"), p, "")? == .Wait
+    assert npm_publication(stopped.replace("1.9.10", "1.9.11"), p, "")? == .Conflict
+    // A late re-run of the retired version uploads nothing after the newer release.
+    let old = npm_example()
+    old.version = "1.9.10"
+    let newer = r#"{"dist-tags":{"latest":"2.0.0"},"versions":{"1.9.9":{},"2.0.0":{}}}"#
+    assert npm_publication(newer, old, "")? == .Conflict
+    let both = r#"{"dist-tags":{"latest":"2.0.0"},"versions":{"1.9.10":{"dist":{"integrity":"sha512-a","tarball":"t"}},"2.0.0":{}}}"#
+    assert npm_publication(both, old, "")? == .Conflict
+    p.version = "1.9.10"
+    assert !npm_valid(p)
+    p.version = "2.0.0"
+    p.previous = "v1.9.8"
+    assert !npm_valid(p)
+}
+
 test "only an untouched npm placeholder is a baseline for a first upload" {
     let next = npm_example()
     let first = npm_example()

@@ -15,11 +15,12 @@ priv fn recovery_matches(bound: BoundTrack, grant: Grant, policy: str) -> bool {
 }
 
 // The project, the owner and the binding must agree that this is the first
-// npm release. Flags that remain after it refuse the next release.
-priv fn first_npm_matches(bound: BoundTrack, grant: Grant, policy: str) -> bool {
+// npm release. Flags that remain after it refuse the next release. An npm
+// track must also agree on the version that the owner retired.
+priv fn npm_matches(bound: BoundTrack, grant: Grant, policy: str) -> bool {
     let first = bound.binding.firstPolicy.is_some()
     if first != (grant.firstRelease ?? false) || first != bound.track.initialVersion.is_some() { return false }
-    !first || recovery_matches(bound, grant, policy)
+    (!first && !bound.track.assets.is_empty()) || recovery_matches(bound, grant, policy)
 }
 
 priv fn track_operation(args: Vec<str>) -> Outcome needs { Digests, Publisher, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
