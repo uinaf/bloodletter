@@ -525,8 +525,8 @@ On any nonzero exit, stop without uploading.
 #### Wait for npm
 
 npm can list a version minutes after it accepted the upload. One Wax command
-waits at most eight minutes for npm, including slow requests. It continues as
-soon as npm shows the version. Give each job that runs `decide-npm`,
+starts no new wait after eight minutes, including slow requests. It continues
+as soon as npm shows the version. Give each job that runs `decide-npm`,
 `inspect-npm` or `finalize-npm` at least 15 minutes. Wax then stops by itself
 before GitHub stops the job.
 

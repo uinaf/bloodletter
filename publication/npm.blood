@@ -134,8 +134,12 @@ priv fn decide_npm(p: Npm, items: Vec<NpmPackage>, at: u64) -> Outcome needs { s
     // Historical verification can confirm published bytes but cannot authorize an upload.
     if p.grant.is_none() { return .Conflict }
     for i in 0..at {
+        if npm_expired(wait) {
+            std.sys.Stdio.eprintln("Nothing was uploaded for $name in this attempt. npm answered too slowly to check ${items[i].name}. Re-run the failed jobs.")
+            return .Reconcile
+        }
         let earlier = npm_item(p, items[i])
-        let ready: Outcome = if npm_expired(wait) { .Wait } else { npm_status(earlier, items[i].name)? }
+        let ready = npm_status(earlier, items[i].name)?
         while (ready == .Eligible || ready == .Wait) && !npm_expired(wait) {
             npm_pause(mut wait)?
             ready = npm_status(earlier, items[i].name)?
