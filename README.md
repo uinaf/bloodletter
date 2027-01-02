@@ -1,4 +1,4 @@
-![wax · a vampire biting a sealed letter](https://uinaf.dev/og/banner/wax.png)
+![wax · a vampire biting a sealed letter](assets/banner.webp)
 
 # wax
 
