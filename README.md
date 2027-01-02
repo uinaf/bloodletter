@@ -191,6 +191,7 @@ shared scan.
 
 Pushes to `main` and manual verification run the full suite. Each release
 architecture must pass it, including the compiled recovery lab, before packaging.
+Only the full suite runs the npm group and on-demand trials.
 
 From a [source checkout](#install), run `mise run verify`. The tests use a local
 Unix socket, `zip`, `/usr/bin/curl` 8.3 or newer and `/usr/bin/shasum`. They need no
