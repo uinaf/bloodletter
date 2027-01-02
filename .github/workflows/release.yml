@@ -14,7 +14,7 @@ jobs:
   plan:
     permissions:
       contents: read
-    uses: uinaf/.github/.github/workflows/plan-track.yml@08d699dd2c62e326e87ef0180515dcdd26755381 # v6.3.2
+    uses: uinaf/.github/.github/workflows/plan-track.yml@a1933ca6522773e0e8c030c00a10f2324b91e792 # v7.1.0
 
   build:
     needs: plan
@@ -121,7 +121,7 @@ jobs:
       actions: read
       attestations: read
       contents: write
-    uses: uinaf/.github/.github/workflows/publish-track.yml@08d699dd2c62e326e87ef0180515dcdd26755381 # v6.3.2
+    uses: uinaf/.github/.github/workflows/publish-track.yml@a1933ca6522773e0e8c030c00a10f2324b91e792 # v7.1.0
     with:
       artifact-id: ${{ needs.collect.outputs.payload }}
       notes-id: ${{ needs.plan.outputs.notes-id }}
@@ -133,7 +133,7 @@ jobs:
     permissions:
       contents: read
       attestations: read
-    uses: uinaf/.github/.github/workflows/inspect-release.yml@fb148bcad4d3b60f6fb4b37dd6d2ba46c6348bb3 # v5.1.1
+    uses: uinaf/.github/.github/workflows/inspect-release.yml@a1933ca6522773e0e8c030c00a10f2324b91e792 # v7.1.0
     with:
       require-bloodletter: true
       tag: v${{ needs.plan.outputs.version }}

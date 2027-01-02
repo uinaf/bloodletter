@@ -186,7 +186,8 @@ The `verify` job runs on every PR. For changes limited to the
 [listed docs](.github/verify-scope.sh), it checks the merge diff with
 `git diff --check`. Other PRs run `mise run verify:fast` and `mise run recovery`.
 Changes confined to the listed docs and `packaging`, `test/first` or `test/live`
-skip recovery. An uncertain merge comparison runs both.
+skip recovery. An uncertain merge comparison runs both. Every PR also runs the
+shared scan.
 
 Pushes to `main` and manual verification run the full suite. Each release
 architecture must pass it, including the compiled recovery lab, before packaging.

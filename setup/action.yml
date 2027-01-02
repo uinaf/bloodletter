@@ -18,7 +18,7 @@ runs:
         GH_REPO: uinaf/wax
         VERSION: ${{ inputs.version }}
         DIGEST: ${{ inputs.sha256 }}
-      run: |
+      run: | # zizmor: ignore[github-env] adds only the verified archive's directory
         set -euo pipefail
         [[ "$RUNNER_OS/$RUNNER_ARCH" == Linux/X64 ]]
         [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$DIGEST" =~ ^[a-f0-9]{64}$ ]]
